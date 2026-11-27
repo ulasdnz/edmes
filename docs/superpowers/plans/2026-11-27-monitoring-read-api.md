@@ -16,8 +16,7 @@
 
 **Open questions that block parts of tasks** (spec §9):
 - Open 1 (the pace mark) blocks the `pace` field in Task 11.
-- Open 2 (the OEE card's hourly bars) blocks `plant-oee.hourly` in Task 12.
-- Open 3 (which range each chart step offers) and open 4 (how the chart shows several units) block only the validator of `monitoring/production` in Task 12. The API returns per-unit and unit-free series either way.
+- Open 2 (which ranges the chart offers and the step of each) and open 3 (how the chart shows several units) block only the validator of `monitoring/production` in Task 12. The API returns per-unit and unit-free series either way.
 
 Every other part can run before they are answered.
 
@@ -550,10 +549,8 @@ Every other part can run before they are answered.
     - `step=hour&range=currentShift` uses each work center's current-shift pass (`full`, `hour`, `buckets` part), the same keys as Task 11.
     - Every other combination uses `production` passes with that step; `shift` passes get their occurrences from Task 6's `getShiftOccurrences`.
     - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit, and into `standardMinutes`.
-    - **The allowed step and range pairs wait for spec §9 open 3.** Until it is answered the validator accepts every pair.
-  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one.
-    - It composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints.
-    - **`hourly` waits for spec §9 open 2**: if the owner keeps the hourly bars, it composes the `buckets` part the same way per hour; if not, the field is left out.
+    - **The allowed step and range pairs wait for spec §9 open 2.** Until it is answered the validator accepts every pair.
+  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one. It composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28).
 
 - [ ] **Step 1: Write the failing tests.**
   - Production:

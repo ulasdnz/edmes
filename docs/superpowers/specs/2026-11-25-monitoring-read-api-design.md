@@ -9,7 +9,7 @@
 What the screens show:
 
 - **Overview.**
-  - Cards, always for the current shift: plant OEE and its three factors, each beside the previous shift's value; the OEE of each hour of the shift (section 9, open question 2); the biggest loss; the work centers by state, with the planned stops that overran.
+  - Cards, always for the current shift: plant OEE and its three factors, each beside the previous shift's value; the biggest loss; the work centers by state, with the planned stops that overran.
   - A production chart: good output against plan, in hourly, shift or daily steps, cumulative or step by step. For the current shift it also shows the target and the forecast at the current pace. There is no "Behind plan" status and no comparison with the previous shift (owner, 2026-11-28).
   - A table of at most 8 work centers, most urgent first. Each row has the state and its duration, a machine-data dot, a shift timeline, the job order and product, produced against target with a pace mark, the shift OEE with its change against the previous shift and the three factors, and the operators.
   - The open stops.
@@ -145,7 +145,7 @@ The Overview's production chart: good output against plan, step by step, for the
 | Query | Meaning |
 |---|---|
 | `step` | `hour`, `shift` or `day` (required) |
-| `range` | The period the steps cover: `currentShift`, `today` or `last7Days`. Which ranges each step offers is section 9, open question 3. |
+| `range` | The period the steps cover: `currentShift`, `today` or `last7Days`. Which ranges the chart offers, and the step of each, is section 9, open question 2. |
 | `workCenterIds` | Optional, as in 3.1 |
 
 ```json
@@ -186,7 +186,7 @@ Units:
 
 - `series` has one entry per unit of the products made in the range. A work center that changes product within the range adds each job order to its own unit's series.
 - `standardMinutes` is the same data without units: `good ÷ idealOutputPerMinute` and plan ÷ `idealOutputPerMinute` (the planned minutes). It serves the screen when it needs one line across units.
-- How the chart shows several units is section 9, open question 4. The API returns both shapes, so that decision does not change it.
+- How the chart shows several units is section 9, open question 3. The API returns both shapes, so that decision does not change it.
 
 Totals and forecast:
 
@@ -203,9 +203,8 @@ Permission: `readJobOrders` and `readProductionAdjustments`.
 
 The Overview's OEE card: plant OEE over the **physical work centers the caller can see**, the same set as the table and the chart. No virtual work center takes part (owner, 2026-11-27: the manufacturer wants the real value produced in the factory, and a virtual work center would count its contributors a second time).
 
-- The answer is `{ data: { current, hourly, previous, workCenterCount } }`:
+- The answer is `{ data: { current, previous, workCenterCount } }`:
   - `current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
-  - `hourly`: the same per plant-local hour, the last one partial, only if the card keeps its hourly bars (section 9, open question 2);
   - `previous`: the same over each work center's previous shift, or `null`;
   - `workCenterCount`: how many work centers were composed.
   - When no visible work center has a current shift, `current.status` is `no_context`.
@@ -281,7 +280,7 @@ A **pass** is one work center, one period and its buckets. It comes in two varia
 - A request reads all the keys it needs at once and computes only the missing ones, all together in one load. When a pass for a key is already running, the request waits for it instead of starting another.
 - The current-shift pass serves:
   - the rows (`summary`, `timeline`);
-  - `plant-oee` (`summary`, `buckets`);
+  - `plant-oee` (`summary`);
   - the chart for `currentShift` (`buckets`);
   - OEE analysis for the current shift (`detail`, `buckets`).
 - For a 400-machine plant this is one load per 30 seconds while anyone is looking, whatever the number of viewers.
@@ -386,7 +385,8 @@ Settled by the owner:
   - the chart shows plan against production in hourly, shift and daily steps, computed on request with nothing stored;
   - no comparison with the previous shift on the chart, and no "Behind plan" status;
   - a job order always has a product standard;
-  - the plant OEE composition is for this design to work out, from the per-work-center results (3.3 holds it).
+  - the plant OEE composition is for this design to work out, from the per-work-center results (3.3 holds it);
+  - the OEE card has no hourly bars; the hourly OEE of one work center stays on the OEE analysis screen.
 
 Proposed in this document, for the owner to confirm:
 
@@ -409,7 +409,7 @@ Proposed in this document, for the owner to confirm:
 8. Virtual work centers are answered only by `GET /oee` and `GET /oee/series`, for the OEE analysis screen, where the user picks one.
 9. **The previous shift** of a work center is the latest occurrence of its schedule that ended at or before its current shift started, or before now when no shift runs. It is found by walking back through its calendars, as far back as they go.
 10. **Target and forecast** on the chart: for `currentShift` only, as 3.2 defines them. The canvas draws them only for the shift ("END-OF-SHIFT FORECAST").
-11. **Units** on the chart: the API returns one series per unit and a unit-free series in standard minutes. How the screen shows them is open question 4.
+11. **Units** on the chart: the API returns one series per unit and a unit-free series in standard minutes. How the screen shows them is open question 3.
 12. **The machine-data dot** comes from the stored edge device status of the work center's bound tags: receiving only when all of those devices are online. There is no time threshold.
 13. **Urgency order and the first 8** are worked out by the client, from request 1 of section 6, in the canvas's order:
     - unplanned stop without a reason;
@@ -431,9 +431,8 @@ Open, for the owner:
    - "Not started" when the job has produced nothing yet;
    - otherwise compare the time it would finish at its average rate since it started (`jobProduced` over the time since `startTime`) with `dueAt`;
    - no mark when the job has no `dueAt`.
-2. **The OEE card's hourly bars.** They need each hour's OEE for every work center, which is the per-hour OEE work the production chart no longer needs. Keep them, or drop them.
-3. **Which range each chart step offers.** Proposed: `hour` with the current shift or today, `shift` with the last 7 days, `day` with the last 7 days.
-4. **How the chart shows several units.** A unit picker above the chart (Pieces · Metres · Boxes), or one line in standard minutes shown as a percentage of the plan, with the per-unit figures beside it.
+2. **Which ranges the chart offers and the step of each.**
+3. **How the chart shows several units.** A unit picker above the chart (Pieces · Metres · Boxes), or one line in standard minutes shown as a percentage of the plan, with the per-unit figures beside it.
 
 ## 10. Testing
 
