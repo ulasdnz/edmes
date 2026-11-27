@@ -12,11 +12,10 @@
 
 **Tech Stack:** Express 5, Mongoose 9, MongoDB driver (`explain`), Zod 4, ioredis + `@mes/cache`, `@mes/events`, `@date-fns/tz`, Vitest + testcontainers, the `e2e/` harness.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27. Its section 9 holds the decisions this plan follows and the two open questions.
+**Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27 and 2026-11-28. Its section 9 holds the decisions this plan follows and the open questions.
 
 **Open questions that block parts of tasks** (spec §9):
-- Open 1 (the pace mark) blocks the `pace` field in Task 11.
-- Open 2 (which ranges the chart offers and the step of each) and open 3 (how the chart shows several units) block only the validator of `monitoring/production` in Task 12. The API returns per-unit and unit-free series either way.
+- Open 1 (which ranges the chart offers and the step of each) and open 2 (how the chart shows several units) block only the validator and bucket choice of `monitoring/production` in Task 12. The API returns per-unit and unit-free series either way.
 
 Every other part can run before they are answered.
 
@@ -503,7 +502,7 @@ Every other part can run before they are answered.
 **Interfaces:**
 - Consumes: Tasks 4–10.
 - Produces: `GET /api/v1/monitoring/work-centers?workCenterIds&include`, exactly as spec §3.1.
-  - The `production` section adds `pace: 'on_pace' | 'behind' | 'not_started' | null`. **Blocked until spec §9 open 1 is answered**: build every other section first and add `pace` with the owner's rule.
+  - The `production` section adds `pace: 'on_pace' | 'behind' | 'not_started' | null`, computed with spec §3.1's rule from `jobProduced`, `startTime`, `targetQuantity` and `dueAt`, with no read of its own.
   - `meta.shifts` groups the answered work centers' current shifts by `shiftId` and `startedAt`.
 
 - [ ] **Step 1: Write the failing tests** (`work-centers.service.test.ts`; real Mongo and Redis; other services stubbed at HTTP).
@@ -519,6 +518,11 @@ Every other part can run before they are answered.
   - Isolation: the operators stub answers 503 → HTTP 200, `operators` null with `monitoring.section_unavailable`, one `warn` log.
   - Review Focus 1: no current shift → the period sections null with `monitoring.no_context`, the others present.
   - Review Focus 4: two shifts → `meta.shifts` has both with their counts.
+  - Pace:
+    - started 07:10, now 10:42, `jobProduced` 6,150, target 20,000, `dueAt` 18:00 → `behind` (finish 18:39);
+    - the same with `dueAt` 19:00 → `on_pace`;
+    - `jobProduced` 0 → `not_started`;
+    - no `dueAt` → `null`.
   - Cost:
     - `include=state,stops,job,operators,signal` → equal downstream calls for 1, 10 and 50 work centers;
     - `include=oee,production,timeline` → one `loadContexts` and the passes shared with a following `GET /oee/series` for the same work center within 30 s (0 passes on the second).
@@ -549,7 +553,7 @@ Every other part can run before they are answered.
     - `step=hour&range=currentShift` uses each work center's current-shift pass (`full`, `hour`, `buckets` part), the same keys as Task 11.
     - Every other combination uses `production` passes with that step; `shift` passes get their occurrences from Task 6's `getShiftOccurrences`.
     - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit, and into `standardMinutes`.
-    - **The allowed step and range pairs wait for spec §9 open 2.** Until it is answered the validator accepts every pair.
+    - **The allowed step and range pairs wait for spec §9 open 1.** Until it is answered the validator accepts every pair.
   - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one. It composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28).
 
 - [ ] **Step 1: Write the failing tests.**

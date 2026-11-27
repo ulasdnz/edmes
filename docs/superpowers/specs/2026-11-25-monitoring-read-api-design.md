@@ -105,7 +105,11 @@ There is no `range`: every section with a period covers the work center's **curr
   - `plannedSeconds` = the job order's time inside the shift with planned stops taken out; unplanned stops stay in, so a stopped machine falls behind.
   - A job order always has a standard (3.2). The job order's `targetQuantity` is not a shift target and is not used for it.
   - `jobProduced` is produced since the job order started; it drives "18,400 / 24,000 pcs".
-  - `pace` is the row's pace mark (section 9, open question 1). It lives here, not in `job`, because it needs `jobProduced`.
+  - `pace` is the row's pace mark. It lives here, not in `job`, because it needs `jobProduced`. It costs no read, only arithmetic on figures the row already has:
+    - `not_started` when `jobProduced` is 0;
+    - `null` when the job order has no `dueAt`;
+    - otherwise rate = `jobProduced ÷ (now − startTime)`, finish = now + (`targetQuantity − jobProduced`) ÷ rate, and the mark is `on_pace` when finish ≤ `dueAt`, `behind` when it is later.
+    - Example: started 07:10, 10:42 now, 6,150 of 20,000 made → 29.0 per minute; the remaining 13,850 take 7 h 57 min, so it finishes at 18:39; with `dueAt` 18:00 the mark is `behind`.
   - `speed` is the latest value of a speed-measured work center's speed tag, `{ value, occurredAt }`, otherwise `null`.
 - `stops`:
   - the open unplanned stop: `source` is `run_mode` or `manual`;
@@ -145,7 +149,7 @@ The Overview's production chart: good output against plan, step by step, for the
 | Query | Meaning |
 |---|---|
 | `step` | `hour`, `shift` or `day` (required) |
-| `range` | The period the steps cover: `currentShift`, `today` or `last7Days`. Which ranges the chart offers, and the step of each, is section 9, open question 2. |
+| `range` | The period the steps cover: `currentShift`, `today` or `last7Days`. Which ranges the chart offers, and the step of each, is section 9, open question 1. |
 | `workCenterIds` | Optional, as in 3.1 |
 
 ```json
@@ -186,7 +190,7 @@ Units:
 
 - `series` has one entry per unit of the products made in the range. A work center that changes product within the range adds each job order to its own unit's series.
 - `standardMinutes` is the same data without units: `good ÷ idealOutputPerMinute` and plan ÷ `idealOutputPerMinute` (the planned minutes). It serves the screen when it needs one line across units.
-- How the chart shows several units is section 9, open question 3. The API returns both shapes, so that decision does not change it.
+- How the chart shows several units is section 9, open question 2. The API returns both shapes, so that decision does not change it.
 
 Totals and forecast:
 
@@ -386,7 +390,8 @@ Settled by the owner:
   - no comparison with the previous shift on the chart, and no "Behind plan" status;
   - a job order always has a product standard;
   - the plant OEE composition is for this design to work out, from the per-work-center results (3.3 holds it);
-  - the OEE card has no hourly bars; the hourly OEE of one work center stays on the OEE analysis screen.
+  - the OEE card has no hourly bars; the hourly OEE of one work center stays on the OEE analysis screen;
+  - the rows keep the pace mark, with the rule in 3.1 (it is a few arithmetic steps on figures already read).
 
 Proposed in this document, for the owner to confirm:
 
@@ -409,7 +414,7 @@ Proposed in this document, for the owner to confirm:
 8. Virtual work centers are answered only by `GET /oee` and `GET /oee/series`, for the OEE analysis screen, where the user picks one.
 9. **The previous shift** of a work center is the latest occurrence of its schedule that ended at or before its current shift started, or before now when no shift runs. It is found by walking back through its calendars, as far back as they go.
 10. **Target and forecast** on the chart: for `currentShift` only, as 3.2 defines them. The canvas draws them only for the shift ("END-OF-SHIFT FORECAST").
-11. **Units** on the chart: the API returns one series per unit and a unit-free series in standard minutes. How the screen shows them is open question 3.
+11. **Units** on the chart: the API returns one series per unit and a unit-free series in standard minutes. How the screen shows them is open question 2.
 12. **The machine-data dot** comes from the stored edge device status of the work center's bound tags: receiving only when all of those devices are online. There is no time threshold.
 13. **Urgency order and the first 8** are worked out by the client, from request 1 of section 6, in the canvas's order:
     - unplanned stop without a reason;
@@ -427,12 +432,8 @@ Proposed in this document, for the owner to confirm:
 
 Open, for the owner:
 
-1. **The pace mark** ("On pace for the due time", "Behind pace for the due time", "Not started"). Proposed:
-   - "Not started" when the job has produced nothing yet;
-   - otherwise compare the time it would finish at its average rate since it started (`jobProduced` over the time since `startTime`) with `dueAt`;
-   - no mark when the job has no `dueAt`.
-2. **Which ranges the chart offers and the step of each.**
-3. **How the chart shows several units.** A unit picker above the chart (Pieces · Metres · Boxes), or one line in standard minutes shown as a percentage of the plan, with the per-unit figures beside it.
+1. **Which ranges the chart offers and the step of each.**
+2. **How the chart shows several units.** A unit picker above the chart (Pieces · Metres · Boxes), or one line in standard minutes shown as a percentage of the plan, with the per-unit figures beside it.
 
 ## 10. Testing
 
