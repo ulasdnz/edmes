@@ -2,61 +2,54 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** One request returns the state, shift, job, production, stops, operators, OEE and timeline of many work centers, computing only the sections asked for, with OEE cached so ten screens cost one calculation.
+**Goal:** The Overview, the Live floor, the wall display and OEE analysis get what they show for any number of work centers in a few requests. Each work center's current shift is calculated at most once per 30 seconds for everyone, and telemetry window summaries cost the same for a minute and for seven days.
 
-**Architecture:** A `monitoring` module in the performance service orchestrates per request: scope to the caller's visible work centers, load the shared context once, run each asked section in parallel and batched across work centers, turn a failing section into `null` plus an error. The other services gain batch internal reads so the number of downstream calls does not grow with the number of work centers. OEE gets a preloaded-context entry point, a Redis cache with singleflight, named ranges and an hourly series.
+**Architecture:** The plan works in three layers.
 
-**Tech Stack:** Express 5, Mongoose 9, Zod 4, ioredis + `@mes/cache` (`cacheWrapDedup`, `singleflight`), `@mes/events`, `@date-fns/tz` for plant-local ranges, Vitest + testcontainers, the `e2e/` harness.
+1. Telemetry answers produced and speed summaries by index seeks and prefix sums instead of reading every sample, and many tags in one internal call.
+2. The performance service splits the OEE calculation into one batched load for all work centers that need it and a pure compute step. A computed pass (one work center, one period, its hourly buckets) is cached in parts that every screen and user share; only missing passes are computed, together, and a running pass is awaited instead of repeated.
+3. Four monitoring endpoints compose screen answers from those passes and from uncached batched live reads.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`. Design reference: the "Edmes Web App" canvas boards Overview (`Main`), Live floor, Wall display and OEE analysis.
+**Tech Stack:** Express 5, Mongoose 9, MongoDB driver (`explain`), Zod 4, ioredis + `@mes/cache`, `@mes/events`, `@date-fns/tz`, Vitest + testcontainers, the `e2e/` harness.
 
-## Decisions this plan makes (owner to confirm when reviewing the plan)
+**Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27. Its section 9 holds the decisions this plan follows and the two open questions.
 
-The spec's open questions and what the canvas adds, settled here so the tasks are unambiguous:
-
-1. **Batch internal reads (spec §9.1):** new batch routes in production, work-center and user-service (Tasks 2–4). Existing per-work-center routes stay.
-2. **Operator names (spec §9.2):** the canvas shows operator names on the Live floor and in the Overview's Operators column, so `operators` returns `{ operatorId, name, checkedInAt }`. The names come from one user-service batch read cached per user for 5 minutes and dropped on `user.updated`.
-3. **Ranges (spec §9.3), as the canvas draws them on 2026-11-27:** the Overview offers Current shift, Today and Last 24 h, so `GET /monitoring/work-centers` takes `range=currentShift|today|last24h`. OEE analysis offers Current shift, Today and Yesterday (Last 7 days and Custom were removed from the board), so `GET /oee` and `GET /oee/series` take `range=currentShift|today|yesterday`. `GET /oee` keeps its `from`/`to` form (spec §3.3); `GET /oee/series` takes the named range only, because no screen asks a series for another period, and its buckets are always one hour (at most 24).
-4. **Product name, code and unit** come from production's batch job read, which joins them there (one call, no product cache in performance). This replaces spec §5's 5-minute product-name cache.
-5. **The canvas needs two values the spec does not list:**
-   - `production.jobProduced`: produced since the job order started. It drives the Live floor's "18,400 / 24,000 pcs" progress against `job.targetQuantity`, while `produced` is the range's quantity ("Produced this shift").
-   - `reasonName` on both stops: the Wall display's "Reason: Mold change".
-6. **`state.since`:**
-   - `planned_stop`: the planned stop's start.
-   - `unplanned_stop`: its `startAt`.
-   - `running`: the later of the job order's `startTime` and the end of the last stop of that work center that ended after it.
-   - `idle`: the end of the work center's last job order (the Live floor's "Last job ended 09:54"); `null` when it never had one.
-7. **No cap on the number of work centers** (owner, 2026-11-27: the Overview and the Live floor show the whole factory, so a 400-machine plant gets all 400). Without `workCenterIds` the answer holds every visible work center. The internal batch routes keep a per-call limit (200, user names 500); the performance clients split a longer list into chunks of that size, so the limit never reaches the caller. Section 8's measurement adds 400 work centers beside 10 and 50.
-8. **Virtual work centers are not part of the monitoring answer** (owner, 2026-11-27: the factory wants the real production; a virtual row would count its contributors' OEE a second time in the averages and add a machine that does not exist to the state counts). `GET /monitoring/work-centers` answers physical work centers only: without `workCenterIds` the virtual ones are left out, and a virtual id in `workCenterIds` is absent from the answer the way a hidden one is. A virtual work center's OEE stays on `GET /oee` and `GET /oee/series` (the OEE analysis screen).
+**Open questions that block tasks:** spec §9 open 1 (which virtual work center is the plant) blocks Task 12's `plant-oee`. Spec §9 open 2 (the pace mark) blocks the `pace` field in Task 11. Every other task can run before they are answered.
 
 ## Global Constraints
 
-- Instants on the wire are ISO 8601 UTC with `Z`; durations are seconds; quantities are raw numbers (spec §3.1, `CLAUDE.md` Date / Time).
-- Response format: `{ data, meta }` for this GET; errors `{ error: { code, message, details? } }` (`CLAUDE.md` API Design).
-- Events stay ID-only; no payload goes through the realtime gateway (spec §2 non-goals).
-- No background recalculation timer (spec §5).
-- Cache keys live under the service's Redis prefix with a version segment: `oee:v1:…`, `monitoring:v1:…` (spec §5).
-- Named range `to` is now rounded down to the 30-second boundary (spec §5).
-- Lifetimes:
-  - work center snapshots, reasons, policy and user names: 5 min;
-  - a work center's active shift: until its `endsAt`, at most 5 min;
-  - produced of the running job order: 10 s;
-  - OEE and timeline for a named range: 30 s;
-  - OEE for a closed `from`/`to`: 60 s.
-- State order: active planned stop → `planned_stop`; else open unplanned stop → `unplanned_stop`; else running job order → `running`; else `idle`. Four states, no fifth (spec §4).
-- `good = produced − scrap + adjustments`; `expected = Σ idealOutputPerMinute × plannedSeconds/60` over the standards valid in the range, `null` without a valid standard (spec §3.1).
-- Section permissions exactly as spec §3.1's table.
-- Every log call carries `event`; one `monitoring.read` line per request, one `oee.calculated` line per calculation (spec §7).
-- Tests use real MongoDB and, for caches, real Redis (testcontainers); never mock infrastructure (`CLAUDE.md` Test Philosophy).
-- Every `.ts` import in services uses `.js`; internal routes go on `/internal/v1` only, never in `mountSharedRoutes`.
+- **Wire format:** instants ISO 8601 UTC with `Z`; durations in seconds; quantities and ratios as raw numbers (`CLAUDE.md` Date / Time).
+- **Response format:** `{ data, meta }`; errors `{ error: { code, message, details? } }`.
+- **Events:** ID-only; nothing goes through the realtime gateway.
+- **No timers:** nothing recalculates on a timer; a pass runs only when a request needs it.
+- **Cache lifetimes:**
+  - work center snapshots, reasons, policy, user names: 300 s;
+  - a work center's current and previous shift: until the current shift's `endsAt`, at most 300 s;
+  - a pass over a live period: 30 s;
+  - a pass over a closed period: 60 s;
+  - state, job, stops, operators, signal: not cached.
+- **Live periods:** a live period's `to` is now rounded down to the 30-second boundary.
+- **Keys:** under the service's Redis prefix with a version segment: `pass:v1:{workCenterId}:{variant}:{interval}:{fromIso}:{toIso}:{part}`, `shift:v1:{workCenterId}`, `user-name:v1:{userId}`.
+- **Shared intervals:** `currentShift`, `today` and `yesterday` passes always use `1h` buckets; `previousShift` and an explicit `from`/`to` use none. This is what lets `GET /oee`, the series, the monitoring sections and the chart share one key per work center.
+- **State order:** active planned stop → `planned_stop`; else open unplanned stop → `unplanned_stop`; else running job order → `running`; else `idle`. The stops decide first.
+- **Production formulas:**
+  - `good = produced − scrap + adjustments`;
+  - `expected = Σ idealOutputPerMinute × plannedSeconds / 60` over the standards valid in the period, `null` without a valid standard;
+  - `plannedSeconds` = job time in the period minus planned stops.
+- **Permissions:** section permissions exactly as spec §3.1's table; `monitoring/production` needs `readJobOrders` and `readProductionAdjustments`; `plant-oee` needs `readOee`.
+- **Virtual work centers:** never in `monitoring/work-centers` or `monitoring/production`.
+- **No cap:** none on the number of work centers. Internal batch routes keep a per-call limit (200 ids or tags, 500 user names), and every client splits longer lists into chunks of that size, sent in parallel.
+- **Logging:** every log call has `event`. Each monitoring request writes one `monitoring.read` line; each load writes one `oee.loaded` line; each telemetry batch call writes one `historian.summary_batch` line.
+- **Tests:** real MongoDB and real Redis (testcontainers); never mock infrastructure. A test written before the code is seen failing first.
+- **Code conventions:** `.js` import extensions in services; internal routes only on `/internal/v1`, never in `mountSharedRoutes`.
 
 ## Review Focus
 
-1. **A work center with no shift at the current time, asked with `range=currentShift`.** `shift`, `production`, `oee` and `timeline` should be `null` with `monitoring.no_context`; `state`, `job`, `stops` and `operators` should still be present. Test in Task 8.
-2. **A running job order whose product has no valid standard for that work center.** `production.expected` should be `null`, the other production fields present, and no error. Test in Task 7.
-3. **`workCenterIds` with ids the caller cannot see, duplicates and a malformed id.** Hidden ids are absent and duplicates are answered once; a malformed id gives a 400. Test in Task 8.
-4. **A planned and an unplanned stop open together (overlapping records).** `state` is `planned_stop` and both stops are listed. Test in Task 5.
-5. **A shift that ended seconds ago.** `currentShift` resolves the next running shift, or `no_context` when none runs. A request at 07:42:11 and one at 07:42:29 share one OEE cache key. Test in Task 5.
+1. **A work center with no shift running now.** In `monitoring/work-centers`, `shift`, `production`, `oee`, `oeePrevious` and `timeline` should be `null` with `monitoring.no_context`, while `state`, `job`, `stops`, `operators` and `signal` are still present. The chart leaves it out, and `plant-oee` treats it as `no_context`. Test in Tasks 11 and 12.
+2. **A counter reset inside a window, a window starting exactly on a sample, and a tag with no sample before the window.** The seek-based result should equal the current implementation's, flags included. Test in Task 2.
+3. **A running job order whose product has no valid standard.** `production.expected` should be `null` with no error. The chart should leave the work center out of both lines and list it in `workCentersWithoutStandard`. Test in Tasks 9 and 12.
+4. **Work centers on different shifts (Morning 06:00–14:00 and Day 07:00–19:00).** The chart should span 06:00–19:00 with each work center counted only inside its own shift, `meta.shifts` should list both, and `plant-oee` should compose each contributor's own shift. Test in Tasks 11 and 12.
+5. **Two requests needing the same passes at the same moment.** The second should wait for the first's load: one pass per work center, one `oee.loaded` line. Test in Task 10.
 
 ---
 
@@ -64,381 +57,517 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 
 | File | Responsibility |
 |---|---|
-| `performance/src/lib/request-metrics.ts` | Per-request counters in AsyncLocalStorage: downstream calls, cache hits and misses, section durations |
-| `performance/src/lib/internal-api/*.client.ts` | Existing clients, counted; new batch functions |
-| `performance/src/lib/internal-api/user.client.ts` | New: user names batch, cached |
-| `performance/src/modules/monitoring/monitoring.validators.ts` | Query schema |
-| `performance/src/modules/monitoring/monitoring.routes.ts`, `.controller.ts`, `.openapi.ts` | `GET /monitoring/work-centers` |
-| `performance/src/modules/monitoring/monitoring.service.ts` | Orchestrator: scope, context, sections, isolation, the `monitoring.read` log |
-| `performance/src/modules/monitoring/range.ts` | Named range resolution in plant time, 30 s rounding |
-| `performance/src/modules/monitoring/state.ts` | Pure state derivation and `since` |
-| `performance/src/modules/monitoring/timeline.ts` | Pure timeline segments |
-| `performance/src/modules/monitoring/production-section.ts` | produced, jobProduced, expected, plannedSeconds, scrap, adjustments, good |
-| `performance/src/modules/monitoring/stops.repository.ts` | Batched open stops, active planned stops, last ended stop per work center |
-| `performance/src/modules/oee/oee.cache.ts` | Cached OEE and the virtual assembly from contributors |
-| `performance/src/modules/oee/oee.series.ts` | Hourly buckets from one context |
-| production `src/modules/internal/work-center-jobs*.ts`, `job-order-windows-batch*.ts` | Batch job reads |
-| work-center `src/modules/internal/work-centers-batch*.ts`, `current-shifts-batch*.ts`, `operators-batch*.ts` | Batch reads |
-| user `src/modules/user/user.internal.routes.ts` (+ service, validators) | Names batch |
-| `e2e/src/monitoring/*.e2e.test.ts`, `e2e/src/support/{seed-floor,users,perf-log}.ts` | Baseline and acceptance on real services |
-| `docs/performance/monitoring-baseline.md` | The measured numbers, before and after |
+| `telemetry/src/modules/historian/calculations/counter.calc.ts`, `speed.calc.ts` | Seek and prefix-sum summaries |
+| `telemetry/src/modules/historian/calculations/__oracle__/*.ts` | Today's implementations, kept as the test oracle |
+| `telemetry/src/modules/ingestion/ingestion.pipeline.ts`, `predecessor-cache.ts`, `historian.repository.ts` | `cumArea`, `seq`, the partial reset index |
+| `telemetry/src/modules/historian/summaries-batch.{routes,validators,service}.ts` | `POST /internal/v1/historian/summaries:batch` |
+| `telemetry/scripts/measure-summaries.ts` | The 1M-sample measurement |
+| `performance/src/lib/request-metrics.ts` | Per-request counters in AsyncLocalStorage |
+| `performance/src/lib/internal-api/*.client.ts` | Counted clients, new batch functions, chunking |
+| `performance/src/modules/oee/oee.load.ts` | Batched context load for many work centers and periods |
+| `performance/src/modules/oee/oee.compute.ts` | Pure compute of a pass: OEE, production, timeline, buckets |
+| `performance/src/modules/oee/pass.cache.ts` | Parts, batch-on-miss, in-flight wait |
+| `performance/src/modules/oee/oee.series.ts`, `virtual-work-center.ts` | Series and composition from passes |
+| `performance/src/modules/monitoring/*` | Range, state, stops, the four endpoints |
+| production, work-center and user `src/modules/internal/*-batch*` | Batch internal reads |
+| `e2e/src/monitoring/*`, `e2e/src/support/{seed-floor,users,perf-log}.ts` | Baseline and acceptance |
+| `docs/performance/monitoring-baseline.md` | The numbers, before and after |
 
 ---
 
 ### Task 1: Count the cost, then record the baseline
 
 **Files:**
-- Create: `performance/src/lib/request-metrics.ts`, `performance/src/lib/request-metrics.test.ts`
-- Modify: `performance/src/lib/internal-api/production.client.ts`, `work-center.client.ts`, `telemetry-request.client.ts`, `run-mode-telemetry.client.ts` (count each HTTP call), `performance/src/lib/cache.ts` (count hits and misses), `performance/src/modules/oee/oee.service.ts` (stage timing and the `oee.calculated` log)
-- Create: `e2e/src/support/seed-floor.ts`, `e2e/src/support/users.ts`, `e2e/src/support/perf-log.ts`, `e2e/src/monitoring/baseline.e2e.test.ts`, `docs/performance/monitoring-baseline.md`
+- Create: `performance/src/lib/request-metrics.ts` and its test
+- Modify: `performance/src/lib/internal-api/production.client.ts`, `work-center.client.ts`, `telemetry-request.client.ts`, `run-mode-telemetry.client.ts` (count every HTTP attempt), `performance/src/lib/cache.ts` (count hits and misses)
+- Create: `telemetry/scripts/measure-summaries.ts`, `e2e/src/support/seed-floor.ts`, `e2e/src/support/users.ts`, `e2e/src/support/perf-log.ts`, `e2e/src/monitoring/baseline.e2e.test.ts`, `docs/performance/monitoring-baseline.md`
 
 **Interfaces:**
 - Produces:
   - `withRequestMetrics<T>(fn: () => Promise<T>): Promise<{ result: T; metrics: RequestMetrics }>`
   - `countDownstreamCall(target: 'production' | 'work-center' | 'telemetry' | 'user'): void`
   - `countCache(hit: boolean): void`
+  - `countPass(n: number): void`
   - `timeSection<T>(name: string, fn: () => Promise<T>): Promise<T>`
   - `currentMetrics(): RequestMetrics | undefined`
-  - `RequestMetrics = { downstreamCalls: Record<string, number>; cacheHits: number; cacheMisses: number; sections: Record<string, number> }`
-  - e2e: `seedFloor(api, { workCenters: number }): Promise<SeededFloor>`, `createRestrictedUser(adminApi, permissions: string[], workCenterIds: string[]): Promise<Api>`, `readPerformanceLog(event: string, since: Date): Promise<LogLine[]>`
+  - `RequestMetrics = { downstreamCalls: Record<string, number>; cacheHits: number; cacheMisses: number; passes: number; sections: Record<string, number> }`
+  - e2e:
+    - `seedFloor(api, { workCenters: number, shifts?: Array<{ name: string; startOffsetMin: number; durationMin: number }> }): Promise<SeededFloor>`
+    - `createRestrictedUser(adminApi, permissions: string[], workCenterIds: string[]): Promise<Api>`
+    - `readPerformanceLog(event: string, since: Date): Promise<LogLine[]>`
 
-- [ ] **Step 1: Write the failing test.** `request-metrics.test.ts`: two concurrent `withRequestMetrics` runs, each calling `countDownstreamCall('production')` a different number of times (2 and 5) across `await`s, return 2 and 5, never each other's. Outside a run, `countDownstreamCall` does nothing and does not throw.
+- [ ] **Step 1: Write the failing test.** `request-metrics.test.ts`: two concurrent `withRequestMetrics` runs call `countDownstreamCall('production')` 2 and 5 times across `await`s. They return 2 and 5, never each other's. Outside a run the counters do nothing and do not throw.
 - [ ] **Step 2: Run** `pnpm --filter performance-service exec vitest run src/lib/request-metrics.test.ts`. Expected: FAIL, the module is missing.
-- [ ] **Step 3: Implement** `request-metrics.ts` on `AsyncLocalStorage`. Call `countDownstreamCall` in each client's shared `request` helper (one count per HTTP attempt) and `countCache` in `cacheWrap`/`cacheWrapDedup` of `lib/cache.ts`. A hit is a non-null `cacheGet`. Wrap the existing `cacheWrap` instead of changing `@mes/cache`.
+- [ ] **Step 3: Implement** on `AsyncLocalStorage`.
+  - `countDownstreamCall` goes in each client's shared request helper.
+  - `countCache` goes in the existing `cacheWrap`/`cacheWrapDedup` wrappers of `lib/cache.ts`; a hit is a non-null `cacheGet`. `@mes/cache` stays unchanged.
 - [ ] **Step 4: Run** the test. Expected: PASS.
-- [ ] **Step 5: Add the `oee.calculated` log.** In `calculateOee`, time each stage and log `logger.info('OEE calculated', { event: 'oee.calculated', workCenterId, fromCache: false, stagesMs: { context, availability, records, output, quality }, downstreamCalls })`. Test it in `oee.service.test.ts` by spying on the logger mock: one line per calculation, with `stagesMs` keys present and `fromCache: false`.
+- [ ] **Step 5: Write the telemetry measurement script.**
+  - `measure-summaries.ts` starts a MongoDB testcontainer (`MONGO_IMAGE` from `@mes/testing`).
+  - Through the ingestion pipeline's own sample builder, it writes one counter tag and one speed tag with 1,000,000 samples each, one per second, with a reset every 100,000 samples.
+  - It runs `calculateProducedMulti` and `calculateSpeedAvgMulti` for windows of 1 h, 8 h and 7 days at the end of the data, and prints the duration and the documents read (the profiler's `docsExamined`) as JSON.
+  - Add `"measure:summaries": "tsx scripts/measure-summaries.ts"` to `telemetry/package.json`.
 - [ ] **Step 6: Write the e2e seeding.**
-  - `seedFloor` creates N physical count-based work centers through the public API, using the `oee.e2e.test.ts` helpers moved into `seed-floor.ts`. All of them share one 8-hour shift built around the moment the test runs (it started 4 h before now in plant time), so the suite passes at any hour, CI at night included.
-  - Each one gets a standard and a running job order started 2 h ago, 60 strokes, one closed unplanned stop with a reason and one closed planned stop. One more work center is virtual, composed of the first three.
-  - `createRestrictedUser` creates a role with exactly the given permissions, then a user with those work centers, and logs in.
+  - `seedFloor` creates N physical count-based work centers through the public API (helpers moved from `oee.e2e.test.ts`).
+  - By default all share one 8-hour shift that started 4 h before the test's moment in plant time, so the suite passes at any hour. With `shifts`, work centers are spread over the given shifts in turn.
+  - Each work center gets:
+    - a standard;
+    - a running job order started 2 h ago with `dueAt` 6 h ahead;
+    - 60 strokes;
+    - one closed unplanned stop with a reason;
+    - one closed planned stop.
+  - One virtual work center composes the first three.
+  - `createRestrictedUser` creates a role with exactly the given permissions and a user with those work centers, then logs in.
   - `readPerformanceLog` reads the run's performance log file (the harness `logDir`) and returns the JSON lines whose `event` matches.
 - [ ] **Step 7: Write `baseline.e2e.test.ts`.**
-  - For 10, 50 and 400 work centers, record:
-    - downstream calls and duration of one `GET /oee` for a physical work center;
-    - the same for the virtual one;
-    - everything a 10-tile Live floor asks in one refresh today: per tile `GET /oee`, `GET /unplanned-stops?workCenterId&state=open`, `GET /planned-stops?workCenterId&status=active`, production `GET /job-orders?workCenterIds=X&runtimeState=running`, work-center `GET /work-centers/X/operators`.
-  - The test asserts the numbers are present, not their size, and writes them to `e2e/logs/<run>/baseline.json`.
-- [ ] **Step 8: Run** `pnpm test:e2e -- monitoring/baseline`. Expected: PASS. Copy the numbers into `docs/performance/monitoring-baseline.md` under "Before".
+  - For 10, 50 and 400 work centers, record the downstream calls and duration of:
+    - one `GET /oee` for a physical work center, and the same for the virtual one;
+    - one refresh of a Live floor done the way the client would do it today, per tile:
+      - `GET /oee`;
+      - `GET /unplanned-stops?workCenterId&state=open`;
+      - `GET /planned-stops?workCenterId&status=active`;
+      - production `GET /job-orders?workCenterIds=X&runtimeState=running`;
+      - work-center `GET /work-centers/X/operators`.
+  - Assert the numbers are present, not their size, and write them to `e2e/logs/<run>/baseline.json`.
+- [ ] **Step 8: Run**:
+  - `pnpm --filter telemetry-service measure:summaries`;
+  - `pnpm test:e2e -- monitoring/baseline`;
+  - `pnpm test:capacity`.
+
+  Expected: all finish. Copy every number into `docs/performance/monitoring-baseline.md` under "Before": the summary windows, the floor sizes, and the capacity test's result.
 - [ ] **Step 9: Commit**: `feat: count downstream calls and record the monitoring baseline`.
 
-### Task 2: Production batch job reads
+### Task 2: Counter summaries by index seeks
 
 **Files:**
-- Create: `production/src/modules/internal/work-center-jobs.{routes,validators,service}.ts` with its `.test.ts`, and `production/src/modules/internal/job-order-windows-batch.{routes,validators}.ts`
-- Modify: `production/src/modules/internal/job-order-windows.service.ts` (export a many-work-center form), `production/src/core/loaders/express.ts` (mount on `/internal/v1` only), `production/src/test/contracts/performance.contract.test.ts`
-- Modify: `performance/src/lib/internal-api/production.client.ts`, `performance/src/modules/oee/__contract__/oee.contract.test.ts` stubs
+- Create: `telemetry/src/modules/historian/calculations/__oracle__/counter.oracle.ts` (today's `calculateProducedMulti`, moved unchanged)
+- Modify: `counter.calc.ts`, its test, `telemetry/src/modules/ingestion/historian.repository.ts`
+
+**Interfaces:**
+- Produces: `calculateProducedMulti(tagId: string, windows: ProducedWindowInput[]): Promise<ProducedMultiResult>`. The signature and result are unchanged. Windows may overlap; each is computed on its own.
+
+- [ ] **Step 1: Write the failing tests** in `counter.calc.test.ts` (real Mongo).
+  - Equivalence:
+    - generate 20 seeded random streams of 2,000 counter samples through the ingestion sample builder, with resets, gaps, a stream with no sample before the first window, and windows whose edges fall exactly on samples;
+    - for each stream, 30 random windows;
+    - the new result equals `counter.oracle.ts`'s field by field: `value` and `qualityFlags`.
+  - Cost:
+    - on one stream of 100,000 samples with 3 resets, run a 1-minute window and a whole-range window with the profiler on (`profileOperations` from `@mes/testing`);
+    - each window reads at most 4 documents plus one per reset inside it (`docsExamined`): at most 4 for the minute, at most 7 for the whole range;
+    - the reset query uses the partial index (`explain` shows `IXSCAN` on `occurredAt_1_reset`).
+- [ ] **Step 2: Run** `pnpm --filter telemetry-service exec vitest run src/modules/historian/calculations/counter.calc.test.ts`. Expected: the cost tests FAIL; equivalence passes against the old code.
+- [ ] **Step 3: Implement.**
+  - In `initializeHistorianCollection`, create the index `{ occurredAt: 1 }` named `occurredAt_1_reset`, with `partialFilterExpression: { reset: true }`.
+  - Per window, read:
+    - the first sample in `(from, to]` (sort ascending, `limit 1`);
+    - the last one (sort descending, `limit 1`);
+    - the reset samples in `(from, to]`;
+    - the last sample at or before `from`, only when the first sample's `prevValue` is `null`.
+  - Feed them to the existing `computeWindow` logic.
+  - Run the windows of one tag in parallel.
+- [ ] **Step 4: Run** the test file and the historian tests: `pnpm --filter telemetry-service exec vitest run src/modules/historian`. Expected: PASS.
+- [ ] **Step 5: Commit**: `perf: read counter windows by index seeks instead of every sample`.
+
+### Task 3: Speed summaries by prefix sums
+
+**Files:**
+- Create: `telemetry/src/modules/historian/calculations/__oracle__/speed.oracle.ts` (today's `calculateSpeedAvgMulti`, moved unchanged)
+- Modify: `speed.calc.ts` and its test, `ingestion/ingestion.pipeline.ts`, `ingestion/predecessor-cache.ts`, `ingestion/historian.repository.ts` (`SpeedSample` gains `cumArea: number; seq: number`), `ingestion.pipeline.test.ts`
 
 **Interfaces:**
 - Produces:
-  - Provider route `POST /internal/v1/work-center-jobs:batch` with body `{ workCenterIds: string[] }` (1–200, unique).
-    - Answers `{ data: Record<workCenterId, { running: RunningJob | null, lastEndedAt: string | null }> }`.
-    - `RunningJob = { jobOrderId, code, productId, productCode, productName, uom, targetQuantity, startTime }`, where `uom` is the unit's `symbol`.
-  - Provider route `POST /internal/v1/job-order-windows:batch` with body `{ workCenterIds: string[], from, to }`.
-    - Answers `{ data: Record<workCenterId, JobWindowWire[]> }`, same shape as the existing single route.
-  - Client:
-    - `findWorkCenterJobs(workCenterIds: string[]): Promise<Record<string, WorkCenterJobs>>`
-    - `findJobWindowsBatch(workCenterIds: string[], range: { from: Date; to: Date }): Promise<Record<string, JobWindow[]>>`
-  - Every requested id is a key in the answer, empty or null when it has nothing.
-  - Both client functions split a list longer than 200 into chunks of 200, sent in parallel, and merge the answers.
-
-- [ ] **Step 1: Write the failing tests** (`work-center-jobs.service.test.ts`, real Mongo):
-  - three work centers:
-    - A has a running job (product with code, name and uom symbol);
-    - B has two ended jobs;
-    - C has none;
-  - A → `running` with every field, `lastEndedAt` null;
-  - B → `running` null, `lastEndedAt` = the later `endTime`;
-  - C → both null;
-  - the read uses one `find` for running jobs (the unique partial index) and one aggregate for the last end per work center. Assert with `profileOperations` from `@mes/testing`: 2 queries on `joborders` whatever the number of ids.
-- [ ] **Step 2: Run** `pnpm --filter production-service exec vitest run src/modules/internal/work-center-jobs.service.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement** `findWorkCenterJobs(workCenterIds: string[])` in the service: product and uom are joined with one `find` each over the distinct ids. Add the validators (strict, ObjectId, 1–200, unique) and routes on the internal router only. The job-windows batch reuses the existing bounded scan with `workCenterId: { $in }`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Contract tests.** In `performance.contract.test.ts`: both routes answer the documented shapes, unknown ids get empty entries, 201 ids → 400. In performance's OEE contract stubs, add both routes.
-- [ ] **Step 6: Commit**: `feat: read the jobs and job windows of many work centers in one call`.
-
-### Task 3: Work-center batch reads
-
-**Files:**
-- Create in `work-center/src/modules/internal/`:
-  - `work-centers-batch.{routes,validators,service}.ts`
-  - `current-shifts-batch.{routes,validators,service}.ts`
-  - `operators-batch.{routes,service}.ts`
-  - their tests
-- Modify: `work-center/src/core/loaders/express.ts`, `work-center/src/test/contracts/internal-consumers.contract.test.ts`
-- Modify in `performance/src/lib/internal-api/`:
-  - `work-center.client.ts`: batch snapshot read that serves cached ids from `wc:{id}` and fetches only the misses; `WorkCenterSnapshot` gains `name`; the `wc:{id}` TTL goes from 120 s to 300 s (spec §5).
-  - new `shift.client.ts` and `operators.client.ts`
-
-**Interfaces:**
-- Produces:
-  - `POST /internal/v1/work-centers:batch` `{ ids }` → `{ data: Record<id, WorkCenterSnapshotWire | null> }`, with the same fields as `GET /internal/v1/work-centers/:id`.
-  - `POST /internal/v1/work-centers/current-shifts:batch` `{ workCenterIds, at }` → `{ data: Record<id, { shiftId, name, startedAt, endsAt } | null> }`.
-    - Uses `getEffectiveSchedule` for the plant-local date and `currentRunningOccurrence` in `PLANT_TIMEZONE`.
-    - A shift crossing midnight belongs to the date it started.
-  - `POST /internal/v1/operators/active:batch` `{ workCenterIds }` → `{ data: Record<id, Array<{ operatorId, checkedInAt }>> }`, newest first.
-  - Clients:
-    - `getWorkCentersByIds(ids: string[]): Promise<Record<string, WorkCenterSnapshot | null>>`
-    - `getCurrentShifts(ids: string[], at: Date): Promise<Record<string, CurrentShift | null>>`, cached per work center under `shift:v1:{id}` until `endsAt`, at most 300 s
-    - `getActiveOperators(ids: string[]): Promise<Record<string, ActiveCheckIn[]>>`
-    - The three split a list longer than 200 into chunks of 200, sent in parallel, and merge the answers.
+  - `SpeedSample.cumArea`: value × milliseconds from the tag's first stored sample to this one. The first sample has 0; each next one has `pred.cumArea + pred.value × (occurredAt − pred.occurredAt)`.
+  - `SpeedSample.seq`: 1 for the first sample, `pred.seq + 1` after it.
+  - `calculateSpeedAvgMulti`: signature and result unchanged.
 
 - [ ] **Step 1: Write the failing tests.**
-  - Current shifts, real Mongo, `at` fixed:
-    - a work center with a default 06:00–14:00 shift at 07:42 Istanbul → that occurrence with `startedAt` `2026-11-23T03:00:00.000Z`;
-    - a date exception with another shift → the exception's shift;
-    - at 14:00:05 with only that shift → null;
-    - a 22:00–06:00 shift at 01:00 → started the previous day.
-  - Operators: open check-ins only, newest first, one query for any number of ids.
-  - Snapshots: archived ones are still returned; an unknown id → null.
-- [ ] **Step 2: Run** `pnpm --filter work-center-service exec vitest run src/modules/internal`. Expected: FAIL.
-- [ ] **Step 3: Implement** the three services and routes (internal router only). In performance, implement the three clients:
-  - snapshots: cached ids come from `wc:{id}`, misses in one batch call, then written back;
-  - shifts: cached per work center;
-  - operators: never cached.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Contract tests** for the three routes on the provider side, and stubs on the performance side.
-- [ ] **Step 6: Invalidation.** Performance's subscriber already consumes `events.work_center`. Add:
-  - `work_center.schedule.changed` → delete `shift:v1:{workCenterId}`;
-  - `work_center.shift.updated` / `deleted` → `cacheDelPattern('shift:v1:*')` (these events carry no work center).
+  - `ingestion.pipeline.test.ts`: three speed samples 10 at t0, 20 at t0+1 s, 5 at t0+3 s → `cumArea` 0, 10,000, 50,000 and `seq` 1, 2, 3. A sample dropped as `same_value` does not advance them. After a restart, the predecessor cache, reloaded from the last document, continues the chain.
+  - `speed.calc.test.ts`:
+    - Equivalence as in Task 2, against `speed.oracle.ts`, with windows inside a gap, before the first sample, and starting exactly on a sample. `valueArea`, `timeWeightedAverage`, `durationMs` and `sampleCount` must be equal (`valueArea` within 1e-6 relative).
+    - Cost: at most 4 documents per window on 100,000 samples.
+- [ ] **Step 2: Run** `pnpm --filter telemetry-service exec vitest run src/modules/ingestion src/modules/historian/calculations/speed.calc.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - Ingestion computes the two fields from the predecessor it already holds, and the predecessor cache carries them.
+  - A window's `valueArea` is `A(to) − A(from)`, where `A(t)` uses the last sample at or before `t` (0 when there is none).
+  - `sampleCount` is `seq(last ≤ to) − seq(last < from)`.
+- [ ] **Step 4: Run** the telemetry tests (`pnpm --filter telemetry-service test`) and `pnpm test:capacity`. Expected: PASS. The capacity result is no worse than Task 1's "Before"; write it into the baseline document under "After, ingestion".
+- [ ] **Step 5: Commit**: `perf: keep a running speed integral so speed windows cost the same at any length`.
 
-  Test with real Redis in a performance contract test: after the event, the next read misses the cache.
-- [ ] **Step 7: Commit**: `feat: read snapshots, current shifts and check-ins of many work centers in one call`.
-
-### Task 4: Operator names
+### Task 4: Telemetry batch read
 
 **Files:**
-- Modify: `user/src/modules/user/user.internal.routes.ts`, `user.service.ts`, `user.validators.ts` and their tests
+- Create: `telemetry/src/modules/historian/summaries-batch.{routes,validators,service}.ts` and their tests
+- Modify: `telemetry/src/core/loaders/express.ts` (internal router only), `telemetry/src/test/contracts/*` (the provider contract), `performance/src/lib/internal-api/telemetry.client.ts` and its test, performance's OEE contract stubs
+
+**Interfaces:**
+- Produces:
+  - Route `POST /internal/v1/historian/summaries:batch`. The body is `{ items: Array<{ tagId: string; produced?: Window[]; speed?: Window[]; latest?: true; device?: true }> }` with 1–200 items and unique `tagId`s. `Window = { from, to }`, at most 500 windows per item.
+  - The route answers `{ data: Record<tagId, SummaryItem | null> }`, with `SummaryItem = { produced?: ProducedMultiResult; speed?: SpeedMultiResult; latest?: { value: number; occurredAt: string } | null; device?: { status: 'online' | 'offline' | 'unknown' } | null }`. An unknown tag is `null`; asking produced of a non-counter tag gives `historian.counter_only` as that item's error, not a failed call.
+  - Client: `summariesBatch(items: SummaryRequest[]): Promise<Record<string, SummaryItem | null>>`. It splits more than 200 items into chunks sent in parallel.
+  - The route logs `historian.summary_batch` with the number of tags and windows and the documents read.
+
+- [ ] **Step 1: Write the failing tests.**
+  - Service, real Mongo: one counter tag, one speed tag, one unknown id.
+    - Produced and speed equal the single-tag functions for the same windows.
+    - `latest` is the last sample.
+    - `device` is the status of the edge device whose `deviceKey` the tag carries.
+    - The unknown id is `null`.
+  - Validators: 201 items → 400; duplicate `tagId` → 400; a window with `from ≥ to` → 400.
+  - Client (stubbed HTTP, as `telemetry.client.test.ts` does): 450 items → 3 calls, results merged.
+- [ ] **Step 2: Run** `pnpm --filter telemetry-service exec vitest run src/modules/historian/summaries-batch` and `pnpm --filter performance-service exec vitest run src/lib/internal-api/telemetry.client.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the route, the service and the client. Tags and devices are read with one `find` each for the whole batch.
+- [ ] **Step 4: Run** the tests and both services' `test:contract`. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat: summarize many tags in one internal call`.
+
+### Task 5: Production batch reads
+
+**Files:**
+- Create: `production/src/modules/internal/work-center-jobs.{routes,validators,service}.ts`, `job-order-windows-batch.{routes,validators}.ts`, their tests
+- Modify: `production/src/modules/internal/job-order-windows.service.ts`, `production/src/modules/job-order/job-order.model.ts` (index), `production/src/core/loaders/express.ts`, `production/src/test/contracts/performance.contract.test.ts`, `performance/src/lib/internal-api/production.client.ts`, performance's OEE contract stubs
+
+**Interfaces:**
+- Produces:
+  - `POST /internal/v1/work-center-jobs:batch` `{ workCenterIds }` (1–200, unique) → `{ data: Record<id, { running: RunningJob | null; lastEndedAt: string | null }> }`, where `RunningJob = { jobOrderId, code, productId, productCode, productName, uom, targetQuantity, plannedStartAt, dueAt, startTime }` and `uom` is the unit's symbol.
+  - `POST /internal/v1/job-order-windows:batch` `{ items: Array<{ workCenterId, from, to }> }` (1–200) → `{ data: Record<workCenterId, JobWindowWire[]> }`, the same shape as the single route.
+  - Job orders get the partial index `{ workCenterId: 1, endTime: -1 }` named `workCenterId_1_endTime_-1_ended`, with `partialFilterExpression: { endTime: { $type: 'date' } }`.
+  - Clients:
+    - `findWorkCenterJobs(ids: string[]): Promise<Record<string, WorkCenterJobs>>`
+    - `findJobWindowsBatch(items: Array<{ workCenterId: string; from: Date; to: Date }>): Promise<Record<string, JobWindow[]>>`
+    - Both chunk at 200.
+  - The existing `findProductStandardTimelinesBatch` and `findJobOrderRecordsBatch` (`production.client.ts:126`, `:154`) are reused. If their provider routes have a per-call limit, the client chunks at it.
+
+- [ ] **Step 1: Write the failing tests** (`work-center-jobs.service.test.ts`, real Mongo).
+  - Three work centers: A has a running job (product with code, name and uom), B two ended jobs, C none.
+    - A → every field, `lastEndedAt` null;
+    - B → `running` null, `lastEndedAt` = the later `endTime`;
+    - C → both null.
+  - Cost:
+    - with 5,000 ended jobs per work center for 20 work centers, the last-end read is one aggregation;
+    - `explain` shows `DISTINCT_SCAN` on `workCenterId_1_endTime_-1_ended`;
+    - `totalDocsExamined` ≤ 20.
+    - Check the `DISTINCT_SCAN` conditions for MongoDB 9 in its documentation (Context7) before writing the pipeline. If MongoDB chooses another plan, change the index or the pipeline until these two assertions hold; never loosen them.
+- [ ] **Step 2: Run** `pnpm --filter production-service exec vitest run src/modules/internal/work-center-jobs.service.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - Running jobs come from one `find`.
+  - The last end is one aggregation: `$match { workCenterId: { $in }, endTime: { $type: 'date' } }`, then `$sort { workCenterId: 1, endTime: -1 }`, then `$group { _id: '$workCenterId', lastEndedAt: { $first: '$endTime' } }`.
+  - Products and units come from one `find` each.
+  - The windows batch runs the existing bounded scan with one `$or` of `{ workCenterId, overlap(from, to) }` clauses.
+- [ ] **Step 4: Run** the tests and `pnpm --filter production-service test:contract`. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat: read the jobs and job windows of many work centers in one call`.
+
+### Task 6: Work-center batch reads
+
+**Files:**
+- Create in `work-center/src/modules/internal/`: `work-centers-batch.*`, `shifts-batch.*`, `operators-batch.*`, their tests
+- Modify: `work-center/src/core/loaders/express.ts`, `work-center/src/test/contracts/internal-consumers.contract.test.ts`
+- Modify in `performance/src/lib/internal-api/`: `work-center.client.ts` (batch snapshots from `wc:{id}`, misses fetched; `name` and `code` added; TTL 300 s); new `shift.client.ts`, `operators.client.ts`
+- Modify: `performance/src/jobs/subscribers.ts`
+
+**Interfaces:**
+- Produces:
+  - `POST /internal/v1/work-centers:batch` `{ ids }` → `{ data: Record<id, WorkCenterSnapshotWire | null> }`.
+  - `POST /internal/v1/work-centers/shifts:batch` `{ workCenterIds, at }` → `{ data: Record<id, { current: ShiftOccurrence | null; previous: ShiftOccurrence | null }> }`, with `ShiftOccurrence = { shiftId, name, startedAt, endsAt }`.
+    - `current` comes from `getEffectiveSchedule` and `currentRunningOccurrence` in `PLANT_TIMEZONE`.
+    - `previous` is the latest occurrence that ended at or before `current.startedAt` (or `at` when there is no current shift). It is found by walking back day by day to the earliest date any calendar of the work center covers; `null` when none.
+  - `POST /internal/v1/operators/active:batch` `{ workCenterIds }` → `{ data: Record<id, Array<{ operatorId, checkedInAt }>> }`, newest first.
+  - Clients:
+    - `getWorkCentersByIds(ids)`
+    - `getShifts(ids, at)`: cached under `shift:v1:{id}` until `current.endsAt`, at most 300 s
+    - `getActiveOperators(ids)`
+    - Each chunks at 200.
+
+- [ ] **Step 1: Write the failing tests**, with `at` fixed.
+  - Shifts:
+    - 06:00–14:00 at 07:42 Istanbul → `current.startedAt` `2026-11-23T03:00:00.000Z`, `previous` the 22:00–06:00 occurrence that started on 22 Nov;
+    - a date exception replaces the shift;
+    - at 14:00:05 with only that shift → `current` null and `previous` that day's 06:00–14:00;
+    - a Monday 07:00 request after a shift-free weekend → `previous` is Friday's last occurrence;
+    - a work center whose calendars start today, before its first shift → `previous` null.
+  - Operators: open check-ins only, newest first, one query for any number of ids.
+  - Snapshots: archived ones are returned; an unknown id is null.
+- [ ] **Step 2: Run** `pnpm --filter work-center-service exec vitest run src/modules/internal`. Expected: FAIL.
+- [ ] **Step 3: Implement** the routes (internal router only) and the clients.
+- [ ] **Step 4: Invalidation in `subscribers.ts`:**
+  - `work_center.schedule.changed` deletes `shift:v1:{workCenterId}`;
+  - `work_center.shift.updated` and `deleted` run `cacheDelPattern('shift:v1:*')`, because these events carry no work center.
+
+  Test with real Redis in a performance contract test: after the event, the next read misses.
+- [ ] **Step 5: Run** the tests and both services' `test:contract`. Expected: PASS.
+- [ ] **Step 6: Commit**: `feat: read snapshots, shifts and check-ins of many work centers in one call`.
+
+### Task 7: Operator names
+
+**Files:**
+- Modify: `user/src/modules/user/user.internal.routes.ts`, `user.service.ts`, `user.validators.ts`, their tests
 - Create: `performance/src/lib/internal-api/user.client.ts` and its test
 - Modify: `performance/src/jobs/subscribers.ts`
 
 **Interfaces:**
 - Produces:
-  - `POST /internal/v1/users/names:batch` `{ ids }` (1–500) → `{ data: Record<id, { name, surname } | null> }`
-  - `getUserNames(ids: string[]): Promise<Record<string, string | null>>`, returning `"Name Surname"`, cached per id under `user-name:v1:{id}` for 300 s; misses are read in chunks of 500
+  - `POST /internal/v1/users/names:batch` `{ ids }` (1–500) → `{ data: Record<id, { name, surname } | null> }`.
+  - `getUserNames(ids): Promise<Record<string, string | null>>` returns `"Name Surname"`. Each name is cached under `user-name:v1:{id}` for 300 s; misses are read in chunks of 500.
 
 - [ ] **Step 1: Write the failing tests.**
-  - user-service: two users and an unknown id → names, null for the unknown, nothing else in the answer (no email, no roles).
-  - performance (real Redis): the second call for the same ids makes no HTTP call; after `user.updated {userId}` that id is read again.
+  - user-service: two users and an unknown id → their names and `null`, and no other field (no email, no roles).
+  - performance, real Redis: a second call for the same ids makes no HTTP call; after `user.updated {userId}`, that id is read again.
 - [ ] **Step 2: Run** both. Expected: FAIL.
-- [ ] **Step 3: Implement** the route, the client, and the subscriber line that deletes `user-name:v1:{userId}` beside the existing auth-cache deletion.
+- [ ] **Step 3: Implement** the route and the client. In the subscriber, delete `user-name:v1:{userId}` beside the existing auth-cache deletion.
 - [ ] **Step 4: Run** both. Expected: PASS.
 - [ ] **Step 5: Commit**: `feat: read the names of many users in one call`.
 
-### Task 5: Stops, state, range and timeline
+### Task 8: Ranges, stops and state
 
 **Files:**
-- Create in `performance/src/modules/monitoring/`:
-  - `stops.repository.ts`, `state.ts`, `range.ts`, `timeline.ts`
-  - their tests
-- Modify: `performance/src/config/index.ts` (add `PLANT_TIMEZONE`, validated like user-service's), `docker-compose.yml` (pass `PLANT_TIMEZONE` to performance), `performance/vitest*.config.ts` env
+- Create in `performance/src/modules/monitoring/`: `range.ts`, `stops.repository.ts`, `state.ts`, their tests
+- Modify: `performance/src/config/index.ts` (`PLANT_TIMEZONE`, validated like user-service's), `docker-compose.yml` (pass it to performance), `performance/vitest*.config.ts` env, `performance/src/modules/unplanned-stop/unplanned-stop.model.ts` and `planned-stop/planned-stop.model.ts` (partial indexes)
 
 **Interfaces:**
 - Produces:
-  - `findMonitoringStops(workCenterIds: string[], at: Date): Promise<Record<string, { unplanned: OpenUnplanned | null; planned: ActivePlanned | null; lastEndedAt: Date | null }>>`
-    - Three queries for any number of ids: open unplanned (`endAt: null`), active planned (`status: 'active'`), and one aggregate for the latest stop end per work center.
+  - `resolveRange(name, now, shifts: { current: ShiftOccurrence | null; previous: ShiftOccurrence | null } | null): { from: Date; to: Date; end: Date; live: boolean } | null`. `name` is one of `currentShift`, `previousShift`, `today`, `yesterday` or `last7Days`.
+    - `currentShift`: from `current.startedAt`, to now floored to 30 s, end `current.endsAt`, live; `null` without a current shift.
+    - `previousShift`: `previous.startedAt` → `previous.endsAt`, closed.
+    - `today`: plant midnight → now floored to 30 s, end the next midnight, live.
+    - `yesterday`: the previous plant day, closed.
+    - `last7Days`: plant midnight six days ago → now floored, end the next midnight, live.
+  - `bucketsOf(range, interval: '1h' | '1d'): Array<{ from: Date; to: Date }>`: plant-local clock hours (or days) clipped to `[from, to]`; the last one partial.
+  - `findMonitoringStops(workCenterIds: string[]): Promise<Record<string, { unplanned: OpenUnplanned | null; planned: ActivePlanned | null; lastStopEndedAt: Date | null }>>`
+    - Four queries for any number of ids: open unplanned (`endAt: null`), active planned (`status: 'active'`), and one `DISTINCT_SCAN` aggregation per collection for the latest ended stop.
+    - The aggregations use new partial indexes, as Task 5 does for job orders: `{ workCenterId: 1, endAt: -1 }` on unplanned stops where `endAt` is a date, and `{ workCenterId: 1, actualEndAt: -1 }` on planned stops where `actualEndAt` is a date. The existing start indexes cannot serve this, because planned stops on record for the future sort after the last ended one.
     - `OpenUnplanned = { unplannedStopId, reasonId, reasonName, source, startAt }`
-    - `ActivePlanned = { plannedStopId, reasonId, reasonName, startedAt, plannedEndAt }`
-    - Reason names come from the cached reasons.
-  - State is derived from the stops first: an open planned or unplanned stop decides it without the job read, so when production does not answer, a work center with an open stop still shows it; only when no stop is open and the job read failed is `state` null with `monitoring.section_unavailable`.
-  - `deriveState(input: { planned: ActivePlanned | null; unplanned: OpenUnplanned | null; running: RunningJob | null; lastStopEndedAt: Date | null; lastJobEndedAt: Date | null }, asOf: Date): { value: 'running' | 'unplanned_stop' | 'planned_stop' | 'idle'; since: string | null; asOf: string }`
-  - `resolveRange(name: 'currentShift' | 'today' | 'yesterday' | 'last24h', now: Date, shift: CurrentShift | null): { from: Date; to: Date } | null`
-    - `to` = now floored to 30 s, except `yesterday`.
-    - `today` = plant-local midnight.
-    - `yesterday` = the previous plant-local day, from its midnight to today's midnight; it is a closed range (60 s cache).
-    - `last24h` = `to − 24 h`.
-    - `currentShift` = the shift's `startedAt`, or `null` without a shift.
-  - `buildTimeline(range, jobWindows: JobWindow[], stops: NormalizedStop[]): TimelineSegment[]`
-    - `TimelineSegment = { kind, from, to, reasonId, jobOrderId }`, contiguous, covering the range exactly.
-    - It reuses `normalize()` from `interval-normalizer.ts`, so planned beats unplanned.
+    - `ActivePlanned = { plannedStopId, reasonId, reasonName, source, startedAt, plannedEndAt }`
+    - Reason names come from a reason-name map cached for 300 s and dropped in-process on reason writes, as `policy.service.ts` does with the policy.
+  - `deriveState(input: { planned; unplanned; running: RunningJob | null; jobReadFailed: boolean; lastStopEndedAt: Date | null; lastJobEndedAt: Date | null }, asOf: Date): State | null`
+    - `State = { value: 'running' | 'unplanned_stop' | 'planned_stop' | 'idle'; since: string | null; asOf: string }`.
+    - The stops decide first; `null` only when no stop is open and the job read failed.
+    - `since` follows spec §9 decision 6.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `state.test.ts`:
-    - each of the four states with its `since` (Decision 6);
-    - planned and unplanned together → `planned_stop`;
-    - running after a stop that ended at 08:12, on a job started at 07:00 → since 08:12;
-    - idle with no job ever → since null.
   - `range.test.ts`:
     - 07:42:11 and 07:42:29 → the same `to`;
-    - `today` at 01:30 Istanbul → the previous day's 21:00Z;
-    - `yesterday` at 01:30 Istanbul on 23 Nov → 21 Nov 21:00Z to 22 Nov 21:00Z;
-    - `currentShift` without a shift → null.
-  - `timeline.test.ts`:
-    - idle 06:00–06:06, running, an unplanned stop with a reason, running, a planned stop, running to now;
-    - segments contiguous and in order;
-    - their durations sum to the range;
-    - an unplanned stop inside a planned one is shown as planned.
-  - `stops.repository.test.ts` (real Mongo): 3 queries for 1 and for 50 work centers (`profileOperations`).
+    - `today` at 01:30 Istanbul → from the previous day's 21:00Z;
+    - `last7Days` on 23 Nov at 10:42 Istanbul → from 16 Nov 21:00Z, end 23 Nov 21:00Z;
+    - `yesterday` on 23 Nov → 21 Nov 21:00Z to 22 Nov 21:00Z, not live;
+    - `currentShift` without a shift → null;
+    - `bucketsOf` for 06:30–10:42 → 06:30–07:00, then whole hours, then 10:00–10:42;
+    - `bucketsOf(last7Days, '1d')` → 7 buckets.
+  - `state.test.ts`:
+    - the four states with their `since`;
+    - planned and unplanned together → `planned_stop`;
+    - running after a stop that ended at 08:12, on a job started at 07:00 → since 08:12;
+    - idle, never had a job → since null;
+    - open unplanned stop and the job read failed → `unplanned_stop`;
+    - no stop and the job read failed → null.
+  - `stops.repository.test.ts`, real Mongo:
+    - 4 queries for 1 and for 50 work centers (`profileOperations`);
+    - with 2,000 ended stops of each kind per work center for 20 work centers, plus planned stops on record for tomorrow, each latest-end aggregation shows `DISTINCT_SCAN` and `totalDocsExamined` ≤ 20, and the result ignores tomorrow's stops.
 - [ ] **Step 2: Run** `pnpm --filter performance-service exec vitest run src/modules/monitoring`. Expected: FAIL.
-- [ ] **Step 3: Implement** the four files and the config. `resolveRange` uses `@date-fns/tz` (`TZDate`) for plant midnight, as `@mes/frontend/time` does.
+- [ ] **Step 3: Implement** the files and the config. Plant midnight uses `TZDate` from `@date-fns/tz`.
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit**: `feat: derive the state, range and timeline of many work centers from batched reads`.
+- [ ] **Step 5: Commit**: `feat: resolve plant ranges and derive state from batched stop reads`.
 
-### Task 6: OEE from a preloaded context, cached
+### Task 9: Load once, compute in memory
 
 **Files:**
-- Modify: `performance/src/modules/oee/oee.service.ts`, `oee.validators.ts`, `oee.controller.ts`, `virtual-work-center.ts`, `oee.openapi.ts` (or wherever its path is registered)
-- Create: `performance/src/modules/oee/oee.cache.ts` and its test (real Redis, `startRedisTestContainer`)
+- Create: `performance/src/modules/oee/oee.load.ts`, `oee.compute.ts`, their tests
+- Modify: `performance/src/modules/oee/oee.service.ts` (`calculateOee` becomes load + compute for one work center), `oee.repository.ts` (`findStopsForOeeBatch`)
 
 **Interfaces:**
-- Consumes: Task 1 metrics; Task 2 `findJobWindowsBatch`; Task 3 `getWorkCentersByIds`; Task 5 `findMonitoringStops`'s range form (`findStopsForOee` stays).
+- Consumes:
+  - Task 4 `summariesBatch`;
+  - Task 5 `findJobWindowsBatch`, `findWorkCenterJobs`, `findProductStandardTimelinesBatch`, `findJobOrderRecordsBatch`;
+  - Task 6 `getWorkCentersByIds`;
+  - Task 8 `bucketsOf`;
+  - `normalize()` from `interval-normalizer.ts`; the availability, productivity and quality calcs.
 - Produces:
-  - `calculateOee(input: OeeInput, context?: OeeContext): Promise<OeeOutput>`
-    - `OeeContext = { workCenter: WorkCenterSnapshot; policy: ResolvedPolicy; nonOeeReasonIds: Set<string>; jobWindows: JobWindow[]; stops: { planned; unplanned; microStopReasonId } }`
-    - When given, stage 1 reads nothing.
-  - `loadOeeContexts(workCenterIds: string[], range): Promise<Record<string, OeeContext>>`
-    - Reads policy and reasons once, job windows through the batch, and stops in one query each for all ids.
-  - `cachedOee(workCenterId: string, range: { from: Date; to: Date }, kind: 'named' | 'closed', context?: OeeContext): Promise<OeePublicResponse>`
-    - Key `oee:v1:{id}:{fromIso}:{toIso}`.
-    - TTL 30 s (named) or 60 s (closed).
-    - `cacheWrapDedup`, so concurrent asks calculate once.
-    - Logs `oee.calculated` with `fromCache: true` on a hit.
-  - A virtual work center is composed from `cachedOee` of each contributor.
-  - `GET /oee` accepts `range=currentShift|today|yesterday` instead of `from`/`to` (exactly one of the two forms; otherwise 400 `error.invalid_range`).
+  - `PassRequest = { workCenterId: string; from: Date; to: Date; end: Date; interval: '1h' | '1d' | null; variant: 'full' | 'production' }`
+    - `full` computes OEE, production and timeline;
+    - `production` computes production only, without loading unplanned stops.
+  - `loadContexts(requests: PassRequest[]): Promise<Map<PassRequest, OeeContext>>`
+    - one call or query per source for all requests;
+    - every telemetry window of every request (whole period, each bucket, `[job.startTime, to]` for `jobProduced`, the latest speed) goes in one `summariesBatch`;
+    - one `oee.loaded` log line.
+  - `findStopsForOeeBatch(items: Array<{ workCenterId; from; to }>): Promise<Record<string, { planned; unplanned }>>`: one query per collection.
+  - `computePass(ctx: OeeContext, request: PassRequest): PassResult`, pure:
+    - `PassResult = { summary: PassSummary; timeline: TimelineSegment[] | null; buckets: PassBucket[] | null; detail: OeePublicResponse | null }`
+    - `PassSummary = { oee: OeeHeadline | null; production: ProductionFigures; from; to }`
+    - `OeeHeadline = { status, oee, availability, productivity, quality }`
+    - `ProductionFigures = { produced, good, scrap, adjustments, expected: number | null, plannedSeconds, jobProduced: number | null, planToEnd: number | null, uom: string | null, standardMinutesGood: number | null, standardMinutesPlan: number | null, speed: { value; occurredAt } | null, withoutStandard: boolean }`
+      - `planToEnd` is the running job's standard rate × planned seconds from `to` to `end`, minus the planned stops on record in that time.
+    - `PassBucket = { from; to; oee: OeeHeadline | null; production: Pick<ProductionFigures, 'good' | 'expected' | 'standardMinutesGood' | 'standardMinutesPlan'> }`
+    - `timeline` covers `[from, to]` contiguously; an unplanned segment without a reason has `reasonId: null`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `oee.cache.test.ts`, real Redis, the clients stubbed at the HTTP boundary as the contract tests do:
-    - ten concurrent `cachedOee` for the same key → one calculation;
-    - after the TTL (fake timers, or a TTL override for the test) → a second one;
-    - a virtual work center of three contributors asked twice → three calculations in total.
-  - `oee.service.test.ts`: `calculateOee` with a context makes no stage-1 call.
-  - `oee.validators.test.ts`:
-    - `range` alone is valid;
-    - `from`+`to` alone is valid;
-    - both together, or neither, gives 400.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** The existing `calculate()` (used by `GET /oee`) goes through `cachedOee`. A named range is resolved with Task 5's `resolveRange`; the shift comes from Task 3's client.
-- [ ] **Step 4: Run** the unit tests and `pnpm --filter performance-service test:contract`. Expected: PASS; the existing OEE contract scenarios are unchanged.
-- [ ] **Step 5: Commit**: `feat: calculate oee from a preloaded context and cache it per range`.
-
-### Task 7: Production section
-
-**Files:**
-- Create: `performance/src/modules/monitoring/production-section.ts` and its test
-
-**Interfaces:**
-- Consumes: Task 2 `RunningJob`; Task 5 range and stops; `splitAtStandards`, `countedOutput`, `speedOutput` from `productivity.calc.ts`; `findProductStandardTimelinesBatch`, `findJobOrderRecordsBatch`, `producedSummary`, `speedSummary`.
-- Produces: `loadProductionSections(items: Array<{ workCenter: WorkCenterSnapshot; job: RunningJob; range: { from: Date; to: Date }; plannedStops: NormalizedStop[] }>): Promise<Record<string, ProductionSection>>`
-  - `ProductionSection = { produced: number; jobProduced: number; expected: number | null; plannedSeconds: number; scrap: number; adjustments: number; good: number; asOf: string }`
-  - `plannedSeconds` = the job order's time inside the range, minus the planned stops (unplanned stay in).
-  - `expected` is computed per standard segment from `splitAtStandards`.
-  - Each work center's result is cached under `monitoring:v1:production:{id}:{jobOrderId}:{fromIso}:{toIso}` for 10 s.
-  - Standards and records: one batch call each for all items.
-  - Telemetry: one call per tag. The windows must not overlap (the historian clients require it), so a job that started before the range sends [job start, range from) and [range from, now): `produced` is the second, `jobProduced` the sum of both.
-
-- [ ] **Step 1: Write the failing tests.**
-  - A count-based job started 2 h ago, inside an 8 h shift that began 4 h ago:
-    - 7,200 s in range with a 600 s planned stop gives `plannedSeconds` 6,600;
-    - a standard at 40/min gives `expected` 4,400;
-    - scrap 140 and adjustments −20 with produced 9,120 give `good` 8,960.
-  - The standard changes from 40/min to 60/min halfway → `expected` = the sum of both segments.
-  - No valid standard → `expected` null, the rest present.
-  - A job that started before the shift → `jobProduced` > `produced`.
-  - Downstream calls for 1 and 10 items: standards 1, records 1, telemetry = the number of distinct tags.
-- [ ] **Step 2: Run.** Expected: FAIL.
+  - `oee.compute.test.ts`, with contexts built in memory:
+    - Production: a job started 2 h ago in an 8 h shift begun 4 h ago.
+      - 7,200 s with a 600 s planned stop → `plannedSeconds` 6,600;
+      - standard 40/min → `expected` 4,400;
+      - produced 9,120, scrap 140, adjustments −20 → `good` 8,960;
+      - standard minutes: good 224, plan 110.
+    - The standard changes from 40/min to 60/min halfway → `expected` is the sum of both segments.
+    - No valid standard → `expected` null and `withoutStandard` true, the rest present (Review Focus 3).
+    - A job started before the shift → `jobProduced` > `produced`.
+    - `planToEnd` with 3 h left and a recorded 30 min planned stop in it, at 40/min → 6,000.
+    - Buckets: each bucket's OEE equals `computePass` over that hour alone; the bucket `good` values sum to the total.
+    - A micro-stop that spans an hour edge is classified on its whole length before it is cut.
+    - Timeline: segments contiguous, in order, durations summing to the period; an unplanned stop inside a planned one shows as planned.
+  - `oee.load.test.ts`, real Mongo, clients stubbed at HTTP as the OEE contract test does:
+    - downstream calls are equal for 1, 10 and 50 requests (from `withRequestMetrics`);
+    - `variant: 'production'` makes no unplanned-stop query.
+  - `oee.service.test.ts`: `calculateOee` over the existing scenarios gives the same public results as before. The existing tests stay unchanged and pass.
+- [ ] **Step 2: Run** `pnpm --filter performance-service exec vitest run src/modules/oee`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit**: `feat: produced against expected for the running job orders of many work centers`.
+  - Move the four stages of `calculateOee` into `loadContexts` (reads) and `computePass` (logic).
+  - Telemetry results are attributed back to each window by index.
+- [ ] **Step 4: Run** the OEE tests and `pnpm --filter performance-service test:contract`. Expected: PASS, and the existing OEE contract scenarios are unchanged.
+- [ ] **Step 5: Commit**: `refactor: split the oee calculation into one batched load and a pure compute`.
 
-### Task 8: The monitoring endpoint
+### Task 10: Passes, shared and cached
 
 **Files:**
-- Create in `performance/src/modules/monitoring/`:
-  - `monitoring.validators.ts`, `monitoring.routes.ts`, `monitoring.controller.ts`, `monitoring.service.ts`, `monitoring.openapi.ts`
-  - their tests
-- Modify: `performance/src/core/loaders/express.ts` (public API router only), `docker-compose.yml` (add ``PathPrefix(`/api/v1/monitoring`)`` to the performance router rule), the OpenAPI document registration, `packages/api-client/openapi/performance.json` (emit) and the generated types
-- Modify: performance locales (`monitoring.section_unavailable`, `monitoring.no_context`) in every language
+- Create: `performance/src/modules/oee/pass.cache.ts` and its test (real Redis), `oee.series.ts` and its test
+- Modify: `oee.service.ts`, `virtual-work-center.ts`, `oee.validators.ts`, `oee.controller.ts`, `oee.routes.ts`, the OEE OpenAPI registration, `packages/api-client/openapi/performance.json` (emit) and the generated types
 
 **Interfaces:**
-- Consumes: every earlier task.
-- Produces: `GET /api/v1/monitoring/work-centers?workCenterIds&include&range`, exactly as spec §3.1, with:
-  - `operators: Array<{ operatorId, name, checkedInAt }>`
-  - `production.jobProduced`
-  - `reasonName` on both stops
-  - `meta: { range: { name, from?, to? }, serverTime }`
-  - `from` and `to` are present when every row shares them (`today`, `last24h`); for `currentShift` they are per row, inside `shift`.
+- Consumes: Task 9; Task 6 `getShifts`; Task 8 `resolveRange`, `bucketsOf`.
+- Produces:
+  - `getPasses(requests: PassRequest[], parts: Array<'summary' | 'timeline' | 'buckets' | 'detail'>): Promise<Map<PassRequest, Partial<PassResult>>>`
+    1. Read every needed key with one `MGET`.
+    2. Wait for the keys an in-process in-flight map holds.
+    3. Load and compute the rest in one `loadContexts` call.
+    4. Write all four parts of each computed pass with one pipeline: 30 s when live, 60 s when closed.
+    5. Call `countPass` with the number computed.
+  - `GET /oee` takes `range=currentShift|previousShift|today|yesterday` or `from`/`to`; exactly one form, otherwise 400 `error.invalid_range`.
+  - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` → `{ data: { workCenterId, interval: '1h', total: OeePublicResponse, buckets: Array<OeePublicResponse & { from, to }> } }`.
+  - A virtual work center:
+    - composes its contributors' passes with the existing factor rules, per bucket as well;
+    - for `currentShift` and `previousShift`, each contributor's own shift;
+    - buckets align by their plant-local start, and a contributor without that bucket counts as `no_context`.
 
-- [ ] **Step 1: Write the failing tests** (`monitoring.service.test.ts`; Mongo real, Redis real, downstream services stubbed at HTTP as the OEE contract test does):
+- [ ] **Step 1: Write the failing tests.**
+  - `pass.cache.test.ts`, real Redis:
+    - ten concurrent `getPasses` for the same 10 requests → one `loadContexts` call, 10 passes;
+    - a second call within 30 s → 0 passes;
+    - after the TTL (a TTL override for the test) → 10 again;
+    - request A for work centers 1–10 is still loading when request B asks for 5–15 → B waits for 5–10 and loads only 11–15 (Review Focus 5);
+    - asking only `summary` reads only the `summary` keys.
+  - `oee.series.test.ts`:
+    - an 8-hour shift → 8 buckets and a total;
+    - `yesterday` → 24 buckets;
+    - each bucket equals `GET /oee` over the same hour;
+    - a virtual work center of three contributors on different shifts → each bucket is the composition of the contributors' buckets, and each contributor is loaded once.
+  - `oee.validators.test.ts`: `range` alone is valid; `from`+`to` alone is valid; both or neither → 400.
+- [ ] **Step 2: Run** `pnpm --filter performance-service exec vitest run src/modules/oee`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `calculate()` (used by `GET /oee`) goes through `getPasses` with `detail`. Register the series path, then run `pnpm openapi:emit` and `pnpm --filter @mes/api-client generate`.
+- [ ] **Step 4: Run** the tests, `pnpm --filter performance-service test:contract` and `pnpm typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat: share oee passes across requests and add the hourly series`.
+
+### Task 11: `GET /monitoring/work-centers`
+
+**Files:**
+- Create in `performance/src/modules/monitoring/`: `work-centers.{validators,routes,controller,service,openapi}.ts`, their tests
+- Modify: `performance/src/core/loaders/express.ts` (public router only), `docker-compose.yml` (add ``PathPrefix(`/api/v1/monitoring`)`` to the performance router rule), performance locales (`monitoring.section_unavailable`, `monitoring.no_context`) in every language, OpenAPI emit and generate
+
+**Interfaces:**
+- Consumes: Tasks 4–10.
+- Produces: `GET /api/v1/monitoring/work-centers?workCenterIds&include`, exactly as spec §3.1.
+  - The `production` section adds `pace: 'on_pace' | 'behind' | 'not_started' | null`. **Blocked until spec §9 open 2 is answered**: build every other section first and add `pace` with the owner's rule.
+  - `meta.shifts` groups the answered work centers' current shifts by `shiftId` and `startedAt`.
+
+- [ ] **Step 1: Write the failing tests** (`work-centers.service.test.ts`; real Mongo and Redis; other services stubbed at HTTP).
   - Defaults:
-    - no `include` → only `state` and `job`;
-    - no `workCenterIds` → every visible work center;
-    - hidden ids absent;
+    - no `include` → `state` and `job` only;
+    - no `workCenterIds` → every visible physical work center;
+    - hidden ids and virtual ones absent;
     - duplicates answered once;
-    - a virtual work center is absent, whether asked by id or not;
     - a malformed id → 400;
-    - 400 visible work centers and no `workCenterIds` → all 400 answered;
-    - an unknown section → 400.
-  - Permissions: a caller with `readJobOrders` only, asking `state,job,oee` → `job` present; `state` and `oee` null with `auth.insufficient_permissions` in `errors`.
-  - Isolation: the work-center operators stub answers 503 → HTTP 200, `operators` null with `monitoring.section_unavailable`, the others present, one `warn` log.
-  - Review Focus 1: no current shift → `shift`, `production`, `oee`, `timeline` null with `monitoring.no_context`; `state`, `job`, `stops`, `operators` present.
-  - Batching: downstream calls for `include=state,job,stops,operators` with 1, 10 and 50 work centers are equal (from `withRequestMetrics`).
-  - Shared reads: `include=oee,timeline` loads the job windows and the stops once.
-  - Logging: one `monitoring.read` line with `sections`, `workCenters`, `downstreamCalls`, `cacheHits`, `cacheMisses`, `sectionsMs`.
-  - The wire shape matches spec §3.1's example plus this plan's additions: instants end in `Z`, durations are seconds.
+    - an unknown section → 400;
+    - 400 visible work centers → 400 answered.
+  - Permissions: a caller with `readJobOrders` only, asking `state,job,oee` → `job` present; `state` and `oee` null with `auth.insufficient_permissions`.
+  - Isolation: the operators stub answers 503 → HTTP 200, `operators` null with `monitoring.section_unavailable`, one `warn` log.
+  - Review Focus 1: no current shift → the period sections null with `monitoring.no_context`, the others present.
+  - Review Focus 4: two shifts → `meta.shifts` has both with their counts.
+  - Cost:
+    - `include=state,stops,job,operators,signal` → equal downstream calls for 1, 10 and 50 work centers;
+    - `include=oee,production,timeline` → one `loadContexts` and the passes shared with a following `GET /oee/series` for the same work center within 30 s (0 passes on the second).
+  - Logging: one `monitoring.read` line with the fields of spec §7.
+  - Wire shape: as spec §3.1's example; instants end in `Z`.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-  - The validators parse CSV into unique arrays.
-  - The service, in order:
-    1. scope: the visible ids, intersected with the requested ones;
-    2. snapshots and shifts once;
-    3. ranges per row;
-    4. each asked section with `Promise.allSettled` under `timeSection`;
-    5. a rejected section → `null` + error + `logger.warn('Monitoring section failed', { event: 'monitoring.section_failed', section, error })`;
-    6. one `monitoring.read` log.
-  - Routing: no route-level permission; per-section checks use `req.user.permissions` (`*` passes).
-  - Register the OpenAPI path, then run `pnpm openapi:emit` and `pnpm --filter @mes/api-client generate`.
-- [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.
-- [ ] **Step 5: Commit**: `feat: answer many work centers' live sections in one request`.
+- [ ] **Step 3: Implement.** The service runs in order:
+  1. scope;
+  2. snapshots and shifts once;
+  3. the asked sections with `Promise.allSettled` under `timeSection`, where the period sections share one `getPasses` call for the current shift (`full`, `1h`) and `oeePrevious` one for the previous shift (`full`, no buckets, `summary` part only);
+  4. a rejected section becomes `null` plus its error and `logger.warn('Monitoring section failed', { event: 'monitoring.section_failed', section, error })`;
+  5. one `monitoring.read` line.
 
-### Task 9: OEE series
+  Permissions are checked per section on `req.user.permissions`, where `*` passes.
+- [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat: answer the live sections of many work centers in one request`.
+
+### Task 12: `GET /monitoring/production` and `GET /monitoring/plant-oee`
 
 **Files:**
-- Create: `performance/src/modules/oee/oee.series.ts` and its test
-- Modify: `oee.routes.ts`, `oee.validators.ts`, `oee.controller.ts`, OpenAPI, emit and generate
+- Create in `performance/src/modules/monitoring/`: `production.{validators,routes,controller,service,openapi}.ts`, `plant-oee.{routes,controller,service,openapi}.ts`, their tests
+- Modify: OpenAPI emit and generate
 
 **Interfaces:**
-- Produces: `GET /api/v1/oee/series?workCenterId&range=currentShift|today|yesterday`.
-  - Answers `{ data: { workCenterId, interval: '1h', buckets: Array<OeePublicResponse & { from, to }> } }`.
-  - The last bucket may be partial.
-  - Physical and virtual work centers: the OEE analysis board lets the user pick either. A virtual work center's buckets are composed per bucket from its contributors' series with `composeFactor`, as `virtual-work-center.ts` composes one result.
-  - Buckets are plant-local hours; a range is at most one day, so at most 24 buckets (25 on a day the clocks go back in a zone with summer time).
-  - Permission `readOee`; visibility as `GET /oee`.
+- Consumes: Tasks 6, 8, 10.
+- Produces:
+  - `GET /api/v1/monitoring/production?range=currentShift|today|last7Days&workCenterIds`, exactly as spec §3.2.
+    - `currentShift` uses each work center's current-shift pass (`full`, `1h`, `buckets` part), the same keys as Task 11.
+    - `today` and `last7Days` use `production` passes (`1h`, `1d`).
+    - Buckets of different work centers are added by their start.
+  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3. **Blocked until spec §9 open 1 is answered**: the resolution of the plant virtual work center follows the owner's rule. The composition reads the contributors' current-shift passes (`buckets`, `summary`) and previous-shift passes (`summary`).
 
 - [ ] **Step 1: Write the failing tests.**
-  - An 8-hour shift → 8 buckets aligned to the hour; `yesterday` → 24 buckets; an unknown `range` or a `from`/`to` → 400.
-  - The context is loaded once:
-    - stage-1 reads once;
-    - standards and records once;
-    - one telemetry call per tag carrying every bucket's windows.
-  - Each bucket equals `calculateOee` over the same hour, compared field by field.
-  - A virtual work center of three contributors: each bucket equals the composition of the contributors' buckets, and each contributor's context is loaded once.
+  - Production:
+    - three work centers in pcs → quantities, and `totals.good` = the sum of the rows' `good`;
+    - one in m → standard minutes;
+    - one without a standard → in `workCentersWithoutStandard` and in neither line (Review Focus 3);
+    - `planAtEnd` = `planToNow` + Σ `planToEnd`;
+    - `forecastAtEnd` = `planAtEnd × good ÷ planToNow` (the canvas's 10,620, 11,280 and 19,200 give 18,076.6);
+    - `today` and `last7Days` → `planAtEnd` and `forecastAtEnd` null;
+    - `last7Days` → 7 daily buckets;
+    - Review Focus 4: Morning and Day shifts → the span is 06:00–19:00 and each work center counts only inside its own shift;
+    - a work center without a current shift is left out of `currentShift`;
+    - virtual ids are absent;
+    - `range` missing or unknown → 400.
+  - Plant OEE, with the owner's rule:
+    - one top-level virtual → one block;
+    - its `current` equals `GET /oee?range=currentShift` for it;
+    - `hourly` equals `GET /oee/series`;
+    - `previous` equals `range=previousShift`;
+    - no virtual visible → empty array;
+    - a contributor without a current shift counts as `no_context`;
+    - no current-shift pass is computed when Task 11's endpoint has just computed the contributors.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement** `calculateOeeSeries(workCenterId: string, range: { from: Date; to: Date }, kind: 'named' | 'closed')`, buckets of one plant-local hour.
-  - Load the context once.
-  - Cut job windows and stops per bucket in memory.
-  - Gather every bucket's telemetry windows into one summary call per tag and attribute the results back by window.
-  - Cache the whole series for 30 s (`currentShift`, `today`) or 60 s (`yesterday`) under `oee:v1:series:{id}:{fromIso}:{toIso}:1h`.
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit**: `feat: hourly oee series from one loaded context`.
+- [ ] **Step 3: Implement**, register both paths, emit and generate.
+- [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat: plant production chart and plant oee for the overview`.
 
-### Task 10: Acceptance on the real services
+### Task 13: Acceptance on the real services
 
 **Files:**
 - Create: `e2e/src/monitoring/monitoring.e2e.test.ts`
-- Modify: `docs/performance/monitoring-baseline.md` (the "After" section), the spec (status Accepted, §9 answered with this plan's decisions, §5's product-name row replaced by Decision 4)
+- Modify: `docs/performance/monitoring-baseline.md` ("After"), the spec (status Accepted, §9's open questions answered)
 
-**Interfaces:**
-- Consumes: Task 1's e2e support, every endpoint.
+- [ ] **Step 1: Write the tests** (spec §8), with `seedFloor` for 10, 50 and 400 work centers:
+  - Downstream calls of each monitoring endpoint, from the `monitoring.read` line: equal for 1, 10 and 50 work centers; at 400 only the extra chunks of the internal batches.
+  - The 400 run records:
+    - the duration of the Overview's four requests, cold and warm;
+    - the Live floor's single request.
+  - 10 restricted users asking the same 10 work centers' `oee` within 30 s → passes total 10.
+  - Nobody asking for 60 s → no `oee.loaded` line.
+  - Production stopped with `stopService('production')`:
+    - HTTP 200;
+    - `job` and `production` null with `monitoring.section_unavailable`;
+    - `state` present where a stop is open, null with that error elsewhere;
+    - `stops`, `operators` and `signal` present.
 
-- [ ] **Step 1: Write the tests** (spec §8 and §10), with `seedFloor` for 10, 50 and 400 work centers:
-  - Downstream calls for `include=state,job,stops,operators`: equal for 1, 10 and 50 work centers, and for 400 only the extra chunks of the internal batches (2 per batch route) (read from the `monitoring.read` log line). The 400 run also records the request duration and the first-request OEE cost for the whole floor in the baseline document.
-  - 10 restricted users, each asking the same 10 work centers' `oee` within 30 s: 10 `oee.calculated` lines with `fromCache: false`, not 100.
-  - Nobody asking for 60 s: no `oee.calculated` line.
-  - Production stopped with `stopService('production')`: HTTP 200; `job` and `production` null with `monitoring.section_unavailable`; `state` present for the work centers with an open stop and null with that error for the others; `stops` and `operators` present. Restart it afterwards.
-  - `oee/series` for an 8-hour shift: one `oee.calculated` stage-1 load.
-  - Visibility: a user without one of the work centers does not see it.
-  - Permissions: a user without `readOee` gets `oee: null` with `auth.insufficient_permissions`.
-- [ ] **Step 2: Run** `pnpm test:e2e -- monitoring`. Expected: PASS. Fix the cause of any failure; never loosen an assertion.
-- [ ] **Step 3: Record the "After" numbers** beside "Before" in `docs/performance/monitoring-baseline.md`, measured with the same seed and in the same table. Set the duration budgets from the two: no budget is invented without a baseline.
-- [ ] **Step 4: Update the spec.** Status Accepted, §9 answered with the Decisions above, §5's product-name row replaced.
-- [ ] **Step 5: Run** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:contract`, `pnpm test:e2e`. Expected: all green.
+    Restart production afterwards.
+  - Visibility: a user without one work center does not see it in any of the four endpoints.
+  - Permissions: a user without `readOee` gets `oee: null` with `auth.insufficient_permissions`, and `plant-oee` answers 403.
+- [ ] **Step 2: Run** `pnpm test:e2e -- monitoring` and `pnpm --filter telemetry-service measure:summaries`. Expected: PASS. Fix the cause of any failure; never loosen an assertion.
+- [ ] **Step 3: Record "After"** beside "Before" in `docs/performance/monitoring-baseline.md`, with the same seed and in the same table. Set the duration budgets from the two; none is invented without a baseline. If the cold request at 400 work centers is slower than the owner accepts, bring the numbers to the owner before building spec §5's "serve the previous value" step.
+- [ ] **Step 4: Update the spec**: status Accepted, and §9's open questions answered with the owner's decisions.
+- [ ] **Step 5: Run** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:contract`, `pnpm test:e2e`, `pnpm test:capacity`. Expected: all green.
 - [ ] **Step 6: Commit**: `test: measure the monitoring api against the baseline on the real services`.
