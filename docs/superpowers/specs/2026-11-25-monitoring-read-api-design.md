@@ -177,21 +177,18 @@ The Overview's production chart, for the visible physical work centers (or `work
 
 ### 3.3 `GET /api/v1/monitoring/plant-oee`
 
-The Overview's OEE card. The canvas reads plant OEE from a virtual work center assigned to the user ("Create one, add the lines as contributors and assign it to yourself"; archiving it "removes plant OEE from the Overview").
+The Overview's OEE card: plant OEE over the **physical work centers the caller can see**, the same set as the table and the chart. No virtual work center takes part (owner, 2026-11-27: the manufacturer wants the real value produced in the factory, and a virtual work center would count its contributors a second time).
 
-- **Which virtual work center:** section 9, question 1. Proposed: every visible virtual work center that no other visible virtual work center has as a contributor, ordered by code. Usually that is one.
-- The answer is `{ data: Array<{ workCenterId, code, name, current, hourly, previous }> }`:
-  - `current`: the status, the four ratios and `asOf`;
-  - `hourly`: the same per plant-local hour of the shift, the last one partial;
-  - `previous`: the previous shift, or `null`.
-  - An empty array is the card's "Not available yet" state.
-- **Composition:** the factor rules of `virtual-work-center.ts` (primary, average, weighted), applied to the contributors' results:
-  - to their current shift, each contributor its own (Decision 14);
-  - to each hour bucket;
-  - and to their previous shift.
-  - Nothing is calculated that 3.1 did not already calculate for those contributors.
+- The answer is `{ data: { current, hourly, previous, workCenterCount } }`:
+  - `current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
+  - `hourly`: the same per plant-local hour, the last one partial;
+  - `previous`: the same over each work center's previous shift, or `null`;
+  - `workCenterCount`: how many work centers were composed.
+  - When no visible work center has a current shift, `current.status` is `no_context`.
+- **How the work centers are composed:** section 9, open question 1. The composition reads the work centers' passes that 3.1 already calculates and calculates nothing else.
 - The biggest loss is the lowest factor; the client picks it.
 - Permission: `readOee`.
+- The canvas card's "Not available yet / Create virtual work center" state no longer applies. The card shows `no_context` instead.
 
 ### 3.4 `GET /api/v1/oee` and `GET /api/v1/oee/series`
 
@@ -241,7 +238,7 @@ A **pass** is one work center, one period and its buckets.
 - A request reads all the keys it needs at once and computes only the missing ones, all together in one load. When a pass for a key is already running, the request waits for it instead of starting another.
 - The current-shift pass serves:
   - the rows (`summary`, `timeline`);
-  - `plant-oee` (the contributors' `buckets`);
+  - `plant-oee` (`summary`, `buckets`);
   - the chart for `currentShift` (`buckets`);
   - OEE analysis for the current shift (`detail`, `buckets`).
 - For a 400-machine plant this is one load per 30 seconds while anyone is looking, whatever the number of viewers.
@@ -336,7 +333,7 @@ Settled by the owner:
   - there is no OEE target.
 - **2026-11-27:**
   - no cap on the number of work centers;
-  - virtual work centers are not in the rows or the production chart (a virtual row would count its contributors twice);
+  - virtual work centers take no part in anything the Overview, the Live floor or the wall display shows: not in the rows, the counts, the production chart or plant OEE (a virtual work center would count its contributors twice);
   - OEE analysis ranges are Current shift, Today and Yesterday;
   - the Overview's cards are always the current shift, and only the production chart has a range (Current shift, Today, 7 days);
   - no "Downtime by reason" card.
@@ -359,7 +356,7 @@ Proposed in this document, for the owner to confirm:
    - `running`: the later of the job's start and the end of the last stop after it;
    - `idle`: the end of the last job order (the Live floor's "Last job ended 09:54"), or `null` when there was none.
 7. No cap; the internal batches split long lists into chunks, so the caller never meets a limit.
-8. Virtual work centers are answered only by `plant-oee`, `GET /oee` and `GET /oee/series`.
+8. Virtual work centers are answered only by `GET /oee` and `GET /oee/series`, for the OEE analysis screen, where the user picks one.
 9. **The previous shift** of a work center is the latest occurrence of its schedule that ended at or before its current shift started, or before now when no shift runs. It is found by walking back through its calendars, as far back as they go.
 10. **Target and forecast** on the chart: for `currentShift` only, as 3.2 defines them. The canvas draws them only for the shift ("END-OF-SHIFT FORECAST").
 11. **Mixed units** on the chart: standard minutes, shown as a percentage of the plan. This is the spec's earlier rule ("the figure becomes a percentage") in a form that keeps the cumulative chart's shape.
@@ -372,12 +369,12 @@ Proposed in this document, for the owner to confirm:
     - running;
     - idle;
     - ties by code.
-14. **A virtual work center's current and previous shift** is each contributor's own.
+14. **A virtual work center's current and previous shift** on the OEE analysis screen is each contributor's own.
 15. **Buckets** are plant-local clock hours (days for `last7Days`), clipped to the period's edges.
 
 Open, for the owner:
 
-1. **Which virtual work center gives plant OEE** when a user has more than one. Proposed: each top-level one (none of the visible virtual work centers has it as a contributor), ordered by code, so the card can switch between them when there are several.
+1. **How plant OEE composes the physical work centers.** Either each factor is weighted by time (availability = total run time ÷ total planned time across the work centers, and the other two the same way), so a large line counts more than a small machine; or every work center counts equally (the plain mean of their values).
 2. **The pace mark** ("On pace for the due time", "Behind pace for the due time", "Not started"). Proposed:
    - "Not started" when the job has produced nothing yet;
    - otherwise compare the time it would finish at its average rate since it started (`jobProduced` over the time since `startTime`) with `dueAt`;

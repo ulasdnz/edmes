@@ -14,7 +14,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27. Its section 9 holds the decisions this plan follows and the two open questions.
 
-**Open questions that block tasks:** spec §9 open 1 (which virtual work center is the plant) blocks Task 12's `plant-oee`. Spec §9 open 2 (the pace mark) blocks the `pace` field in Task 11. Every other task can run before they are answered.
+**Open questions that block tasks:** spec §9 open 1 (how plant OEE composes the physical work centers) blocks Task 12's `plant-oee`. Spec §9 open 2 (the pace mark) blocks the `pace` field in Task 11. Every other task can run before they are answered.
 
 ## Global Constraints
 
@@ -37,7 +37,7 @@
   - `expected = Σ idealOutputPerMinute × plannedSeconds / 60` over the standards valid in the period, `null` without a valid standard;
   - `plannedSeconds` = job time in the period minus planned stops.
 - **Permissions:** section permissions exactly as spec §3.1's table; `monitoring/production` needs `readJobOrders` and `readProductionAdjustments`; `plant-oee` needs `readOee`.
-- **Virtual work centers:** never in `monitoring/work-centers` or `monitoring/production`.
+- **Virtual work centers:** never in `monitoring/work-centers`, `monitoring/production` or `monitoring/plant-oee`. Only `GET /oee` and `GET /oee/series` (the OEE analysis screen) answer them.
 - **No cap:** none on the number of work centers. Internal batch routes keep a per-call limit (200 ids or tags, 500 user names), and every client splits longer lists into chunks of that size, sent in parallel.
 - **Logging:** every log call has `event`. Each monitoring request writes one `monitoring.read` line; each load writes one `oee.loaded` line; each telemetry batch call writes one `historian.summary_batch` line.
 - **Tests:** real MongoDB and real Redis (testcontainers); never mock infrastructure. A test written before the code is seen failing first.
@@ -45,10 +45,10 @@
 
 ## Review Focus
 
-1. **A work center with no shift running now.** In `monitoring/work-centers`, `shift`, `production`, `oee`, `oeePrevious` and `timeline` should be `null` with `monitoring.no_context`, while `state`, `job`, `stops`, `operators` and `signal` are still present. The chart leaves it out, and `plant-oee` treats it as `no_context`. Test in Tasks 11 and 12.
+1. **A work center with no shift running now.** In `monitoring/work-centers`, `shift`, `production`, `oee`, `oeePrevious` and `timeline` should be `null` with `monitoring.no_context`, while `state`, `job`, `stops`, `operators` and `signal` are still present. The chart and `plant-oee` leave it out. Test in Tasks 11 and 12.
 2. **A counter reset inside a window, a window starting exactly on a sample, and a tag with no sample before the window.** The seek-based result should equal the current implementation's, flags included. Test in Task 2.
 3. **A running job order whose product has no valid standard.** `production.expected` should be `null` with no error. The chart should leave the work center out of both lines and list it in `workCentersWithoutStandard`. Test in Tasks 9 and 12.
-4. **Work centers on different shifts (Morning 06:00–14:00 and Day 07:00–19:00).** The chart should span 06:00–19:00 with each work center counted only inside its own shift, `meta.shifts` should list both, and `plant-oee` should compose each contributor's own shift. Test in Tasks 11 and 12.
+4. **Work centers on different shifts (Morning 06:00–14:00 and Day 07:00–19:00).** The chart should span 06:00–19:00 with each work center counted only inside its own shift, `meta.shifts` should list both, and `plant-oee` should compose each work center inside its own shift. Test in Tasks 11 and 12.
 5. **Two requests needing the same passes at the same moment.** The second should wait for the first's load: one pass per work center, one `oee.loaded` line. Test in Task 10.
 
 ---
@@ -516,7 +516,7 @@
     - `currentShift` uses each work center's current-shift pass (`full`, `1h`, `buckets` part), the same keys as Task 11.
     - `today` and `last7Days` use `production` passes (`1h`, `1d`).
     - Buckets of different work centers are added by their start.
-  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3. **Blocked until spec §9 open 1 is answered**: the resolution of the plant virtual work center follows the owner's rule. The composition reads the contributors' current-shift passes (`buckets`, `summary`) and previous-shift passes (`summary`).
+  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one. **Blocked until spec §9 open 1 is answered**: the composition rule follows the owner's answer. It reads the work centers' current-shift passes (`summary`, `buckets`) and previous-shift passes (`summary`).
 
 - [ ] **Step 1: Write the failing tests.**
   - Production:
@@ -531,14 +531,13 @@
     - a work center without a current shift is left out of `currentShift`;
     - virtual ids are absent;
     - `range` missing or unknown → 400.
-  - Plant OEE, with the owner's rule:
-    - one top-level virtual → one block;
-    - its `current` equals `GET /oee?range=currentShift` for it;
-    - `hourly` equals `GET /oee/series`;
-    - `previous` equals `range=previousShift`;
-    - no virtual visible → empty array;
-    - a contributor without a current shift counts as `no_context`;
-    - no current-shift pass is computed when Task 11's endpoint has just computed the contributors.
+  - Plant OEE, with the owner's composition rule:
+    - three physical work centers with known factors → `current` equals the rule applied to their current-shift values, checked against numbers worked out by hand in the test;
+    - `hourly` applies the same rule per hour; `previous` applies it to their previous shifts;
+    - a visible virtual work center whose contributors are those three changes nothing: same values, `workCenterCount` 3;
+    - a work center without a current shift is left out of `current` and of `workCenterCount`;
+    - no visible work center with a current shift → `current.status` `no_context`;
+    - no current-shift pass is computed when Task 11's endpoint has just computed the same work centers.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement**, register both paths, emit and generate.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.
