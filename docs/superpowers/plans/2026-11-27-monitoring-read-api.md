@@ -26,7 +26,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
    - `unplanned_stop`: its `startAt`.
    - `running`: the later of the job order's `startTime` and the end of the last stop of that work center that ended after it.
    - `idle`: the end of the work center's last job order (the Live floor's "Last job ended 09:54"); `null` when it never had one.
-7. **Limits:** at most 200 ids in `workCenterIds`; more is a 400 `monitoring.too_many_work_centers`.
+7. **No cap on the number of work centers** (owner, 2026-11-27: the Overview and the Live floor show the whole factory, so a 400-machine plant gets all 400). Without `workCenterIds` the answer holds every visible work center. The internal batch routes keep a per-call limit (200, user names 500); the performance clients split a longer list into chunks of that size, so the limit never reaches the caller. Section 8's measurement adds 400 work centers beside 10 and 50.
 
 ## Global Constraints
 
@@ -53,7 +53,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 
 1. **A work center with no shift at the current time, asked with `range=currentShift`.** `shift`, `production`, `oee` and `timeline` should be `null` with `monitoring.no_context`; `state`, `job`, `stops` and `operators` should still be present. Test in Task 8.
 2. **A running job order whose product has no valid standard for that work center.** `production.expected` should be `null`, the other production fields present, and no error. Test in Task 7.
-3. **`workCenterIds` with ids the caller cannot see, duplicates and a malformed id.** Hidden ids are absent and duplicates are answered once; a malformed id or more than 200 ids gives a 400. Test in Task 8.
+3. **`workCenterIds` with ids the caller cannot see, duplicates and a malformed id.** Hidden ids are absent and duplicates are answered once; a malformed id gives a 400. Test in Task 8.
 4. **A planned and an unplanned stop open together (overlapping records).** `state` is `planned_stop` and both stops are listed. Test in Task 5.
 5. **A shift that ended seconds ago.** `currentShift` resolves the next running shift, or `no_context` when none runs. A request at 07:42:11 and one at 07:42:29 share one OEE cache key. Test in Task 5.
 
@@ -112,7 +112,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
   - `createRestrictedUser` creates a role with exactly the given permissions, then a user with those work centers, and logs in.
   - `readPerformanceLog` reads the run's performance log file (the harness `logDir`) and returns the JSON lines whose `event` matches.
 - [ ] **Step 7: Write `baseline.e2e.test.ts`.**
-  - For 10 and for 50 work centers, record:
+  - For 10, 50 and 400 work centers, record:
     - downstream calls and duration of one `GET /oee` for a physical work center;
     - the same for the virtual one;
     - everything a 10-tile Live floor asks in one refresh today: per tile `GET /oee`, `GET /unplanned-stops?workCenterId&state=open`, `GET /planned-stops?workCenterId&status=active`, production `GET /job-orders?workCenterIds=X&runtimeState=running`, work-center `GET /work-centers/X/operators`.
@@ -138,6 +138,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - `findWorkCenterJobs(workCenterIds: string[]): Promise<Record<string, WorkCenterJobs>>`
     - `findJobWindowsBatch(workCenterIds: string[], range: { from: Date; to: Date }): Promise<Record<string, JobWindow[]>>`
   - Every requested id is a key in the answer, empty or null when it has nothing.
+  - Both client functions split a list longer than 200 into chunks of 200, sent in parallel, and merge the answers.
 
 - [ ] **Step 1: Write the failing tests** (`work-center-jobs.service.test.ts`, real Mongo):
   - three work centers:
@@ -178,6 +179,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - `getWorkCentersByIds(ids: string[]): Promise<Record<string, WorkCenterSnapshot | null>>`
     - `getCurrentShifts(ids: string[], at: Date): Promise<Record<string, CurrentShift | null>>`, cached per work center under `shift:v1:{id}` until `endsAt`, at most 300 s
     - `getActiveOperators(ids: string[]): Promise<Record<string, ActiveCheckIn[]>>`
+    - The three split a list longer than 200 into chunks of 200, sent in parallel, and merge the answers.
 
 - [ ] **Step 1: Write the failing tests.**
   - Current shifts, real Mongo, `at` fixed:
@@ -211,7 +213,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 **Interfaces:**
 - Produces:
   - `POST /internal/v1/users/names:batch` `{ ids }` (1–500) → `{ data: Record<id, { name, surname } | null> }`
-  - `getUserNames(ids: string[]): Promise<Record<string, string | null>>`, returning `"Name Surname"`, cached per id under `user-name:v1:{id}` for 300 s; misses are read in one call
+  - `getUserNames(ids: string[]): Promise<Record<string, string | null>>`, returning `"Name Surname"`, cached per id under `user-name:v1:{id}` for 300 s; misses are read in chunks of 500
 
 - [ ] **Step 1: Write the failing tests.**
   - user-service: two users and an unknown id → names, null for the unknown, nothing else in the answer (no email, no roles).
@@ -340,7 +342,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
   - `monitoring.validators.ts`, `monitoring.routes.ts`, `monitoring.controller.ts`, `monitoring.service.ts`, `monitoring.openapi.ts`
   - their tests
 - Modify: `performance/src/core/loaders/express.ts` (public API router only), `docker-compose.yml` (add ``PathPrefix(`/api/v1/monitoring`)`` to the performance router rule), the OpenAPI document registration, `packages/api-client/openapi/performance.json` (emit) and the generated types
-- Modify: performance locales (`monitoring.section_unavailable`, `monitoring.no_context`, `monitoring.too_many_work_centers`) in every language
+- Modify: performance locales (`monitoring.section_unavailable`, `monitoring.no_context`) in every language
 
 **Interfaces:**
 - Consumes: every earlier task.
@@ -358,7 +360,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - hidden ids absent;
     - duplicates answered once;
     - a malformed id → 400;
-    - 201 ids → 400 `monitoring.too_many_work_centers`;
+    - 400 visible work centers and no `workCenterIds` → all 400 answered;
     - an unknown section → 400.
   - Permissions: a caller with `readJobOrders` only, asking `state,job,oee` → `job` present; `state` and `oee` null with `auth.insufficient_permissions` in `errors`.
   - Isolation: the work-center operators stub answers 503 → HTTP 200, `operators` null with `monitoring.section_unavailable`, the others present, one `warn` log.
@@ -422,8 +424,8 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 **Interfaces:**
 - Consumes: Task 1's e2e support, every endpoint.
 
-- [ ] **Step 1: Write the tests** (spec §8 and §10), with `seedFloor` for 10 and 50 work centers:
-  - Downstream calls for `include=state,job,stops,operators`: equal for 1, 10 and 50 work centers (read from the `monitoring.read` log line).
+- [ ] **Step 1: Write the tests** (spec §8 and §10), with `seedFloor` for 10, 50 and 400 work centers:
+  - Downstream calls for `include=state,job,stops,operators`: equal for 1, 10 and 50 work centers, and for 400 only the extra chunks of the internal batches (2 per batch route) (read from the `monitoring.read` log line). The 400 run also records the request duration and the first-request OEE cost for the whole floor in the baseline document.
   - 10 restricted users, each asking the same 10 work centers' `oee` within 30 s: 10 `oee.calculated` lines with `fromCache: false`, not 100.
   - Nobody asking for 60 s: no `oee.calculated` line.
   - Production stopped with `stopService('production')`: HTTP 200; `state` (it needs the running job), `job` and `production` null with `monitoring.section_unavailable`; `stops` and `operators` present. Restart it afterwards.
