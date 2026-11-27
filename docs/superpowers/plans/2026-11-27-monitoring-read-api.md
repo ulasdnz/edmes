@@ -14,7 +14,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27. Its section 9 holds the decisions this plan follows and the two open questions.
 
-**Open questions that block tasks:** spec §9 open 1 (how plant OEE composes the physical work centers) blocks Task 12's `plant-oee`. Spec §9 open 2 (the pace mark) blocks the `pace` field in Task 11. Every other task can run before they are answered.
+**Open questions that block parts of tasks** (spec §9):
+- Open 1 (the pace mark) blocks the `pace` field in Task 11.
+- Open 2 (the OEE card's hourly bars) blocks `plant-oee.hourly` in Task 12.
+- Open 3 (which range each chart step offers) and open 4 (how the chart shows several units) block only the validator of `monitoring/production` in Task 12. The API returns per-unit and unit-free series either way.
+
+Every other part can run before they are answered.
 
 ## Global Constraints
 
@@ -29,13 +34,21 @@
   - a pass over a closed period: 60 s;
   - state, job, stops, operators, signal: not cached.
 - **Live periods:** a live period's `to` is now rounded down to the 30-second boundary.
-- **Keys:** under the service's Redis prefix with a version segment: `pass:v1:{workCenterId}:{variant}:{interval}:{fromIso}:{toIso}:{part}`, `shift:v1:{workCenterId}`, `user-name:v1:{userId}`.
-- **Shared intervals:** `currentShift`, `today` and `yesterday` passes always use `1h` buckets; `previousShift` and an explicit `from`/`to` use none. This is what lets `GET /oee`, the series, the monitoring sections and the chart share one key per work center.
+- **Keys:** under the service's Redis prefix with a version segment: `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}`, `shift:v1:{workCenterId}`, `user-name:v1:{userId}`.
+- **Shared steps:** `full` passes for `currentShift`, `today` and `yesterday` always use `hour` buckets; `previousShift` and an explicit `from`/`to` use none. This is what lets `GET /oee`, the series, the monitoring sections and the chart's hourly current shift share one key per work center.
 - **State order:** active planned stop → `planned_stop`; else open unplanned stop → `unplanned_stop`; else running job order → `running`; else `idle`. The stops decide first.
 - **Production formulas:**
-  - `good = produced − scrap + adjustments`;
-  - `expected = Σ idealOutputPerMinute × plannedSeconds / 60` over the standards valid in the period, `null` without a valid standard;
-  - `plannedSeconds` = job time in the period minus planned stops.
+  - `good = produced + adjustments − scrap`, with all scrap whatever its reason, and `produced` counted only inside job windows;
+  - `expected` (the chart's `plan`) = `Σ idealOutputPerMinute × plannedSeconds / 60` over the standards valid in the period;
+  - `plannedSeconds` = job time in the period minus planned stops; unplanned stops stay in, so plan never reads them;
+  - a job order always has a standard.
+- **Plant OEE composition** (spec §3.3):
+  - availability = Σ run ÷ Σ planned;
+  - productivity = Σ (job ratio × job run) ÷ Σ job run, with each ratio capped at 1 when the policy forbids over 100%;
+  - quality = Σ (quality × net run) ÷ Σ net run;
+  - OEE = A × P × Q.
+  - A work center without a job order adds nothing to any sum.
+- **OEE answers:** `GET /oee` and the series return unrounded ratios and the factor figures, always (spec §3.4).
 - **Permissions:** section permissions exactly as spec §3.1's table; `monitoring/production` needs `readJobOrders` and `readProductionAdjustments`; `plant-oee` needs `readOee`.
 - **Virtual work centers:** never in `monitoring/work-centers`, `monitoring/production` or `monitoring/plant-oee`. Only `GET /oee` and `GET /oee/series` (the OEE analysis screen) answer them.
 - **No cap:** none on the number of work centers. Internal batch routes keep a per-call limit (200 ids or tags, 500 user names), and every client splits longer lists into chunks of that size, sent in parallel.
@@ -47,7 +60,7 @@
 
 1. **A work center with no shift running now.** In `monitoring/work-centers`, `shift`, `production`, `oee`, `oeePrevious` and `timeline` should be `null` with `monitoring.no_context`, while `state`, `job`, `stops`, `operators` and `signal` are still present. The chart and `plant-oee` leave it out. Test in Tasks 11 and 12.
 2. **A counter reset inside a window, a window starting exactly on a sample, and a tag with no sample before the window.** The seek-based result should equal the current implementation's, flags included. Test in Task 2.
-3. **A running job order whose product has no valid standard.** `production.expected` should be `null` with no error. The chart should leave the work center out of both lines and list it in `workCentersWithoutStandard`. Test in Tasks 9 and 12.
+3. **Scrap entered with a reason that does not affect OEE, and scrap entered after the hour it covers.** OEE quality should ignore the first while the chart's `good` subtracts it. A scrap entry for 12:00–14:00 added at 14:30 should lower the 12–13 and 13–14 buckets by half each at the next refresh. Test in Tasks 9 and 12.
 4. **Work centers on different shifts (Morning 06:00–14:00 and Day 07:00–19:00).** The chart should span 06:00–19:00 with each work center counted only inside its own shift, `meta.shifts` should list both, and `plant-oee` should compose each work center inside its own shift. Test in Tasks 11 and 12.
 5. **Two requests needing the same passes at the same moment.** The second should wait for the first's load: one pass per work center, one `oee.loaded` line. Test in Task 10.
 
@@ -269,10 +282,12 @@
   - `POST /internal/v1/work-centers/shifts:batch` `{ workCenterIds, at }` → `{ data: Record<id, { current: ShiftOccurrence | null; previous: ShiftOccurrence | null }> }`, with `ShiftOccurrence = { shiftId, name, startedAt, endsAt }`.
     - `current` comes from `getEffectiveSchedule` and `currentRunningOccurrence` in `PLANT_TIMEZONE`.
     - `previous` is the latest occurrence that ended at or before `current.startedAt` (or `at` when there is no current shift). It is found by walking back day by day to the earliest date any calendar of the work center covers; `null` when none.
+  - `POST /internal/v1/work-centers/shift-occurrences:batch` `{ workCenterIds, from, to }` → `{ data: Record<id, ShiftOccurrence[]> }`. These are every occurrence that overlaps `[from, to]`, in time order, built with the same `getEffectiveSchedule` logic. The chart's `shift` step uses them.
   - `POST /internal/v1/operators/active:batch` `{ workCenterIds }` → `{ data: Record<id, Array<{ operatorId, checkedInAt }>> }`, newest first.
   - Clients:
     - `getWorkCentersByIds(ids)`
     - `getShifts(ids, at)`: cached under `shift:v1:{id}` until `current.endsAt`, at most 300 s
+    - `getShiftOccurrences(ids, from, to)`: not cached; one call per chart request
     - `getActiveOperators(ids)`
     - Each chunks at 200.
 
@@ -283,6 +298,7 @@
     - at 14:00:05 with only that shift → `current` null and `previous` that day's 06:00–14:00;
     - a Monday 07:00 request after a shift-free weekend → `previous` is Friday's last occurrence;
     - a work center whose calendars start today, before its first shift → `previous` null.
+  - Shift occurrences: for a 3-shift calendar over 16–23 Nov, every occurrence in order, including the night shift that started on 15 Nov and runs into the range; a shift-free exception day has none.
   - Operators: open check-ins only, newest first, one query for any number of ids.
   - Snapshots: archived ones are returned; an unknown id is null.
 - [ ] **Step 2: Run** `pnpm --filter work-center-service exec vitest run src/modules/internal`. Expected: FAIL.
@@ -329,7 +345,8 @@
     - `today`: plant midnight → now floored to 30 s, end the next midnight, live.
     - `yesterday`: the previous plant day, closed.
     - `last7Days`: plant midnight six days ago → now floored, end the next midnight, live.
-  - `bucketsOf(range, interval: '1h' | '1d'): Array<{ from: Date; to: Date }>`: plant-local clock hours (or days) clipped to `[from, to]`; the last one partial.
+  - `bucketsOf(range, step: 'hour' | 'day'): Array<{ from: Date; to: Date }>`: plant-local clock hours (or days) clipped to `[from, to]`; the last one partial.
+  - `shiftBuckets(occurrences: ShiftOccurrence[], range): Array<{ from: Date; to: Date; label: string }>`: one bucket per occurrence, clipped to the range. The label is the shift name and its plant-local start date.
   - `findMonitoringStops(workCenterIds: string[]): Promise<Record<string, { unplanned: OpenUnplanned | null; planned: ActivePlanned | null; lastStopEndedAt: Date | null }>>`
     - Four queries for any number of ids: open unplanned (`endAt: null`), active planned (`status: 'active'`), and one `DISTINCT_SCAN` aggregation per collection for the latest ended stop.
     - The aggregations use new partial indexes, as Task 5 does for job orders: `{ workCenterId: 1, endAt: -1 }` on unplanned stops where `endAt` is a date, and `{ workCenterId: 1, actualEndAt: -1 }` on planned stops where `actualEndAt` is a date. The existing start indexes cannot serve this, because planned stops on record for the future sort after the last ended one.
@@ -349,7 +366,8 @@
     - `yesterday` on 23 Nov → 21 Nov 21:00Z to 22 Nov 21:00Z, not live;
     - `currentShift` without a shift → null;
     - `bucketsOf` for 06:30–10:42 → 06:30–07:00, then whole hours, then 10:00–10:42;
-    - `bucketsOf(last7Days, '1d')` → 7 buckets.
+    - `bucketsOf(last7Days, 'day')` → 7 buckets;
+    - `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start.
   - `state.test.ts`:
     - the four states with their `since`;
     - planned and unplanned together → `planned_stop`;
@@ -376,12 +394,12 @@
   - Task 4 `summariesBatch`;
   - Task 5 `findJobWindowsBatch`, `findWorkCenterJobs`, `findProductStandardTimelinesBatch`, `findJobOrderRecordsBatch`;
   - Task 6 `getWorkCentersByIds`;
-  - Task 8 `bucketsOf`;
+  - Task 8 `bucketsOf`, `shiftBuckets`;
   - `normalize()` from `interval-normalizer.ts`; the availability, productivity and quality calcs.
 - Produces:
-  - `PassRequest = { workCenterId: string; from: Date; to: Date; end: Date; interval: '1h' | '1d' | null; variant: 'full' | 'production' }`
+  - `PassRequest = { workCenterId: string; from: Date; to: Date; end: Date; step: 'hour' | 'day' | 'shift' | null; shiftOccurrences?: ShiftOccurrence[]; variant: 'full' | 'production' }`
     - `full` computes OEE, production and timeline;
-    - `production` computes production only, without loading unplanned stops.
+    - `production` computes production and plan only. It loads no unplanned stops and computes no OEE factor.
   - `loadContexts(requests: PassRequest[]): Promise<Map<PassRequest, OeeContext>>`
     - one call or query per source for all requests;
     - every telemetry window of every request (whole period, each bucket, `[job.startTime, to]` for `jobProduced`, the latest speed) goes in one `summariesBatch`;
@@ -389,25 +407,34 @@
   - `findStopsForOeeBatch(items: Array<{ workCenterId; from; to }>): Promise<Record<string, { planned; unplanned }>>`: one query per collection.
   - `computePass(ctx: OeeContext, request: PassRequest): PassResult`, pure:
     - `PassResult = { summary: PassSummary; timeline: TimelineSegment[] | null; buckets: PassBucket[] | null; detail: OeePublicResponse | null }`
-    - `PassSummary = { oee: OeeHeadline | null; production: ProductionFigures; from; to }`
-    - `OeeHeadline = { status, oee, availability, productivity, quality }`
-    - `ProductionFigures = { produced, good, scrap, adjustments, expected: number | null, plannedSeconds, jobProduced: number | null, planToEnd: number | null, uom: string | null, standardMinutesGood: number | null, standardMinutesPlan: number | null, speed: { value; occurredAt } | null, withoutStandard: boolean }`
+    - `PassSummary = { oee: OeeHeadline | null; composition: OeeComposition | null; production: ProductionFigures; from; to }`
+    - `OeeHeadline = { status, oee, availability, productivity, quality }`, with unrounded ratios.
+    - `OeeComposition = { plannedMs, runMs, jobs: Array<{ runMs: number; ratio: number }>, quality: { status, ratio } }`. These are the figures spec §3.3 sums across work centers.
+    - `ProductionFigures = { produced, good, scrap, adjustments, plan, plannedSeconds, jobProduced: number | null, planToEnd: number | null, byUom: Record<string, { good: number; plan: number; scrap: number }>, standardMinutesGood: number, standardMinutesPlan: number, speed: { value; occurredAt } | null }`
+      - `good = produced + adjustments − scrap` with all scrap, whatever its reason; `produced` is counted inside job windows only.
+      - `plan` = standard rate × planned seconds; it never reads unplanned stops.
       - `planToEnd` is the running job's standard rate × planned seconds from `to` to `end`, minus the planned stops on record in that time.
-    - `PassBucket = { from; to; oee: OeeHeadline | null; production: Pick<ProductionFigures, 'good' | 'expected' | 'standardMinutesGood' | 'standardMinutesPlan'> }`
+    - `PassBucket = { from; to; label: string | null; oee: OeeHeadline | null; composition: OeeComposition | null; production: Pick<ProductionFigures, 'byUom' | 'standardMinutesGood' | 'standardMinutesPlan'> }`
     - `timeline` covers `[from, to]` contiguously; an unplanned segment without a reason has `reasonId: null`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `oee.compute.test.ts`, with contexts built in memory:
     - Production: a job started 2 h ago in an 8 h shift begun 4 h ago.
       - 7,200 s with a 600 s planned stop → `plannedSeconds` 6,600;
-      - standard 40/min → `expected` 4,400;
+      - standard 40/min → `plan` 4,400;
       - produced 9,120, scrap 140, adjustments −20 → `good` 8,960;
       - standard minutes: good 224, plan 110.
-    - The standard changes from 40/min to 60/min halfway → `expected` is the sum of both segments.
-    - No valid standard → `expected` null and `withoutStandard` true, the rest present (Review Focus 3).
+    - The standard changes from 40/min to 60/min halfway → `plan` is the sum of both segments.
+    - Review Focus 3:
+      - 60 more scrap with a reason that does not affect OEE → `good` 8,900, while the OEE quality ratio is unchanged;
+      - a scrap entry for 12:00–14:00 → half in each of the 12–13 and 13–14 buckets.
+    - The same context with three unplanned stops added → the same `plan` (downtime stays in the plan); `variant: 'production'` gives the same production figures as `full`.
+    - Counts outside a job window (a setup before the job started) are not in `produced`.
+    - Two job orders of different units on one work center → `byUom` has both, each with its own good and plan.
+    - `composition`: `plannedMs` and `runMs` equal the availability result's `oeeEligibleTimeMs` and `effectiveRunTimeMs`, and `jobs` the productivity breakdown's ratios and run times.
     - A job started before the shift → `jobProduced` > `produced`.
     - `planToEnd` with 3 h left and a recorded 30 min planned stop in it, at 40/min → 6,000.
-    - Buckets: each bucket's OEE equals `computePass` over that hour alone; the bucket `good` values sum to the total.
+    - Buckets: each bucket's OEE equals `computePass` over that hour alone; the buckets' `good` and `plan` sum to the totals. With `step: 'shift'` and two occurrences there are two buckets, labelled.
     - A micro-stop that spans an hour edge is classified on its whole length before it is cut.
     - Timeline: segments contiguous, in order, durations summing to the period; an unplanned stop inside a planned one shows as planned.
   - `oee.load.test.ts`, real Mongo, clients stubbed at HTTP as the OEE contract test does:
@@ -437,7 +464,13 @@
     4. Write all four parts of each computed pass with one pipeline: 30 s when live, 60 s when closed.
     5. Call `countPass` with the number computed.
   - `GET /oee` takes `range=currentShift|previousShift|today|yesterday` or `from`/`to`; exactly one form, otherwise 400 `error.invalid_range`.
-  - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` → `{ data: { workCenterId, interval: '1h', total: OeePublicResponse, buckets: Array<OeePublicResponse & { from, to }> } }`.
+  - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` → `{ data: { workCenterId, step: 'hour', total: OeePublicResponse, buckets: Array<OeePublicResponse & { from, to }> } }`.
+  - `OeePublicResponse` gains, beside its current fields, each factor's unrounded `ratio` and its `figures` as spec §3.4 lists them:
+    - availability `{ plannedMs, runMs, downtimeMs, excludedStopMs }`;
+    - productivity `{ actualOutput, idealOutput, jobs }`;
+    - quality `{ total, good, oeeScrap, excludedScrap }`.
+
+    There is no flag.
   - A virtual work center:
     - composes its contributors' passes with the existing factor rules, per bucket as well;
     - for `currentShift` and `previousShift`, each contributor's own shift;
@@ -456,6 +489,7 @@
     - each bucket equals `GET /oee` over the same hour;
     - a virtual work center of three contributors on different shifts → each bucket is the composition of the contributors' buckets, and each contributor is loaded once.
   - `oee.validators.test.ts`: `range` alone is valid; `from`+`to` alone is valid; both or neither → 400.
+  - `oee.service.test.ts`: an availability of 4 h 02 min of 4 h 24 min gives `ratio` 0.9167 (not the rounded 92), and `figures.plannedMs` 15,840,000 and `runMs` 14,520,000.
 - [ ] **Step 2: Run** `pnpm --filter performance-service exec vitest run src/modules/oee`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `calculate()` (used by `GET /oee`) goes through `getPasses` with `detail`. Register the series path, then run `pnpm openapi:emit` and `pnpm --filter @mes/api-client generate`.
 - [ ] **Step 4: Run** the tests, `pnpm --filter performance-service test:contract` and `pnpm typecheck`. Expected: PASS.
@@ -470,7 +504,7 @@
 **Interfaces:**
 - Consumes: Tasks 4–10.
 - Produces: `GET /api/v1/monitoring/work-centers?workCenterIds&include`, exactly as spec §3.1.
-  - The `production` section adds `pace: 'on_pace' | 'behind' | 'not_started' | null`. **Blocked until spec §9 open 2 is answered**: build every other section first and add `pace` with the owner's rule.
+  - The `production` section adds `pace: 'on_pace' | 'behind' | 'not_started' | null`. **Blocked until spec §9 open 1 is answered**: build every other section first and add `pace` with the owner's rule.
   - `meta.shifts` groups the answered work centers' current shifts by `shiftId` and `startedAt`.
 
 - [ ] **Step 1: Write the failing tests** (`work-centers.service.test.ts`; real Mongo and Redis; other services stubbed at HTTP).
@@ -495,7 +529,7 @@
 - [ ] **Step 3: Implement.** The service runs in order:
   1. scope;
   2. snapshots and shifts once;
-  3. the asked sections with `Promise.allSettled` under `timeSection`, where the period sections share one `getPasses` call for the current shift (`full`, `1h`) and `oeePrevious` one for the previous shift (`full`, no buckets, `summary` part only);
+  3. the asked sections with `Promise.allSettled` under `timeSection`, where the period sections share one `getPasses` call for the current shift (`full`, step `hour`) and `oeePrevious` one for the previous shift (`full`, no buckets, `summary` part only);
   4. a rejected section becomes `null` plus its error and `logger.warn('Monitoring section failed', { event: 'monitoring.section_failed', section, error })`;
   5. one `monitoring.read` line.
 
@@ -512,32 +546,41 @@
 **Interfaces:**
 - Consumes: Tasks 6, 8, 10.
 - Produces:
-  - `GET /api/v1/monitoring/production?range=currentShift|today|last7Days&workCenterIds`, exactly as spec §3.2.
-    - `currentShift` uses each work center's current-shift pass (`full`, `1h`, `buckets` part), the same keys as Task 11.
-    - `today` and `last7Days` use `production` passes (`1h`, `1d`).
-    - Buckets of different work centers are added by their start.
-  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one. **Blocked until spec §9 open 1 is answered**: the composition rule follows the owner's answer. It reads the work centers' current-shift passes (`summary`, `buckets`) and previous-shift passes (`summary`).
+  - `GET /api/v1/monitoring/production?step=hour|shift|day&range=currentShift|today|last7Days&workCenterIds`, exactly as spec §3.2.
+    - `step=hour&range=currentShift` uses each work center's current-shift pass (`full`, `hour`, `buckets` part), the same keys as Task 11.
+    - Every other combination uses `production` passes with that step; `shift` passes get their occurrences from Task 6's `getShiftOccurrences`.
+    - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit, and into `standardMinutes`.
+    - **The allowed step and range pairs wait for spec §9 open 3.** Until it is answered the validator accepts every pair.
+  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one.
+    - It composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints.
+    - **`hourly` waits for spec §9 open 2**: if the owner keeps the hourly bars, it composes the `buckets` part the same way per hour; if not, the field is left out.
 
 - [ ] **Step 1: Write the failing tests.**
   - Production:
-    - three work centers in pcs → quantities, and `totals.good` = the sum of the rows' `good`;
-    - one in m → standard minutes;
-    - one without a standard → in `workCentersWithoutStandard` and in neither line (Review Focus 3);
-    - `planAtEnd` = `planToNow` + Σ `planToEnd`;
-    - `forecastAtEnd` = `planAtEnd × good ÷ planToNow` (the canvas's 10,620, 11,280 and 19,200 give 18,076.6);
+    - three work centers in pcs → one `series` entry; `totals.good` = the sum of the rows' `good`;
+    - one more in m → a second `series` entry, and `standardMinutes` sums all four;
+    - Review Focus 3: scrap with a reason that does not affect OEE lowers `good`;
+    - `planAtEnd` = plan to now + Σ `planToEnd`;
+    - `forecastAtEnd` = `planAtEnd × good ÷ plan` (the canvas's 10,620, 11,280 and 19,200 give 18,076.6);
     - `today` and `last7Days` → `planAtEnd` and `forecastAtEnd` null;
-    - `last7Days` → 7 daily buckets;
-    - Review Focus 4: Morning and Day shifts → the span is 06:00–19:00 and each work center counts only inside its own shift;
+    - `step=day&range=last7Days` → 7 buckets;
+    - `step=shift&range=last7Days` with a 3-shift calendar and `now` at 23:00 on the seventh day → 22 buckets labelled by shift and date. The first is the night shift that started the evening before the range, clipped to it; after it come three a day, the last one partial. Work centers on a Day shift beside Morning ones get their own buckets;
+    - Review Focus 4: Morning and Day shifts with `currentShift` → the span is 06:00–19:00 and each work center counts only inside its own shift;
     - a work center without a current shift is left out of `currentShift`;
+    - the production passes make no unplanned-stop query;
     - virtual ids are absent;
-    - `range` missing or unknown → 400.
-  - Plant OEE, with the owner's composition rule:
-    - three physical work centers with known factors → `current` equals the rule applied to their current-shift values, checked against numbers worked out by hand in the test;
-    - `hourly` applies the same rule per hour; `previous` applies it to their previous shifts;
-    - a visible virtual work center whose contributors are those three changes nothing: same values, `workCenterCount` 3;
-    - a work center without a current shift is left out of `current` and of `workCenterCount`;
-    - no visible work center with a current shift → `current.status` `no_context`;
-    - no current-shift pass is computed when Task 11's endpoint has just computed the same work centers.
+    - `step` or `range` missing or unknown → 400.
+  - Plant OEE, with numbers worked out by hand in the test:
+    - A: planned 480 min, run 420 min, one job ratio 0.90 on 420 min, quality 0.98.
+    - B: planned 480 min, run 240 min (a 4 h breakdown), one job ratio 0.95 on 240 min, quality 0.99.
+    - C: no job order.
+    - Then: availability = 660 ÷ 960 = 0.6875; productivity = (0.90 × 420 + 0.95 × 240) ÷ 660 = 0.9182; quality = (0.98 × 378 + 0.99 × 228) ÷ 606 = 0.9838; OEE = 0.6210. `workCenterCount` is 2 (C adds nothing).
+    - A with two job orders (ratio 0.80 on 200 min, 1.00 on 220 min) gives the run-time-weighted productivity of both.
+    - A job ratio of 1.10 counts as 1.00 when the policy forbids over 100%.
+    - No work center with a job order → `current.status` `no_context`, never 0.
+    - A visible virtual work center whose contributors are A and B changes nothing.
+    - `previous` uses each work center's previous shift.
+    - No current-shift pass is computed when Task 11's endpoint has just computed the same work centers.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement**, register both paths, emit and generate.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.

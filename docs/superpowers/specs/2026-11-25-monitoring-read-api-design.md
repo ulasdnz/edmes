@@ -1,6 +1,6 @@
 # Monitoring Read API — Design
 
-**Date:** 2026-11-25, revised 2026-11-27 for the Overview the owner changed that day.
+**Date:** 2026-11-25, revised 2026-11-27 for the Overview the owner changed that day, and 2026-11-28 for the owner's decisions on plant OEE and the production chart.
 **Status:** Proposed, awaiting owner review.
 **Related:** `2026-11-25-dual-frontend-architecture-design.md` (backend change B12). Design reference: the "Edmes Web App" canvas, boards Overview (`Main`), Live floor, Wall display and OEE analysis, as read on 2026-11-27.
 
@@ -9,8 +9,8 @@
 What the screens show:
 
 - **Overview.**
-  - Cards, always for the current shift: plant OEE and its three factors, each beside the previous shift's value; the OEE of each hour of the shift; the biggest loss; the work centers by state, with the planned stops that overran.
-  - A production chart: cumulative good output against plan. Its range is Current shift, Today or 7 days. It shows produced, plan to now, the gap, and for the shift the target and the forecast at the current pace.
+  - Cards, always for the current shift: plant OEE and its three factors, each beside the previous shift's value; the OEE of each hour of the shift (section 9, open question 2); the biggest loss; the work centers by state, with the planned stops that overran.
+  - A production chart: good output against plan, in hourly, shift or daily steps, cumulative or step by step. For the current shift it also shows the target and the forecast at the current pace. There is no "Behind plan" status and no comparison with the previous shift (owner, 2026-11-28).
   - A table of at most 8 work centers, most urgent first. Each row has the state and its duration, a machine-data dot, a shift timeline, the job order and product, produced against target with a pace mark, the shift OEE with its change against the previous shift and the three factors, and the operators.
   - The open stops.
 - **Live floor and wall display.** Every work center as a tile:
@@ -103,9 +103,9 @@ There is no `range`: every section with a period covers the work center's **curr
   - `good` = `produced − scrap + adjustments`.
   - `expected` = the `idealOutputPerMinute` of the product standard valid for the product and work center, times `plannedSeconds / 60`.
   - `plannedSeconds` = the job order's time inside the shift with planned stops taken out; unplanned stops stay in, so a stopped machine falls behind.
-  - `expected` is `null` when no standard is valid. The job order's `targetQuantity` is not a shift target and is not used for it.
+  - A job order always has a standard (3.2). The job order's `targetQuantity` is not a shift target and is not used for it.
   - `jobProduced` is produced since the job order started; it drives "18,400 / 24,000 pcs".
-  - `pace` is the row's pace mark (section 9, open question 2). It lives here, not in `job`, because it needs `jobProduced`.
+  - `pace` is the row's pace mark (section 9, open question 1). It lives here, not in `job`, because it needs `jobProduced`.
   - `speed` is the latest value of a speed-measured work center's speed tag, `{ value, occurredAt }`, otherwise `null`.
 - `stops`:
   - the open unplanned stop: `source` is `run_mode` or `manual`;
@@ -140,40 +140,64 @@ The API does not sort, filter by state or limit: the client orders by urgency an
 
 ### 3.2 `GET /api/v1/monitoring/production`
 
-The Overview's production chart, for the visible physical work centers (or `workCenterIds`).
+The Overview's production chart: good output against plan, step by step, for the visible physical work centers (or `workCenterIds`). It is computed on request from the data the OEE calculation already loads. Nothing is stored, so late scrap, adjustments and delayed telemetry show at the next refresh.
 
 | Query | Meaning |
 |---|---|
-| `range` | `currentShift`, `today` or `last7Days` (required) |
+| `step` | `hour`, `shift` or `day` (required) |
+| `range` | The period the steps cover: `currentShift`, `today` or `last7Days`. Which ranges each step offers is section 9, open question 3. |
 | `workCenterIds` | Optional, as in 3.1 |
 
 ```json
 {
   "data": {
     "range": { "name": "currentShift", "from": "2026-11-23T03:00:00.000Z", "to": "2026-11-23T07:42:00.000Z", "end": "2026-11-23T11:00:00.000Z" },
-    "interval": "1h",
-    "unit": { "kind": "quantity", "uom": "pcs" },
-    "buckets": [{ "from": "2026-11-23T03:00:00.000Z", "to": "2026-11-23T04:00:00.000Z", "good": 2140, "plan": 2400 }],
-    "totals": { "good": 10620, "planToNow": 11280, "planAtEnd": 19200, "forecastAtEnd": 18080 },
-    "workCentersWithoutStandard": [],
+    "step": "hour",
+    "series": [
+      {
+        "uom": "pcs",
+        "buckets": [{ "from": "2026-11-23T03:00:00.000Z", "to": "2026-11-23T04:00:00.000Z", "label": null, "good": 2140, "plan": 2400, "scrap": 35 }],
+        "totals": { "good": 10620, "plan": 11280, "scrap": 515, "planAtEnd": 19200, "forecastAtEnd": 18077 }
+      }
+    ],
+    "standardMinutes": { "buckets": [{ "from": "2026-11-23T03:00:00.000Z", "to": "2026-11-23T04:00:00.000Z", "good": 53.5, "plan": 60 }], "totals": { "good": 265.5, "plan": 282, "planAtEnd": 480, "forecastAtEnd": 451.9 } },
     "asOf": "2026-11-23T07:42:00.000Z"
   }
 }
 ```
 
-- Each bucket's `good` is produced − scrap + adjustments in it, and its `plan` is `expected` in it (3.1's rule, cut at the bucket's edges).
-- Ranges and buckets:
-  - `currentShift`: each work center counts inside its own current shift. The chart runs from the earliest start to the latest end of those shifts, in plant-local clock hours clipped to that span.
-  - `today`: plant midnight to now, hourly.
-  - `last7Days`: the six previous plant days and today, daily.
-- `planAtEnd` and `forecastAtEnd` are given for `currentShift` only (Decision 10); for the others they are `null`.
-  - `planAtEnd` = `planToNow` plus, for each running job order, its standard rate times its planned seconds from now to its work center's shift end, minus the planned stops already on record in that time.
-  - `forecastAtEnd` = `planAtEnd × good ÷ planToNow`. The canvas's own numbers follow this rule: 10,620 / 11,280 × 19,200 ≈ 18,080.
-- `unit`:
-  - When every counted work center's product has the same unit, values are quantities.
-  - Otherwise they are standard minutes (`good ÷ idealOutputPerMinute`; plan = planned minutes), which the screen shows as a percentage of the plan (Decision 11).
-  - Work centers without a valid standard are left out of both lines and listed in `workCentersWithoutStandard`.
-- Permission: `readJobOrders` and `readProductionAdjustments`.
+Per work center and bucket:
+
+- **`good`** = produced + adjustments − scrap.
+  - `produced` counts only while a job order runs: the counter readings at the edges of the job windows inside the bucket (section 4.1), so setup and trial counts outside a job order are not output.
+  - An adjustment falls in the bucket of its time.
+  - A scrap entry that spans several buckets is split by overlap, as the OEE quality calculation splits it.
+  - All scrap counts, whatever its reason. A scrapped piece does not fill an order; "does not affect OEE" says whose fault it was, not that the piece is usable.
+- **`plan`** = `idealOutputPerMinute` × (job time in the bucket − planned stops in the bucket) ÷ 60. Unplanned stops stay in (owner, 2026-11-28: keep downtime in), so the plan reads no unplanned stop and no OEE factor. A job order always has a standard: it cannot be created or started without one (`production/src/modules/job-order/job-order.service.ts:73`, `:244`).
+- **`scrap`** is returned on its own so the screen can show it only when it is above zero.
+
+Steps:
+
+- `hour` and `day`: plant-local clock hours or days, clipped to the range.
+- `shift`: one bucket per shift occurrence. Work centers on different shift definitions (Morning 06:00–14:00 beside Day 07:00–19:00) give separate buckets, each labelled with its shift name and date in `label`.
+- `currentShift`: each work center counts inside its own current shift. The range runs from the earliest start to the latest end of those shifts.
+
+Units:
+
+- `series` has one entry per unit of the products made in the range. A work center that changes product within the range adds each job order to its own unit's series.
+- `standardMinutes` is the same data without units: `good ÷ idealOutputPerMinute` and plan ÷ `idealOutputPerMinute` (the planned minutes). It serves the screen when it needs one line across units.
+- How the chart shows several units is section 9, open question 4. The API returns both shapes, so that decision does not change it.
+
+Totals and forecast:
+
+- `planAtEnd` and `forecastAtEnd` are given for `currentShift` only; for the other ranges they are `null`.
+  - `planAtEnd` = the plan to now, plus, for each running job order, its standard rate × its planned time from now to its work center's shift end, minus the planned stops already on record in that time.
+  - `forecastAtEnd` = `planAtEnd × good ÷ plan`. The canvas's own numbers follow this rule: 10,620 / 11,280 × 19,200 = 18,076.6.
+- The API returns numbers only; there is no "behind" status in it.
+
+Cost: the chart is built from production passes (section 4.3). They load job windows, standards, planned stops, scrap entries and adjustments, and make one telemetry call. They never load unplanned stops and compute no OEE factor. The current shift with hourly steps reuses the current-shift pass of 3.1.
+
+Permission: `readJobOrders` and `readProductionAdjustments`.
 
 ### 3.3 `GET /api/v1/monitoring/plant-oee`
 
@@ -181,11 +205,22 @@ The Overview's OEE card: plant OEE over the **physical work centers the caller c
 
 - The answer is `{ data: { current, hourly, previous, workCenterCount } }`:
   - `current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
-  - `hourly`: the same per plant-local hour, the last one partial;
+  - `hourly`: the same per plant-local hour, the last one partial, only if the card keeps its hourly bars (section 9, open question 2);
   - `previous`: the same over each work center's previous shift, or `null`;
   - `workCenterCount`: how many work centers were composed.
   - When no visible work center has a current shift, `current.status` is `no_context`.
-- **How the work centers are composed:** section 9, open question 1. The composition reads the work centers' passes that 3.1 already calculates and calculates nothing else.
+- **Composition: the plant as one work center, measured in time.** Each factor is summed from the work centers' own figures, never averaged from their percentages:
+  - availability = Σ run time ÷ Σ planned time (`effectiveRunTimeMs`, `oeeEligibleTimeMs`);
+  - productivity = Σ (job ratio × job run time) ÷ Σ job run time, over every job order of every work center. A ratio above 1 is capped at 1 when the policy does not allow productivity over 100%. This is the policy's `run_time_weighted_ratio` rule carried across work centers, and it is the only rule that works across units;
+  - quality = Σ (work center quality × its net run time) ÷ Σ net run time, where net run time = Σ job ratio × job run time;
+  - OEE = availability × productivity × quality, which equals good output time ÷ planned time.
+- **Edge cases:**
+  - A work center without a job order in its shift has no planned time and adds nothing to any sum. It does not pull the plant down. When no work center has a job order, `current.status` is `no_context`, never 0%.
+  - Several job orders in one shift each enter with their own run time and ratio, clipped to the shift.
+  - A job order that ran but produced nothing yet lowers availability (a real loss) and adds no weight to productivity or quality.
+  - Work centers on different shifts each count inside their own shift; their times add up.
+  - A machine that ran for 2 minutes weighs 2 minutes, not as much as one that ran 4 hours. That is why the plant OEE is not the average of the rows.
+- The composition reads the work centers' passes that 3.1 already calculates, and calculates nothing else.
 - The biggest loss is the lowest factor; the client picks it.
 - Permission: `readOee`.
 - The canvas card's "Not available yet / Create virtual work center" state no longer applies. The card shows `no_context` instead.
@@ -195,6 +230,11 @@ The Overview's OEE card: plant OEE over the **physical work centers the caller c
 - `GET /oee` keeps its contract. It accepts `range` = `currentShift`, `previousShift`, `today` or `yesterday` in place of `from`/`to`; exactly one of the two forms is valid.
 - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` returns the total and one result per plant-local hour (at most 24, 25 on a day the clocks go back), the last one partial. The OEE analysis screen uses it.
 - Both take physical and virtual work centers. A virtual work center's `currentShift` and `previousShift` are each contributor's own (Decision 14).
+- Both return each factor's unrounded `ratio` and its figures, beside today's fields:
+  - availability: `{ plannedMs, runMs, downtimeMs, excludedStopMs }`;
+  - productivity: `{ actualOutput, idealOutput, jobs: [{ jobOrderId, runMs, ratio, actualOutput, idealOutput }] }`;
+  - quality: `{ total, good, oeeScrap, excludedScrap }`.
+- These figures are calculated today and then dropped, and the percentages are rounded to whole numbers (`toPercentage`, `oee.service.ts:68`). The OEE analysis screen shows 78.2% and "Run time 4 h 02 min of 4 h 24 min scheduled", so both changes cost nothing and are needed there. There is no flag: the figures are small and always calculated anyway, and a flag would add a second cache key and a second test path.
 
 ## 4. How a request is computed
 
@@ -228,7 +268,10 @@ The OEE calculation is split into two steps.
 
 ### 4.3 One pass per work center and period, shared
 
-A **pass** is one work center, one period and its buckets.
+A **pass** is one work center, one period and its buckets. It comes in two variants:
+
+- `full`: OEE, production, timeline.
+- `production`: production and plan only. It loads no unplanned stops and computes no OEE factor; it serves the chart's other ranges.
 
 - Its result is stored in four parts, so that a reader fetches only what it shows:
   - `summary`: the OEE ratios and the production figures;
@@ -269,7 +312,7 @@ A **pass** is one work center, one period and its buckets.
 
 - **OEE is calculated on demand, not on a timer.** An idle floor costs nothing. Ten screens asking at once cost one pass per work center.
 - For a live period, `to` is "now" rounded down to the 30-second boundary, so every viewer in that window shares one key.
-- The keys are `pass:v1:{workCenterId}:{variant}:{interval}:{fromIso}:{toIso}:{part}`, under the service's Redis prefix. The current shift, today and yesterday always use hourly buckets, so `GET /oee`, the series, the monitoring sections and the chart share one key per work center. The `v1` segment means a change in the calculation never reads old entries.
+- The keys are `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}`, under the service's Redis prefix. `full` passes for the current shift, today and yesterday always use hourly buckets, so `GET /oee`, the series, the monitoring sections and the chart's hourly current shift share one key per work center. The `v1` segment means a change in the calculation never reads old entries.
 - If the measurement shows that the first request after a 30-second boundary waits too long at 400 work centers, serving the previous value while the next is calculated is the next step. It is not built before the numbers ask for it.
 
 ## 6. How the screens use it
@@ -279,7 +322,7 @@ A **pass** is one work center, one period and its buckets.
 1. `monitoring/work-centers?include=state,stops`, for every work center. From it the client takes the counts by state, the overrun stops, the urgency order, the open stops table and the header line.
 2. `monitoring/work-centers?workCenterIds=<the 8 most urgent>&include=job,production,oee,oeePrevious,timeline,operators,signal`.
 3. `monitoring/plant-oee`.
-4. `monitoring/production?range=currentShift`. Switching the range refetches only this request.
+4. `monitoring/production?step=hour&range=currentShift`. Switching the step or the range refetches only this request.
 
 How it stays current:
 
@@ -337,6 +380,13 @@ Settled by the owner:
   - OEE analysis ranges are Current shift, Today and Yesterday;
   - the Overview's cards are always the current shift, and only the production chart has a range (Current shift, Today, 7 days);
   - no "Downtime by reason" card.
+- **2026-11-28:**
+  - the chart's plan is the standard rate × planned time, with unplanned downtime kept in ("keep downtime in");
+  - a plan built from the job orders' dates was dropped: there is no planned end and no job order sequence per work center, so spreading job orders over shifts would give invented numbers;
+  - the chart shows plan against production in hourly, shift and daily steps, computed on request with nothing stored;
+  - no comparison with the previous shift on the chart, and no "Behind plan" status;
+  - a job order always has a product standard;
+  - the plant OEE composition is for this design to work out, from the per-work-center results (3.3 holds it).
 
 Proposed in this document, for the owner to confirm:
 
@@ -359,7 +409,7 @@ Proposed in this document, for the owner to confirm:
 8. Virtual work centers are answered only by `GET /oee` and `GET /oee/series`, for the OEE analysis screen, where the user picks one.
 9. **The previous shift** of a work center is the latest occurrence of its schedule that ended at or before its current shift started, or before now when no shift runs. It is found by walking back through its calendars, as far back as they go.
 10. **Target and forecast** on the chart: for `currentShift` only, as 3.2 defines them. The canvas draws them only for the shift ("END-OF-SHIFT FORECAST").
-11. **Mixed units** on the chart: standard minutes, shown as a percentage of the plan. This is the spec's earlier rule ("the figure becomes a percentage") in a form that keeps the cumulative chart's shape.
+11. **Units** on the chart: the API returns one series per unit and a unit-free series in standard minutes. How the screen shows them is open question 4.
 12. **The machine-data dot** comes from the stored edge device status of the work center's bound tags: receiving only when all of those devices are online. There is no time threshold.
 13. **Urgency order and the first 8** are worked out by the client, from request 1 of section 6, in the canvas's order:
     - unplanned stop without a reason;
@@ -370,15 +420,20 @@ Proposed in this document, for the owner to confirm:
     - idle;
     - ties by code.
 14. **A virtual work center's current and previous shift** on the OEE analysis screen is each contributor's own.
-15. **Buckets** are plant-local clock hours (days for `last7Days`), clipped to the period's edges.
+15. **Buckets** are plant-local clock hours or days, or shift occurrences, clipped to the period's edges.
+16. **Plant OEE** is composed in time, as 3.3 sets out.
+17. **The chart's good output subtracts all scrap**, whatever its reason (3.2).
+18. **`GET /oee` and the series** return unrounded ratios and the factor figures, always, with no flag (3.4).
 
 Open, for the owner:
 
-1. **How plant OEE composes the physical work centers.** Either each factor is weighted by time (availability = total run time ÷ total planned time across the work centers, and the other two the same way), so a large line counts more than a small machine; or every work center counts equally (the plain mean of their values).
-2. **The pace mark** ("On pace for the due time", "Behind pace for the due time", "Not started"). Proposed:
+1. **The pace mark** ("On pace for the due time", "Behind pace for the due time", "Not started"). Proposed:
    - "Not started" when the job has produced nothing yet;
    - otherwise compare the time it would finish at its average rate since it started (`jobProduced` over the time since `startTime`) with `dueAt`;
    - no mark when the job has no `dueAt`.
+2. **The OEE card's hourly bars.** They need each hour's OEE for every work center, which is the per-hour OEE work the production chart no longer needs. Keep them, or drop them.
+3. **Which range each chart step offers.** Proposed: `hour` with the current shift or today, `shift` with the last 7 days, `day` with the last 7 days.
+4. **How the chart shows several units.** A unit picker above the chart (Pieces · Metres · Boxes), or one line in standard minutes shown as a percentage of the plan, with the per-unit figures beside it.
 
 ## 10. Testing
 
