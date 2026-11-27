@@ -28,6 +28,11 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
    - `idle`: the end of the work center's last job order (the Live floor's "Last job ended 09:54"); `null` when it never had one.
 7. **No cap on the number of work centers** (owner, 2026-11-27: the Overview and the Live floor show the whole factory, so a 400-machine plant gets all 400). Without `workCenterIds` the answer holds every visible work center. The internal batch routes keep a per-call limit (200, user names 500); the performance clients split a longer list into chunks of that size, so the limit never reaches the caller. Section 8's measurement adds 400 work centers beside 10 and 50.
 
+## Open questions (the owner answers before the tasks that need them start)
+
+1. **Virtual work centers in `GET /monitoring/work-centers`** (Tasks 8 and 10): a virtual work center has no job order, stops or check-ins of its own. Whether the default list includes the virtual ones, and which sections a virtual one answers, is not in the spec or on the canvas.
+2. **OEE series bucket size for long ranges** (Task 9): the OEE analysis board draws one point per hour of the shift and also offers "Last 7 days" and "Custom". Which bucket a long range uses (168 hourly points for a week, or days) is not on the canvas.
+
 ## Global Constraints
 
 - Instants on the wire are ISO 8601 UTC with `Z`; durations are seconds; quantities are raw numbers (spec §3.1, `CLAUDE.md` Date / Time).
@@ -107,7 +112,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 - [ ] **Step 4: Run** the test. Expected: PASS.
 - [ ] **Step 5: Add the `oee.calculated` log.** In `calculateOee`, time each stage and log `logger.info('OEE calculated', { event: 'oee.calculated', workCenterId, fromCache: false, stagesMs: { context, availability, records, output, quality }, downstreamCalls })`. Test it in `oee.service.test.ts` by spying on the logger mock: one line per calculation, with `stagesMs` keys present and `fromCache: false`.
 - [ ] **Step 6: Write the e2e seeding.**
-  - `seedFloor` creates N physical count-based work centers through the public API, using the `oee.e2e.test.ts` helpers moved into `seed-floor.ts`. All of them share one 06:00–14:00 shift covering "now" in `Europe/Istanbul`.
+  - `seedFloor` creates N physical count-based work centers through the public API, using the `oee.e2e.test.ts` helpers moved into `seed-floor.ts`. All of them share one 8-hour shift built around the moment the test runs (it started 4 h before now in plant time), so the suite passes at any hour, CI at night included.
   - Each one gets a standard and a running job order started 2 h ago, 60 strokes, one closed unplanned stop with a reason and one closed planned stop. One more work center is virtual, composed of the first three.
   - `createRestrictedUser` creates a role with exactly the given permissions, then a user with those work centers, and logs in.
   - `readPerformanceLog` reads the run's performance log file (the harness `logDir`) and returns the JSON lines whose `event` matches.
@@ -238,6 +243,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - `OpenUnplanned = { unplannedStopId, reasonId, reasonName, source, startAt }`
     - `ActivePlanned = { plannedStopId, reasonId, reasonName, startedAt, plannedEndAt }`
     - Reason names come from the cached reasons.
+  - State is derived from the stops first: an open planned or unplanned stop decides it without the job read, so when production does not answer, a work center with an open stop still shows it; only when no stop is open and the job read failed is `state` null with `monitoring.section_unavailable`.
   - `deriveState(input: { planned: ActivePlanned | null; unplanned: OpenUnplanned | null; running: RunningJob | null; lastStopEndedAt: Date | null; lastJobEndedAt: Date | null }, asOf: Date): { value: 'running' | 'unplanned_stop' | 'planned_stop' | 'idle'; since: string | null; asOf: string }`
   - `resolveRange(name: 'currentShift' | 'today' | 'last24h', now: Date, shift: CurrentShift | null): { from: Date; to: Date } | null`
     - `to` = now floored to 30 s.
@@ -319,7 +325,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
   - `expected` is computed per standard segment from `splitAtStandards`.
   - Each work center's result is cached under `monitoring:v1:production:{id}:{jobOrderId}:{fromIso}:{toIso}` for 10 s.
   - Standards and records: one batch call each for all items.
-  - Telemetry: one call per tag, with the range window and the whole-job window in the same request.
+  - Telemetry: one call per tag. The windows must not overlap (the historian clients require it), so a job that started before the range sends [job start, range from) and [range from, now): `produced` is the second, `jobProduced` the sum of both.
 
 - [ ] **Step 1: Write the failing tests.**
   - A count-based job started 2 h ago, inside an 8 h shift that began 4 h ago:
@@ -394,8 +400,8 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 - Produces: `GET /api/v1/oee/series?workCenterId&from&to&interval=1h` (or `range` instead of `from`/`to`).
   - Answers `{ data: { workCenterId, interval: '1h', buckets: Array<OeePublicResponse & { from, to }> } }`.
   - The last bucket may be partial.
-  - Physical work centers only (`error.virtual_work_center_not_supported_here` for virtual, as `GET /oee`).
-  - At most 168 buckets; more → 400 `error.too_many_buckets`.
+  - Physical and virtual work centers: the OEE analysis board lets the user pick either. A virtual work center's buckets are composed per bucket from its contributors' series with `composeFactor`, as `virtual-work-center.ts` composes one result.
+  - The bucket size for long ranges is an open question for the owner (see "Open questions"); until it is answered the task builds `1h` only and sets no cap.
   - Permission `readOee`; visibility as `GET /oee`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -405,7 +411,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - standards and records once;
     - one telemetry call per tag carrying every bucket's windows.
   - Each bucket equals `calculateOee` over the same hour, compared field by field.
-  - 169 buckets → 400.
+  - A virtual work center of three contributors: each bucket equals the composition of the contributors' buckets, and each contributor's context is loaded once.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement** `calculateOeeSeries(workCenterId, range, intervalMs)`.
   - Load the context once.
@@ -428,7 +434,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
   - Downstream calls for `include=state,job,stops,operators`: equal for 1, 10 and 50 work centers, and for 400 only the extra chunks of the internal batches (2 per batch route) (read from the `monitoring.read` log line). The 400 run also records the request duration and the first-request OEE cost for the whole floor in the baseline document.
   - 10 restricted users, each asking the same 10 work centers' `oee` within 30 s: 10 `oee.calculated` lines with `fromCache: false`, not 100.
   - Nobody asking for 60 s: no `oee.calculated` line.
-  - Production stopped with `stopService('production')`: HTTP 200; `state` (it needs the running job), `job` and `production` null with `monitoring.section_unavailable`; `stops` and `operators` present. Restart it afterwards.
+  - Production stopped with `stopService('production')`: HTTP 200; `job` and `production` null with `monitoring.section_unavailable`; `state` present for the work centers with an open stop and null with that error for the others; `stops` and `operators` present. Restart it afterwards.
   - `oee/series` for an 8-hour shift: one `oee.calculated` stage-1 load.
   - Visibility: a user without one of the work centers does not see it.
   - Permissions: a user without `readOee` gets `oee: null` with `auth.insufficient_permissions`.
