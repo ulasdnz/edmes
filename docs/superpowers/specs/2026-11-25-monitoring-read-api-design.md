@@ -164,10 +164,9 @@ The Overview's production chart: good output against plan, step by step, for eve
       {
         "uom": "pcs",
         "buckets": [{ "from": "2026-11-23T03:00:00.000Z", "to": "2026-11-23T03:20:00.000Z", "label": null, "good": 700, "plan": 800, "scrap": 12 }],
-        "totals": { "good": 10620, "plan": 11280, "scrap": 515, "planAtEnd": 19200, "forecastAtEnd": 18077 }
+        "totals": { "good": 10620, "plan": 11280, "scrap": 515, "planMinutes": 282, "planAtEnd": 19200, "forecastAtEnd": 18077 }
       }
     ],
-    "standardMinutes": { "buckets": [{ "from": "2026-11-23T03:00:00.000Z", "to": "2026-11-23T03:20:00.000Z", "good": 17.5, "plan": 20 }], "totals": { "good": 265.5, "plan": 282, "planAtEnd": 480, "forecastAtEnd": 451.9 } },
     "asOf": "2026-11-23T07:42:00.000Z"
   }
 }
@@ -203,8 +202,12 @@ Ranges and their steps (owner, 2026-11-28). The aim is about 24 to 30 points, so
 Units:
 
 - `series` has one entry per unit of the products made in the range. A work center that changes product within the range adds each job order to its own unit's series.
-- `standardMinutes` is the same data without units: `good ÷ idealOutputPerMinute` and plan ÷ `idealOutputPerMinute` (the planned minutes). It serves the screen when it needs one line across units.
-- How the chart shows several units is section 9, open question 1. The API returns both shapes, so that decision does not change it.
+- Each series' `planMinutes` is its plan in time: plan ÷ `idealOutputPerMinute`, summed. It says how much production time the range plans for that unit.
+- How the screen shows several units (owner, 2026-11-28):
+  - The chart draws one unit at a time. A unit picker (Pieces · Metres · Boxes) sits beside the range picker, and it shows only when the range has more than one unit, so a single-unit plant never sees it.
+  - The default unit is the series with the largest `planMinutes`; the viewer's choice is remembered in the browser.
+  - The header's figures list every unit's totals side by side ("Pieces 10,620 / 11,280 · Metres 3,120 / 3,300 · Boxes 2,960 / 3,000"), whichever unit is drawn.
+  - There is no unit-free line. Good output time over planned time is close to OEE by definition, so such a line would repeat the OEE card.
 
 Totals and forecast:
 
@@ -409,7 +412,8 @@ Settled by the owner:
   - the rows keep the pace mark, with the rule in 3.1 (it is a few arithmetic steps on figures already read);
   - the chart offers Current shift, Today, 7 days and 30 days, each with a fixed step of about 24 to 30 points (3.2). Shift steps follow each work center's own calendar, whatever the shifts' lengths;
   - plant figures (the OEE card, the counts by state, the chart) cover the whole plant and need only `readPlantMetrics`, not the caller's work center assignments. Rows, open stops and the Live floor keep the caller's work centers and section permissions (start of section 3). This replaces the 2026-11-26 rule that opened the whole Overview to anyone holding one monitoring section permission;
-  - refusing stops on virtual work centers is a separate, later task.
+  - refusing stops on virtual work centers is a separate, later task;
+  - several units: a unit picker that shows only when there is more than one unit, defaulting to the unit with the largest planned time, with every unit's totals in the chart header (3.2).
 
 Proposed in this document, for the owner to confirm:
 
@@ -432,7 +436,7 @@ Proposed in this document, for the owner to confirm:
 8. Virtual work centers are answered only by `GET /oee` and `GET /oee/series`, for the OEE analysis screen, where the user picks one.
 9. **The previous shift** of a work center is the latest occurrence of its schedule that ended at or before its current shift started, or before now when no shift runs. It is found by walking back through its calendars, as far back as they go.
 10. **Target and forecast** on the chart: for `currentShift` only, as 3.2 defines them. The canvas draws them only for the shift ("END-OF-SHIFT FORECAST").
-11. **Units** on the chart: the API returns one series per unit and a unit-free series in standard minutes. How the screen shows them is open question 1.
+11. **Units** on the chart: one series per unit, each with its `planMinutes` (3.2).
 12. **The machine-data dot** comes from the stored edge device status of the work center's bound tags: receiving only when all of those devices are online. There is no time threshold.
 13. **Urgency order and the first 8** are worked out by the client, from request 1 of section 6, in the canvas's order:
     - unplanned stop without a reason;
@@ -448,9 +452,7 @@ Proposed in this document, for the owner to confirm:
 17. **The chart's good output subtracts all scrap**, whatever its reason (3.2).
 18. **`GET /oee` and the series** return unrounded ratios and the factor figures, always, with no flag (3.4).
 
-Open, for the owner:
-
-1. **How the chart shows several units.** A unit picker above the chart (Pieces · Metres · Boxes), or one line in standard minutes shown as a percentage of the plan, with the per-unit figures beside it.
+Open, for the owner: none.
 
 ## 10. Testing
 

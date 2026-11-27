@@ -12,12 +12,7 @@
 
 **Tech Stack:** Express 5, Mongoose 9, MongoDB driver (`explain`), Zod 4, ioredis + `@mes/cache`, `@mes/events`, `@date-fns/tz`, Vitest + testcontainers, the `e2e/` harness.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27 and 2026-11-28. Its section 9 holds the decisions this plan follows and the open questions.
-
-**Open questions that block parts of tasks** (spec §9):
-- Open 1 (how the chart shows several units) blocks no task: the API returns per-unit and unit-free series either way.
-
-Every other part can run before they are answered.
+**Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27 and 2026-11-28. Its section 9 holds the decisions this plan follows; no question is open.
 
 ## Global Constraints
 
@@ -416,11 +411,12 @@ Every other part can run before they are answered.
     - `PassSummary = { oee: OeeHeadline | null; composition: OeeComposition | null; production: ProductionFigures; from; to }`
     - `OeeHeadline = { status, oee, availability, productivity, quality }`, with unrounded ratios.
     - `OeeComposition = { plannedMs, runMs, jobs: Array<{ runMs: number; ratio: number }>, quality: { status, ratio } }`. These are the figures spec §3.3 sums across work centers.
-    - `ProductionFigures = { produced, good, scrap, adjustments, plan, plannedSeconds, jobProduced: number | null, planToEnd: number | null, byUom: Record<string, { good: number; plan: number; scrap: number }>, standardMinutesGood: number, standardMinutesPlan: number, speed: { value; occurredAt } | null }`
+    - `ProductionFigures = { produced, good, scrap, adjustments, plan, plannedSeconds, jobProduced: number | null, planToEnd: number | null, byUom: Record<string, { good: number; plan: number; scrap: number; planMinutes: number }>, speed: { value; occurredAt } | null }`
+      - `planMinutes` is the unit's plan ÷ `idealOutputPerMinute`, summed over its job segments.
       - `good = produced + adjustments − scrap` with all scrap, whatever its reason; `produced` is counted inside job windows only.
       - `plan` = standard rate × planned seconds; it never reads unplanned stops.
       - `planToEnd` is the running job's standard rate × planned seconds from `to` to `end`, minus the planned stops on record in that time.
-    - `PassBucket = { from; to; label: string | null; oee: OeeHeadline | null; composition: OeeComposition | null; production: Pick<ProductionFigures, 'byUom' | 'standardMinutesGood' | 'standardMinutesPlan'> }`
+    - `PassBucket = { from; to; label: string | null; oee: OeeHeadline | null; composition: OeeComposition | null; production: Pick<ProductionFigures, 'byUom'> }`
     - `timeline` covers `[from, to]` contiguously; an unplanned segment without a reason has `reasonId: null`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -429,7 +425,7 @@ Every other part can run before they are answered.
       - 7,200 s with a 600 s planned stop → `plannedSeconds` 6,600;
       - standard 40/min → `plan` 4,400;
       - produced 9,120, scrap 140, adjustments −20 → `good` 8,960;
-      - standard minutes: good 224, plan 110.
+      - `byUom.pcs.planMinutes` 110.
     - The standard changes from 40/min to 60/min halfway → `plan` is the sum of both segments.
     - Review Focus 3:
       - 60 more scrap with a reason that does not affect OEE → `good` 8,900, while the OEE quality ratio is unchanged;
@@ -566,7 +562,7 @@ Every other part can run before they are answered.
       - `today`: `hour`;
       - `last7Days`: `shift`, with occurrences from Task 6's `getShiftOccurrences`;
       - `last30Days`: `day`.
-    - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit, and into `standardMinutes`.
+    - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit. There is no unit-free series (spec §3.2).
   - `GET /api/v1/monitoring/plant`, exactly as spec §3.3, over the plant scope:
     - `oee` composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28);
     - `states` counts with `deriveState` from one batched stop read and one batched job read, plus `overrunPlannedStops`;
@@ -576,7 +572,7 @@ Every other part can run before they are answered.
 - [ ] **Step 1: Write the failing tests.**
   - Production:
     - three work centers in pcs → one `series` entry; `totals.good` = the sum of the rows' `good`;
-    - one more in m → a second `series` entry, and `standardMinutes` sums all four;
+    - one more in m → a second `series` entry; each series' `totals.planMinutes` is its plan ÷ its rates, which is what the screen picks the default unit by;
     - Review Focus 3: scrap with a reason that does not affect OEE lowers `good`;
     - `planAtEnd` = plan to now + Σ `planToEnd`;
     - `forecastAtEnd` = `planAtEnd × good ÷ plan` (the canvas's 10,620, 11,280 and 19,200 give 18,076.6);
@@ -614,7 +610,7 @@ Every other part can run before they are answered.
 
 **Files:**
 - Create: `e2e/src/monitoring/monitoring.e2e.test.ts`
-- Modify: `docs/performance/monitoring-baseline.md` ("After"), the spec (status Accepted, §9's open questions answered)
+- Modify: `docs/performance/monitoring-baseline.md` ("After"), the spec (status Accepted)
 
 - [ ] **Step 1: Write the tests** (spec §8), with `seedFloor` for 10, 50 and 400 work centers:
   - Downstream calls of each monitoring endpoint, from the `monitoring.read` line: equal for 1, 10 and 50 work centers; at 400 only the extra chunks of the internal batches.
@@ -636,6 +632,6 @@ Every other part can run before they are answered.
   - Permissions: a user without `readOee` gets `oee: null` with `auth.insufficient_permissions`; a user without `readPlantMetrics` gets 403 from `monitoring/plant` and `monitoring/production`.
 - [ ] **Step 2: Run** `pnpm test:e2e -- monitoring` and `pnpm --filter telemetry-service measure:summaries`. Expected: PASS. Fix the cause of any failure; never loosen an assertion.
 - [ ] **Step 3: Record "After"** beside "Before" in `docs/performance/monitoring-baseline.md`, with the same seed and in the same table. Set the duration budgets from the two; none is invented without a baseline. If the cold request at 400 work centers is slower than the owner accepts, bring the numbers to the owner before building spec §5's "serve the previous value" step.
-- [ ] **Step 4: Update the spec**: status Accepted, and §9's open questions answered with the owner's decisions.
+- [ ] **Step 4: Update the spec**: status Accepted, with any measured budget from Step 3.
 - [ ] **Step 5: Run** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:contract`, `pnpm test:e2e`, `pnpm test:capacity`. Expected: all green.
 - [ ] **Step 6: Commit**: `test: measure the monitoring api against the baseline on the real services`.
