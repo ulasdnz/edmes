@@ -15,7 +15,7 @@
 **Spec:** `docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md`, revised 2026-11-27 and 2026-11-28. Its section 9 holds the decisions this plan follows and the open questions.
 
 **Open questions that block parts of tasks** (spec §9):
-- Open 1 (which ranges the chart offers and the step of each) and open 2 (how the chart shows several units) block only the validator and bucket choice of `monitoring/production` in Task 12. The API returns per-unit and unit-free series either way.
+- Open 1 (how the chart shows several units) blocks no task: the API returns per-unit and unit-free series either way.
 
 Every other part can run before they are answered.
 
@@ -33,7 +33,7 @@ Every other part can run before they are answered.
   - state, job, stops, operators, signal: not cached.
 - **Live periods:** a live period's `to` is now rounded down to the 30-second boundary.
 - **Keys:** under the service's Redis prefix with a version segment: `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}`, `shift:v1:{workCenterId}`, `user-name:v1:{userId}`.
-- **Shared steps:** `full` passes for `currentShift`, `today` and `yesterday` always use `hour` buckets; `previousShift` and an explicit `from`/`to` use none. This is what lets `GET /oee`, the series, the monitoring sections and the chart's hourly current shift share one key per work center.
+- **Shared steps:** `full` passes for `currentShift`, `today` and `yesterday` always use `hour` buckets; `previousShift` and an explicit `from`/`to` use none. This is what lets `GET /oee`, the series and the monitoring sections share one key per work center. The chart uses `production` passes with its own steps.
 - **State order:** active planned stop → `planned_stop`; else open unplanned stop → `unplanned_stop`; else running job order → `running`; else `idle`. The stops decide first.
 - **Production formulas:**
   - `good = produced + adjustments − scrap`, with all scrap whatever its reason, and `produced` counted only inside job windows;
@@ -337,14 +337,16 @@ Every other part can run before they are answered.
 
 **Interfaces:**
 - Produces:
-  - `resolveRange(name, now, shifts: { current: ShiftOccurrence | null; previous: ShiftOccurrence | null } | null): { from: Date; to: Date; end: Date; live: boolean } | null`. `name` is one of `currentShift`, `previousShift`, `today`, `yesterday` or `last7Days`.
+  - `resolveRange(name, now, shifts: { current: ShiftOccurrence | null; previous: ShiftOccurrence | null } | null): { from: Date; to: Date; end: Date; live: boolean } | null`. `name` is one of `currentShift`, `previousShift`, `today`, `yesterday`, `last7Days` or `last30Days`.
     - `currentShift`: from `current.startedAt`, to now floored to 30 s, end `current.endsAt`, live; `null` without a current shift.
     - `previousShift`: `previous.startedAt` → `previous.endsAt`, closed.
     - `today`: plant midnight → now floored to 30 s, end the next midnight, live.
     - `yesterday`: the previous plant day, closed.
     - `last7Days`: plant midnight six days ago → now floored, end the next midnight, live.
+    - `last30Days`: plant midnight 29 days ago → now floored, end the next midnight, live.
   - `bucketsOf(range, step: 'hour' | 'day'): Array<{ from: Date; to: Date }>`: plant-local clock hours (or days) clipped to `[from, to]`; the last one partial.
-  - `shiftBuckets(occurrences: ShiftOccurrence[], range): Array<{ from: Date; to: Date; label: string }>`: one bucket per occurrence, clipped to the range. The label is the shift name and its plant-local start date.
+  - `shiftBuckets(occurrences: ShiftOccurrence[], range): Array<{ from: Date; to: Date; label: string }>`: one bucket per occurrence, whatever its length, clipped to the range. The label is the shift name and its plant-local start date.
+  - `fixedBuckets(start: Date, end: Date, to: Date, count: number): Array<{ from: Date; to: Date }>`: `count` equal steps of `(end − start) ÷ count` from `start`, cut at `to`, the last one partial. The chart uses it for `currentShift` with `count` 24.
   - `findMonitoringStops(workCenterIds: string[]): Promise<Record<string, { unplanned: OpenUnplanned | null; planned: ActivePlanned | null; lastStopEndedAt: Date | null }>>`
     - Four queries for any number of ids: open unplanned (`endAt: null`), active planned (`status: 'active'`), and one `DISTINCT_SCAN` aggregation per collection for the latest ended stop.
     - The aggregations use new partial indexes, as Task 5 does for job orders: `{ workCenterId: 1, endAt: -1 }` on unplanned stops where `endAt` is a date, and `{ workCenterId: 1, actualEndAt: -1 }` on planned stops where `actualEndAt` is a date. The existing start indexes cannot serve this, because planned stops on record for the future sort after the last ended one.
@@ -365,7 +367,8 @@ Every other part can run before they are answered.
     - `currentShift` without a shift → null;
     - `bucketsOf` for 06:30–10:42 → 06:30–07:00, then whole hours, then 10:00–10:42;
     - `bucketsOf(last7Days, 'day')` → 7 buckets;
-    - `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start.
+    - `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start;
+    - `fixedBuckets` for a shift 06:00–14:00 at 10:42 → 20-minute steps, 13 buckets, the last 10:40–10:42; for 06:00–16:00 → 25-minute steps; a request at 10:43 keeps the first 12 buckets' times unchanged.
   - `state.test.ts`:
     - the four states with their `since`;
     - planned and unplanned together → `planned_stop`;
@@ -392,10 +395,10 @@ Every other part can run before they are answered.
   - Task 4 `summariesBatch`;
   - Task 5 `findJobWindowsBatch`, `findWorkCenterJobs`, `findProductStandardTimelinesBatch`, `findJobOrderRecordsBatch`;
   - Task 6 `getWorkCentersByIds`;
-  - Task 8 `bucketsOf`, `shiftBuckets`;
+  - Task 8 `bucketsOf`, `shiftBuckets`, `fixedBuckets`;
   - `normalize()` from `interval-normalizer.ts`; the availability, productivity and quality calcs.
 - Produces:
-  - `PassRequest = { workCenterId: string; from: Date; to: Date; end: Date; step: 'hour' | 'day' | 'shift' | null; shiftOccurrences?: ShiftOccurrence[]; variant: 'full' | 'production' }`
+  - `PassRequest = { workCenterId: string; from: Date; to: Date; end: Date; step: 'hour' | 'day' | 'shift' | { seconds: number } | null; shiftOccurrences?: ShiftOccurrence[]; variant: 'full' | 'production' }`
     - `full` computes OEE, production and timeline;
     - `production` computes production and plan only. It loads no unplanned stops and computes no OEE factor.
   - `loadContexts(requests: PassRequest[]): Promise<Map<PassRequest, OeeContext>>`
@@ -549,11 +552,13 @@ Every other part can run before they are answered.
 **Interfaces:**
 - Consumes: Tasks 6, 8, 10.
 - Produces:
-  - `GET /api/v1/monitoring/production?step=hour|shift|day&range=currentShift|today|last7Days&workCenterIds`, exactly as spec §3.2.
-    - `step=hour&range=currentShift` uses each work center's current-shift pass (`full`, `hour`, `buckets` part), the same keys as Task 11.
-    - Every other combination uses `production` passes with that step; `shift` passes get their occurrences from Task 6's `getShiftOccurrences`.
+  - `GET /api/v1/monitoring/production?range=currentShift|today|last7Days|last30Days&workCenterIds`, exactly as spec §3.2.
+    - Each range uses `production` passes with its fixed step:
+      - `currentShift`: `{ seconds: span ÷ 24 }` from `fixedBuckets`;
+      - `today`: `hour`;
+      - `last7Days`: `shift`, with occurrences from Task 6's `getShiftOccurrences`;
+      - `last30Days`: `day`.
     - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit, and into `standardMinutes`.
-    - **The allowed step and range pairs wait for spec §9 open 1.** Until it is answered the validator accepts every pair.
   - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one. It composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28).
 
 - [ ] **Step 1: Write the failing tests.**
@@ -563,14 +568,15 @@ Every other part can run before they are answered.
     - Review Focus 3: scrap with a reason that does not affect OEE lowers `good`;
     - `planAtEnd` = plan to now + Σ `planToEnd`;
     - `forecastAtEnd` = `planAtEnd × good ÷ plan` (the canvas's 10,620, 11,280 and 19,200 give 18,076.6);
-    - `today` and `last7Days` → `planAtEnd` and `forecastAtEnd` null;
-    - `step=day&range=last7Days` → 7 buckets;
-    - `step=shift&range=last7Days` with a 3-shift calendar and `now` at 23:00 on the seventh day → 22 buckets labelled by shift and date. The first is the night shift that started the evening before the range, clipped to it; after it come three a day, the last one partial. Work centers on a Day shift beside Morning ones get their own buckets;
+    - `today`, `last7Days` and `last30Days` → `planAtEnd` and `forecastAtEnd` null;
+    - `currentShift` for an 8-hour shift → 20-minute buckets;
+    - `last30Days` → 30 daily buckets, and a day without a shift has zero plan and zero production;
+    - `last7Days` with a calendar of two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled by shift and date. Work centers on a Day shift beside Morning ones get their own buckets;
     - Review Focus 4: Morning and Day shifts with `currentShift` → the span is 06:00–19:00 and each work center counts only inside its own shift;
     - a work center without a current shift is left out of `currentShift`;
     - the production passes make no unplanned-stop query;
     - virtual ids are absent;
-    - `step` or `range` missing or unknown → 400.
+    - `range` missing or unknown → 400.
   - Plant OEE, with numbers worked out by hand in the test:
     - A: planned 480 min, run 420 min, one job ratio 0.90 on 420 min, quality 0.98.
     - B: planned 480 min, run 240 min (a 4 h breakdown), one job ratio 0.95 on 240 min, quality 0.99.
