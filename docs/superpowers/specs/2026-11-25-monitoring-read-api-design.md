@@ -56,6 +56,11 @@ Non-goals:
 
 ## 3. Endpoints
 
+Who sees what (owner, 2026-11-28):
+
+- **Plant figures** (`monitoring/plant`, `monitoring/production`) cover every active physical work center of the plant, whatever work centers the caller is assigned to. They need one permission, `readPlantMetrics` ("Read Plant Metrics"). It is a data permission, not a screen one: the project has no per-screen permission codes.
+- **Work center figures** (`monitoring/work-centers`, `GET /oee`, `GET /oee/series`) cover only the caller's work centers, each section with its own permission. They show single work centers and lead to actions (assign a reason, close a stop) that the stop endpoints allow only on the caller's work centers.
+
 ### 3.1 `GET /api/v1/monitoring/work-centers`
 
 | Query | Meaning | Default |
@@ -121,7 +126,7 @@ There is no `range`: every section with a period covers the work center's **curr
   - the full result with its diagnostics stays on `GET /oee`.
 - `timeline`: the state over the shift from its start to now, as contiguous segments: `kind` is `running`, `unplanned_stop`, `planned_stop` or `idle`. `reasonId: null` on an unplanned segment is the "no reason yet" stripe.
 - `signal`: `receiving` when the edge devices of all the work center's bound tags are `online`, `not_receiving` when any is `offline` or `unknown`, `null` without bound tags (Decision 12).
-- `meta.shifts`: the distinct current shifts of the answered work centers, with how many work centers run each. The Overview's and Live floor's header line comes from it. Present when the caller has `readSchedules`.
+- `meta.shifts`: the distinct current shifts of the answered work centers, with how many work centers run each. The Live floor's header line comes from it; the Overview's comes from `monitoring/plant`. Present when the caller has `readSchedules`.
 
 Error codes of a section:
 
@@ -144,12 +149,11 @@ The API does not sort, filter by state or limit: the client orders by urgency an
 
 ### 3.2 `GET /api/v1/monitoring/production`
 
-The Overview's production chart: good output against plan, step by step, for the visible physical work centers (or `workCenterIds`). It is computed on request from the data the OEE calculation already loads. Nothing is stored, so late scrap, adjustments and delayed telemetry show at the next refresh.
+The Overview's production chart: good output against plan, step by step, for every active physical work center of the plant. It is computed on request from the data the OEE calculation already loads. Nothing is stored, so late scrap, adjustments and delayed telemetry show at the next refresh.
 
 | Query | Meaning |
 |---|---|
 | `range` | `currentShift`, `today`, `last7Days` or `last30Days` (required). Each range has a fixed step (owner, 2026-11-28); there is no second picker. |
-| `workCenterIds` | Optional, as in 3.1 |
 
 ```json
 {
@@ -211,17 +215,19 @@ Totals and forecast:
 
 Cost: the chart is built from production passes (section 4.3). They load job windows, standards, planned stops, scrap entries and adjustments, and make one telemetry call with a counter reading at each bucket edge. They never load unplanned stops and compute no OEE factor.
 
-Permission: `readJobOrders` and `readProductionAdjustments`.
+Permission: `readPlantMetrics`.
 
-### 3.3 `GET /api/v1/monitoring/plant-oee`
+### 3.3 `GET /api/v1/monitoring/plant`
 
-The Overview's OEE card: plant OEE over the **physical work centers the caller can see**, the same set as the table and the chart. No virtual work center takes part (owner, 2026-11-27: the manufacturer wants the real value produced in the factory, and a virtual work center would count its contributors a second time).
+The Overview's plant cards: the OEE card, the work-centers-by-state card and the header line. It covers every active physical work center of the plant, whatever the caller's assignments. No virtual work center takes part (owner, 2026-11-27: the manufacturer wants the real value produced in the factory, and a virtual work center would count its contributors a second time).
 
-- The answer is `{ data: { current, previous, workCenterCount } }`:
-  - `current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
-  - `previous`: the same over each work center's previous shift, or `null`;
-  - `workCenterCount`: how many work centers were composed.
-  - When no visible work center has a current shift, `current.status` is `no_context`.
+- The answer is `{ data: { oee: { current, previous, workCenterCount }, states, shifts } }`:
+  - `oee.current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
+  - `oee.previous`: the same over each work center's previous shift, or `null`;
+  - `oee.workCenterCount`: how many work centers were composed;
+  - when no work center has a current shift, `oee.current.status` is `no_context`;
+  - `states`: `{ running, unplanned_stop, planned_stop, idle, total, overrunPlannedStops }`, counted with 4.5's rule from the same batched reads as 3.1's `state` and `stops`. `overrunPlannedStops` counts the active planned stops past their `plannedEndAt` at `asOf`;
+  - `shifts`: the distinct current shifts with how many work centers run each, for the header line.
 - **Composition: the plant as one work center, measured in time.** Each factor is summed from the work centers' own figures, never averaged from their percentages:
   - availability = Σ run time ÷ Σ planned time (`effectiveRunTimeMs`, `oeeEligibleTimeMs`);
   - productivity = Σ (job ratio × job run time) ÷ Σ job run time, over every job order of every work center. A ratio above 1 is capped at 1 when the policy does not allow productivity over 100%. This is the policy's `run_time_weighted_ratio` rule carried across work centers, and it is the only rule that works across units;
@@ -235,7 +241,7 @@ The Overview's OEE card: plant OEE over the **physical work centers the caller c
   - A machine that ran for 2 minutes weighs 2 minutes, not as much as one that ran 4 hours. That is why the plant OEE is not the average of the rows.
 - The composition reads the work centers' passes that 3.1 already calculates, and calculates nothing else.
 - The biggest loss is the lowest factor; the client picks it.
-- Permission: `readOee`.
+- Permission: `readPlantMetrics`.
 - The canvas card's "Not available yet / Create virtual work center" state no longer applies. The card shows `no_context` instead.
 
 ### 3.4 `GET /api/v1/oee` and `GET /api/v1/oee/series`
@@ -294,7 +300,7 @@ A **pass** is one work center, one period and its buckets. It comes in two varia
 - A request reads all the keys it needs at once and computes only the missing ones, all together in one load. When a pass for a key is already running, the request waits for it instead of starting another.
 - The current-shift pass serves:
   - the rows (`summary`, `timeline`);
-  - `plant-oee` (`summary`);
+  - `monitoring/plant` (`summary`);
   - OEE analysis for the current shift (`detail`, `buckets`).
 - For a 400-machine plant this is one load per 30 seconds while anyone is looking, whatever the number of viewers.
 
@@ -331,14 +337,14 @@ A **pass** is one work center, one period and its buckets. It comes in two varia
 
 **Overview: four requests on load**, besides the socket:
 
-1. `monitoring/work-centers?include=state,stops`, for every work center. From it the client takes the counts by state, the overrun stops, the urgency order, the open stops table and the header line.
+1. `monitoring/work-centers?include=state,stops`, for the caller's work centers. From it the client takes the urgency order and the open stops table.
 2. `monitoring/work-centers?workCenterIds=<the 8 most urgent>&include=job,production,oee,oeePrevious,timeline,operators,signal`.
-3. `monitoring/plant-oee`.
+3. `monitoring/plant`: the OEE card, the counts by state with the overrun stops, and the header line, for the whole plant.
 4. `monitoring/production?range=currentShift`. Switching the range refetches only this request.
 
 How it stays current:
 
-- **An event for work center X:** request 1 again for X alone. If the 8 most urgent change, request 2 for the newcomers only.
+- **An event for work center X:** request 1 again for X alone, and request 3, which is a set of batched indexed reads plus cached passes (throttled per query). If the 8 most urgent change, request 2 for the newcomers only.
 - **A 60-second timer while the tab is visible:** requests 2, 3 and 4.
 - **Counters and speeds between two polls:** `tag.value.recorded` on the socket; no request.
 
@@ -401,7 +407,9 @@ Settled by the owner:
   - the plant OEE composition is for this design to work out, from the per-work-center results (3.3 holds it);
   - the OEE card has no hourly bars; the hourly OEE of one work center stays on the OEE analysis screen;
   - the rows keep the pace mark, with the rule in 3.1 (it is a few arithmetic steps on figures already read);
-  - the chart offers Current shift, Today, 7 days and 30 days, each with a fixed step of about 24 to 30 points (3.2). Shift steps follow each work center's own calendar, whatever the shifts' lengths.
+  - the chart offers Current shift, Today, 7 days and 30 days, each with a fixed step of about 24 to 30 points (3.2). Shift steps follow each work center's own calendar, whatever the shifts' lengths;
+  - plant figures (the OEE card, the counts by state, the chart) cover the whole plant and need only `readPlantMetrics`, not the caller's work center assignments. Rows, open stops and the Live floor keep the caller's work centers and section permissions (start of section 3). This replaces the 2026-11-26 rule that opened the whole Overview to anyone holding one monitoring section permission;
+  - refusing stops on virtual work centers is a separate, later task.
 
 Proposed in this document, for the owner to confirm:
 

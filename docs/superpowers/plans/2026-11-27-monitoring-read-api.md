@@ -47,8 +47,10 @@ Every other part can run before they are answered.
   - OEE = A × P × Q.
   - A work center without a job order adds nothing to any sum.
 - **OEE answers:** `GET /oee` and the series return unrounded ratios and the factor figures, always (spec §3.4).
-- **Permissions:** section permissions exactly as spec §3.1's table; `monitoring/production` needs `readJobOrders` and `readProductionAdjustments`; `plant-oee` needs `readOee`.
-- **Virtual work centers:** never in `monitoring/work-centers`, `monitoring/production` or `monitoring/plant-oee`. Only `GET /oee` and `GET /oee/series` (the OEE analysis screen) answer them.
+- **Permissions and scope** (spec §3, start):
+  - `monitoring/plant` and `monitoring/production` need only `readPlantMetrics`. They cover every active physical work center whatever the caller's `workCenterIds`.
+  - `monitoring/work-centers`, `GET /oee` and `GET /oee/series` cover the caller's work centers only, with section permissions exactly as spec §3.1's table.
+- **Virtual work centers:** never in `monitoring/work-centers`, `monitoring/production` or `monitoring/plant`. Only `GET /oee` and `GET /oee/series` (the OEE analysis screen) answer them.
 - **No cap:** none on the number of work centers. Internal batch routes keep a per-call limit (200 ids or tags, 500 user names), and every client splits longer lists into chunks of that size, sent in parallel.
 - **Logging:** every log call has `event`. Each monitoring request writes one `monitoring.read` line; each load writes one `oee.loaded` line; each telemetry batch call writes one `historian.summary_batch` line.
 - **Tests:** real MongoDB and real Redis (testcontainers); never mock infrastructure. A test written before the code is seen failing first.
@@ -56,10 +58,10 @@ Every other part can run before they are answered.
 
 ## Review Focus
 
-1. **A work center with no shift running now.** In `monitoring/work-centers`, `shift`, `production`, `oee`, `oeePrevious` and `timeline` should be `null` with `monitoring.no_context`, while `state`, `job`, `stops`, `operators` and `signal` are still present. The chart and `plant-oee` leave it out. Test in Tasks 11 and 12.
+1. **A work center with no shift running now.** In `monitoring/work-centers`, `shift`, `production`, `oee`, `oeePrevious` and `timeline` should be `null` with `monitoring.no_context`, while `state`, `job`, `stops`, `operators` and `signal` are still present. The chart and `monitoring/plant`'s OEE leave it out, while its state still counts in `states`. Test in Tasks 11 and 12.
 2. **A counter reset inside a window, a window starting exactly on a sample, and a tag with no sample before the window.** The seek-based result should equal the current implementation's, flags included. Test in Task 2.
 3. **Scrap entered with a reason that does not affect OEE, and scrap entered after the hour it covers.** OEE quality should ignore the first while the chart's `good` subtracts it. A scrap entry for 12:00–14:00 added at 14:30 should lower the 12–13 and 13–14 buckets by half each at the next refresh. Test in Tasks 9 and 12.
-4. **Work centers on different shifts (Morning 06:00–14:00 and Day 07:00–19:00).** The chart should span 06:00–19:00 with each work center counted only inside its own shift, `meta.shifts` should list both, and `plant-oee` should compose each work center inside its own shift. Test in Tasks 11 and 12.
+4. **Work centers on different shifts (Morning 06:00–14:00 and Day 07:00–19:00).** The chart should span 06:00–19:00 with each work center counted only inside its own shift, `meta.shifts` and `monitoring/plant`'s `shifts` should list both, and the plant OEE should compose each work center inside its own shift. Test in Tasks 11 and 12.
 5. **Two requests needing the same passes at the same moment.** The second should wait for the first's load: one pass per work center, one `oee.loaded` line. Test in Task 10.
 
 ---
@@ -280,12 +282,14 @@ Every other part can run before they are answered.
   - `POST /internal/v1/work-centers/shifts:batch` `{ workCenterIds, at }` → `{ data: Record<id, { current: ShiftOccurrence | null; previous: ShiftOccurrence | null }> }`, with `ShiftOccurrence = { shiftId, name, startedAt, endsAt }`.
     - `current` comes from `getEffectiveSchedule` and `currentRunningOccurrence` in `PLANT_TIMEZONE`.
     - `previous` is the latest occurrence that ended at or before `current.startedAt` (or `at` when there is no current shift). It is found by walking back day by day to the earliest date any calendar of the work center covers; `null` when none.
+  - `GET /internal/v1/work-centers/active-physical` → `{ data: string[] }`: the ids of every work center that is physical and not archived. The plant scope of Task 12 reads it. One query; check that an index serves the `type` and status filter, and add one if none does.
   - `POST /internal/v1/work-centers/shift-occurrences:batch` `{ workCenterIds, from, to }` → `{ data: Record<id, ShiftOccurrence[]> }`. These are every occurrence that overlaps `[from, to]`, in time order, built with the same `getEffectiveSchedule` logic. The chart's `shift` step uses them.
   - `POST /internal/v1/operators/active:batch` `{ workCenterIds }` → `{ data: Record<id, Array<{ operatorId, checkedInAt }>> }`, newest first.
   - Clients:
     - `getWorkCentersByIds(ids)`
     - `getShifts(ids, at)`: cached under `shift:v1:{id}` until `current.endsAt`, at most 300 s
     - `getShiftOccurrences(ids, from, to)`: not cached; one call per chart request
+    - `getActivePhysicalIds()`: cached under `wc-ids:v1:active-physical` for 300 s and deleted on every `work_center.*` event
     - `getActiveOperators(ids)`
     - Each chunks at 200.
 
@@ -299,6 +303,7 @@ Every other part can run before they are answered.
   - Shift occurrences: for a 3-shift calendar over 16–23 Nov, every occurrence in order, including the night shift that started on 15 Nov and runs into the range; a shift-free exception day has none.
   - Operators: open check-ins only, newest first, one query for any number of ids.
   - Snapshots: archived ones are returned; an unknown id is null.
+  - Active physical ids: two physical, one archived physical and one virtual work center → the two ids.
 - [ ] **Step 2: Run** `pnpm --filter work-center-service exec vitest run src/modules/internal`. Expected: FAIL.
 - [ ] **Step 3: Implement** the routes (internal router only) and the clients.
 - [ ] **Step 4: Invalidation in `subscribers.ts`:**
@@ -543,23 +548,30 @@ Every other part can run before they are answered.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.
 - [ ] **Step 5: Commit**: `feat: answer the live sections of many work centers in one request`.
 
-### Task 12: `GET /monitoring/production` and `GET /monitoring/plant-oee`
+### Task 12: `GET /monitoring/production` and `GET /monitoring/plant`
 
 **Files:**
-- Create in `performance/src/modules/monitoring/`: `production.{validators,routes,controller,service,openapi}.ts`, `plant-oee.{routes,controller,service,openapi}.ts`, their tests
-- Modify: OpenAPI emit and generate
+- Create in `performance/src/modules/monitoring/`: `production.{validators,routes,controller,service,openapi}.ts`, `plant.{routes,controller,service,openapi}.ts`, their tests
+- Modify: `packages/privileges/src/index.ts` (add `{ code: 'readPlantMetrics', text: 'Read Plant Metrics' }`), its tests, OpenAPI emit and generate
+- The web locale name (`privileges.readPlantMetrics`: "Read Plant Metrics" / "Fabrika metriklerini görüntüle") belongs to the Overview's frontend plan, as the guarded-page rule says.
 
 **Interfaces:**
-- Consumes: Tasks 6, 8, 10.
+- Consumes: Tasks 6, 8, 10; Task 5 `findWorkCenterJobs` and Task 8 `findMonitoringStops`, `deriveState` for `states`.
 - Produces:
-  - `GET /api/v1/monitoring/production?range=currentShift|today|last7Days|last30Days&workCenterIds`, exactly as spec §3.2.
+  - `readPlantMetrics` in `PRIVILEGES`. The system admin role gains it on startup, as it does every privilege.
+  - The plant scope: every active physical work center, from Task 6's `getActivePhysicalIds`. It does not depend on `req.user.workCenterIds`.
+  - `GET /api/v1/monitoring/production?range=currentShift|today|last7Days|last30Days`, exactly as spec §3.2, over the plant scope.
     - Each range uses `production` passes with its fixed step:
       - `currentShift`: `{ seconds: span ÷ 24 }` from `fixedBuckets`;
       - `today`: `hour`;
       - `last7Days`: `shift`, with occurrences from Task 6's `getShiftOccurrences`;
       - `last30Days`: `day`.
     - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit, and into `standardMinutes`.
-  - `GET /api/v1/monitoring/plant-oee`, exactly as spec §3.3, over the visible physical work centers and never a virtual one. It composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28).
+  - `GET /api/v1/monitoring/plant`, exactly as spec §3.3, over the plant scope:
+    - `oee` composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28);
+    - `states` counts with `deriveState` from one batched stop read and one batched job read, plus `overrunPlannedStops`;
+    - `shifts` groups the current shifts.
+  - Both endpoints need `readPlantMetrics` and nothing else; without it they answer 403 `auth.insufficient_permissions`.
 
 - [ ] **Step 1: Write the failing tests.**
   - Production:
@@ -575,8 +587,13 @@ Every other part can run before they are answered.
     - Review Focus 4: Morning and Day shifts with `currentShift` → the span is 06:00–19:00 and each work center counts only inside its own shift;
     - a work center without a current shift is left out of `currentShift`;
     - the production passes make no unplanned-stop query;
-    - virtual ids are absent;
+    - virtual and archived work centers are left out;
     - `range` missing or unknown → 400.
+  - Scope and permission, for both endpoints:
+    - a user with `readPlantMetrics` and `workCenterIds: []` gets the whole plant;
+    - a user with every section permission and every work center but without `readPlantMetrics` gets 403;
+    - the system admin has `readPlantMetrics` after startup.
+  - States: 2 running, 1 unplanned stop, 1 planned stop past its `plannedEndAt`, 1 idle → `{ running: 2, unplanned_stop: 1, planned_stop: 1, idle: 1, total: 5, overrunPlannedStops: 1 }`; a work center without a current shift still counts in `states`.
   - Plant OEE, with numbers worked out by hand in the test:
     - A: planned 480 min, run 420 min, one job ratio 0.90 on 420 min, quality 0.98.
     - B: planned 480 min, run 240 min (a 4 h breakdown), one job ratio 0.95 on 240 min, quality 0.99.
@@ -591,7 +608,7 @@ Every other part can run before they are answered.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement**, register both paths, emit and generate.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`. Expected: PASS.
-- [ ] **Step 5: Commit**: `feat: plant production chart and plant oee for the overview`.
+- [ ] **Step 5: Commit**: `feat: plant production chart and plant figures for the overview`.
 
 ### Task 13: Acceptance on the real services
 
@@ -613,8 +630,10 @@ Every other part can run before they are answered.
     - `stops`, `operators` and `signal` present.
 
     Restart production afterwards.
-  - Visibility: a user without one work center does not see it in any of the four endpoints.
-  - Permissions: a user without `readOee` gets `oee: null` with `auth.insufficient_permissions`, and `plant-oee` answers 403.
+  - Visibility:
+    - a user without one work center does not see it in `monitoring/work-centers`, `GET /oee` or the series;
+    - the same user with `readPlantMetrics` gets plant figures that include it.
+  - Permissions: a user without `readOee` gets `oee: null` with `auth.insufficient_permissions`; a user without `readPlantMetrics` gets 403 from `monitoring/plant` and `monitoring/production`.
 - [ ] **Step 2: Run** `pnpm test:e2e -- monitoring` and `pnpm --filter telemetry-service measure:summaries`. Expected: PASS. Fix the cause of any failure; never loosen an assertion.
 - [ ] **Step 3: Record "After"** beside "Before" in `docs/performance/monitoring-baseline.md`, with the same seed and in the same table. Set the duration budgets from the two; none is invented without a baseline. If the cold request at 400 work centers is slower than the owner accepts, bring the numbers to the owner before building spec §5's "serve the previous value" step.
 - [ ] **Step 4: Update the spec**: status Accepted, and §9's open questions answered with the owner's decisions.
