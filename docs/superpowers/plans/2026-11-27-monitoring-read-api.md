@@ -16,7 +16,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 
 1. **Batch internal reads (spec §9.1):** new batch routes in production, work-center and user-service (Tasks 2–4). Existing per-work-center routes stay.
 2. **Operator names (spec §9.2):** the canvas shows operator names on the Live floor and in the Overview's Operators column, so `operators` returns `{ operatorId, name, checkedInAt }`. The names come from one user-service batch read cached per user for 5 minutes and dropped on `user.updated`.
-3. **Ranges (spec §9.3):** the Overview offers Current shift, Today and Last 24 h, so all three named ranges are built. OEE analysis's Yesterday, Last 7 days and Custom stay `from`/`to` on `GET /oee` and `GET /oee/series`.
+3. **Ranges (spec §9.3), as the canvas draws them on 2026-11-27:** the Overview offers Current shift, Today and Last 24 h, so `GET /monitoring/work-centers` takes `range=currentShift|today|last24h`. OEE analysis offers Current shift, Today and Yesterday (Last 7 days and Custom were removed from the board), so `GET /oee` and `GET /oee/series` take `range=currentShift|today|yesterday`. `GET /oee` keeps its `from`/`to` form (spec §3.3); `GET /oee/series` takes the named range only, because no screen asks a series for another period, and its buckets are always one hour (at most 24).
 4. **Product name, code and unit** come from production's batch job read, which joins them there (one call, no product cache in performance). This replaces spec §5's 5-minute product-name cache.
 5. **The canvas needs two values the spec does not list:**
    - `production.jobProduced`: produced since the job order started. It drives the Live floor's "18,400 / 24,000 pcs" progress against `job.targetQuantity`, while `produced` is the range's quantity ("Produced this shift").
@@ -28,10 +28,6 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
    - `idle`: the end of the work center's last job order (the Live floor's "Last job ended 09:54"); `null` when it never had one.
 7. **No cap on the number of work centers** (owner, 2026-11-27: the Overview and the Live floor show the whole factory, so a 400-machine plant gets all 400). Without `workCenterIds` the answer holds every visible work center. The internal batch routes keep a per-call limit (200, user names 500); the performance clients split a longer list into chunks of that size, so the limit never reaches the caller. Section 8's measurement adds 400 work centers beside 10 and 50.
 8. **Virtual work centers are not part of the monitoring answer** (owner, 2026-11-27: the factory wants the real production; a virtual row would count its contributors' OEE a second time in the averages and add a machine that does not exist to the state counts). `GET /monitoring/work-centers` answers physical work centers only: without `workCenterIds` the virtual ones are left out, and a virtual id in `workCenterIds` is absent from the answer the way a hidden one is. A virtual work center's OEE stays on `GET /oee` and `GET /oee/series` (the OEE analysis screen).
-
-## Open questions (the owner answers before the tasks that need them start)
-
-1. **OEE series bucket size for long ranges** (Task 9): the OEE analysis board draws one point per hour of the shift and also offers "Last 7 days" and "Custom". Which bucket a long range uses (168 hourly points for a week, or days) is not on the canvas.
 
 ## Global Constraints
 
@@ -245,9 +241,10 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - Reason names come from the cached reasons.
   - State is derived from the stops first: an open planned or unplanned stop decides it without the job read, so when production does not answer, a work center with an open stop still shows it; only when no stop is open and the job read failed is `state` null with `monitoring.section_unavailable`.
   - `deriveState(input: { planned: ActivePlanned | null; unplanned: OpenUnplanned | null; running: RunningJob | null; lastStopEndedAt: Date | null; lastJobEndedAt: Date | null }, asOf: Date): { value: 'running' | 'unplanned_stop' | 'planned_stop' | 'idle'; since: string | null; asOf: string }`
-  - `resolveRange(name: 'currentShift' | 'today' | 'last24h', now: Date, shift: CurrentShift | null): { from: Date; to: Date } | null`
-    - `to` = now floored to 30 s.
+  - `resolveRange(name: 'currentShift' | 'today' | 'yesterday' | 'last24h', now: Date, shift: CurrentShift | null): { from: Date; to: Date } | null`
+    - `to` = now floored to 30 s, except `yesterday`.
     - `today` = plant-local midnight.
+    - `yesterday` = the previous plant-local day, from its midnight to today's midnight; it is a closed range (60 s cache).
     - `last24h` = `to − 24 h`.
     - `currentShift` = the shift's `startedAt`, or `null` without a shift.
   - `buildTimeline(range, jobWindows: JobWindow[], stops: NormalizedStop[]): TimelineSegment[]`
@@ -263,6 +260,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
   - `range.test.ts`:
     - 07:42:11 and 07:42:29 → the same `to`;
     - `today` at 01:30 Istanbul → the previous day's 21:00Z;
+    - `yesterday` at 01:30 Istanbul on 23 Nov → 21 Nov 21:00Z to 22 Nov 21:00Z;
     - `currentShift` without a shift → null.
   - `timeline.test.ts`:
     - idle 06:00–06:06, running, an unplanned stop with a reason, running, a planned stop, running to now;
@@ -295,7 +293,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - `cacheWrapDedup`, so concurrent asks calculate once.
     - Logs `oee.calculated` with `fromCache: true` on a hit.
   - A virtual work center is composed from `cachedOee` of each contributor.
-  - `GET /oee` accepts `range=currentShift|today|last24h` instead of `from`/`to` (exactly one of the two forms; otherwise 400 `error.invalid_range`).
+  - `GET /oee` accepts `range=currentShift|today|yesterday` instead of `from`/`to` (exactly one of the two forms; otherwise 400 `error.invalid_range`).
 
 - [ ] **Step 1: Write the failing tests.**
   - `oee.cache.test.ts`, real Redis, the clients stubbed at the HTTP boundary as the contract tests do:
@@ -398,15 +396,15 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
 - Modify: `oee.routes.ts`, `oee.validators.ts`, `oee.controller.ts`, OpenAPI, emit and generate
 
 **Interfaces:**
-- Produces: `GET /api/v1/oee/series?workCenterId&from&to&interval=1h` (or `range` instead of `from`/`to`).
+- Produces: `GET /api/v1/oee/series?workCenterId&range=currentShift|today|yesterday`.
   - Answers `{ data: { workCenterId, interval: '1h', buckets: Array<OeePublicResponse & { from, to }> } }`.
   - The last bucket may be partial.
   - Physical and virtual work centers: the OEE analysis board lets the user pick either. A virtual work center's buckets are composed per bucket from its contributors' series with `composeFactor`, as `virtual-work-center.ts` composes one result.
-  - The bucket size for long ranges is an open question for the owner (see "Open questions"); until it is answered the task builds `1h` only and sets no cap.
+  - Buckets are plant-local hours; a range is at most one day, so at most 24 buckets (25 on a day the clocks go back in a zone with summer time).
   - Permission `readOee`; visibility as `GET /oee`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - An 8-hour shift at `1h` → 8 buckets aligned to the hour.
+  - An 8-hour shift → 8 buckets aligned to the hour; `yesterday` → 24 buckets; an unknown `range` or a `from`/`to` → 400.
   - The context is loaded once:
     - stage-1 reads once;
     - standards and records once;
@@ -414,11 +412,11 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
   - Each bucket equals `calculateOee` over the same hour, compared field by field.
   - A virtual work center of three contributors: each bucket equals the composition of the contributors' buckets, and each contributor's context is loaded once.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement** `calculateOeeSeries(workCenterId, range, intervalMs)`.
+- [ ] **Step 3: Implement** `calculateOeeSeries(workCenterId: string, range: { from: Date; to: Date }, kind: 'named' | 'closed')`, buckets of one plant-local hour.
   - Load the context once.
   - Cut job windows and stops per bucket in memory.
   - Gather every bucket's telemetry windows into one summary call per tag and attribute the results back by window.
-  - Cache the whole series for 30 s (named range) or 60 s (closed) under `oee:v1:series:{id}:{fromIso}:{toIso}:1h`.
+  - Cache the whole series for 30 s (`currentShift`, `today`) or 60 s (`yesterday`) under `oee:v1:series:{id}:{fromIso}:{toIso}:1h`.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit**: `feat: hourly oee series from one loaded context`.
 
