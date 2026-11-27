@@ -27,11 +27,11 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
    - `running`: the later of the job order's `startTime` and the end of the last stop of that work center that ended after it.
    - `idle`: the end of the work center's last job order (the Live floor's "Last job ended 09:54"); `null` when it never had one.
 7. **No cap on the number of work centers** (owner, 2026-11-27: the Overview and the Live floor show the whole factory, so a 400-machine plant gets all 400). Without `workCenterIds` the answer holds every visible work center. The internal batch routes keep a per-call limit (200, user names 500); the performance clients split a longer list into chunks of that size, so the limit never reaches the caller. Section 8's measurement adds 400 work centers beside 10 and 50.
+8. **Virtual work centers are not part of the monitoring answer** (owner, 2026-11-27: the factory wants the real production; a virtual row would count its contributors' OEE a second time in the averages and add a machine that does not exist to the state counts). `GET /monitoring/work-centers` answers physical work centers only: without `workCenterIds` the virtual ones are left out, and a virtual id in `workCenterIds` is absent from the answer the way a hidden one is. A virtual work center's OEE stays on `GET /oee` and `GET /oee/series` (the OEE analysis screen).
 
 ## Open questions (the owner answers before the tasks that need them start)
 
-1. **Virtual work centers in `GET /monitoring/work-centers`** (Tasks 8 and 10): a virtual work center has no job order, stops or check-ins of its own. Whether the default list includes the virtual ones, and which sections a virtual one answers, is not in the spec or on the canvas.
-2. **OEE series bucket size for long ranges** (Task 9): the OEE analysis board draws one point per hour of the shift and also offers "Last 7 days" and "Custom". Which bucket a long range uses (168 hourly points for a week, or days) is not on the canvas.
+1. **OEE series bucket size for long ranges** (Task 9): the OEE analysis board draws one point per hour of the shift and also offers "Last 7 days" and "Custom". Which bucket a long range uses (168 hourly points for a week, or days) is not on the canvas.
 
 ## Global Constraints
 
@@ -365,6 +365,7 @@ The spec's open questions and what the canvas adds, settled here so the tasks ar
     - no `workCenterIds` → every visible work center;
     - hidden ids absent;
     - duplicates answered once;
+    - a virtual work center is absent, whether asked by id or not;
     - a malformed id → 400;
     - 400 visible work centers and no `workCenterIds` → all 400 answered;
     - an unknown section → 400.
