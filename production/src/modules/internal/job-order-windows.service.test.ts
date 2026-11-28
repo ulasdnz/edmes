@@ -1,6 +1,8 @@
 import mongoose, { Types } from 'mongoose'
 import { describe, expect, it } from 'vitest'
 import { JobOrder } from '../job-order/job-order.model.js'
+import { Product } from '../product/product.model.js'
+import { Uom } from '../uom/uom.model.js'
 import { findJobOrderWindows, findJobOrderWindowsBatch } from './job-order-windows.service.js'
 
 const HOUR = 3_600_000
@@ -174,6 +176,89 @@ describe('findJobOrderWindowsBatch', () => {
     for (const op of ops) {
       expect(op.planSummary).toContain('IXSCAN')
       expect(op.keysExamined).toBeLessThanOrEqual(op.nreturned + 1)
+    }
+  })
+})
+
+describe('the unit of each job order window', () => {
+  const from = new Date('2026-10-28T06:00:00.000Z')
+  const to = new Date('2026-10-28T14:00:00.000Z')
+
+  const seedProduct = async (symbol: string) => {
+    const uom = await Uom.create({ code: `U-${++seq}`, name: symbol, symbol })
+    return Product.create({ code: `P-${seq}`, name: 'Widget', kind: 'finished', uomId: uom._id })
+  }
+  const run = (wc: Types.ObjectId, product: Types.ObjectId, start: Date, end: Date | null) =>
+    JobOrder.create({ ...jobOrder(start, end), workCenterId: wc, productId: product })
+
+  it("carries the symbol of the product's unit, in the single and the batch answer alike", async () => {
+    const [pcs, m] = [await seedProduct('pcs'), await seedProduct('m')]
+    const [a, b] = [new Types.ObjectId(), new Types.ObjectId()]
+    await run(
+      a,
+      pcs._id,
+      new Date('2026-10-28T05:00:00.000Z'),
+      new Date('2026-10-28T09:00:00.000Z'),
+    )
+    await run(a, m._id, new Date('2026-10-28T09:00:00.000Z'), null)
+    await run(b, m._id, new Date('2026-10-28T07:00:00.000Z'), null)
+
+    const single = await findJobOrderWindows({ workCenterId: a.toHexString(), from, to })
+    const batch = await findJobOrderWindowsBatch({
+      items: [a, b].map(wc => ({ workCenterId: wc.toHexString(), from, to })),
+    })
+
+    expect(single.map(w => w.uom)).toEqual(['pcs', 'm'])
+    expect(batch[a.toHexString()]).toEqual(single)
+    expect(batch[b.toHexString()]?.map(w => w.uom)).toEqual(['m'])
+  })
+
+  it('answers uom null when the product or its unit cannot be found', async () => {
+    const product = await seedProduct('pcs')
+    await Uom.deleteOne({ _id: product.uomId })
+    const wc = new Types.ObjectId()
+    await run(wc, new Types.ObjectId(), from, new Date('2026-10-28T07:00:00.000Z'))
+    await run(wc, product._id, new Date('2026-10-28T08:00:00.000Z'), null)
+
+    const windows = await findJobOrderWindows({ workCenterId: wc.toHexString(), from, to })
+
+    expect(windows).toHaveLength(2)
+    expect(windows.map(w => w.uom)).toEqual([null, null])
+  })
+
+  it('reads products and units with one find each, however many work centers it answers', async () => {
+    const products = [await seedProduct('pcs'), await seedProduct('m'), await seedProduct('box')]
+    const wcs = Array.from({ length: 6 }, () => new Types.ObjectId())
+    for (const [i, wc] of wcs.entries()) {
+      await run(wc, (products[i % 3] as (typeof products)[number])._id, from, null)
+    }
+
+    const db = mongoose.connection.db as mongoose.mongo.Db
+    await db.command({ profile: 0 })
+    await db
+      .collection('system.profile')
+      .drop()
+      .catch(() => undefined)
+    await db.command({ profile: 2 })
+    const batch = await findJobOrderWindowsBatch({
+      items: wcs.map(wc => ({ workCenterId: wc.toHexString(), from, to })),
+    })
+    await db.command({ profile: 0 })
+
+    expect(wcs.map(wc => batch[wc.toHexString()]?.[0]?.uom)).toEqual([
+      'pcs',
+      'm',
+      'box',
+      'pcs',
+      'm',
+      'box',
+    ])
+    for (const model of [Product, Uom]) {
+      const ops = await db
+        .collection('system.profile')
+        .find({ ns: `${db.databaseName}.${model.collection.collectionName}`, op: 'query' })
+        .toArray()
+      expect(ops).toHaveLength(1)
     }
   })
 })

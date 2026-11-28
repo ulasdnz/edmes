@@ -58,6 +58,18 @@ const routePathsMountedAt = (prefix: string): string[] => {
 
 const internal = () => ({ [INTERNAL_TOKEN_HEADER]: INTERNAL_TOKEN })
 
+// The product every job order here makes, with its unit
+const seedProductUnit = async () => {
+  const uom = await Uom.create({ code: `U-${++seq}`, name: 'Piece', symbol: 'pcs' })
+  await Product.create({
+    _id: productId,
+    code: `P-${seq}`,
+    name: 'Widget',
+    kind: 'finished',
+    uomId: uom._id,
+  })
+}
+
 const createJobOrder = (doc: Record<string, unknown>) =>
   JobOrder.create({
     code: `JO-${++seq}`,
@@ -85,6 +97,7 @@ describe('GET /internal/v1/job-order-windows (performance findStartedJobOrders)'
   })
 
   it('returns every started job order overlapping the window, oldest first, with the fields performance reads', async () => {
+    await seedProductUnit()
     const finished = await createJobOrder({ startTime: at(5), endTime: at(7) })
     const running = await createJobOrder({ startTime: at(9), endTime: null })
     await createJobOrder({ startTime: null })
@@ -101,6 +114,7 @@ describe('GET /internal/v1/job-order-windows (performance findStartedJobOrders)'
         _id: finished.id,
         workCenterId: workCenterId.toHexString(),
         productId: productId.toHexString(),
+        uom: 'pcs',
         startTime: at(5),
         endTime: at(7),
       },
@@ -108,6 +122,7 @@ describe('GET /internal/v1/job-order-windows (performance findStartedJobOrders)'
         _id: running.id,
         workCenterId: workCenterId.toHexString(),
         productId: productId.toHexString(),
+        uom: 'pcs',
         startTime: at(9),
         endTime: null,
       },
@@ -312,6 +327,7 @@ describe('POST /internal/v1/job-order-windows:batch (performance findJobWindowsB
       .send(body as object)
 
   it('answers each work center the same list as the single route', async () => {
+    await seedProductUnit()
     const [a, b, c] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()]
     await createJobOrder({ workCenterId: a, startTime: at(4), endTime: at(7) })
     await createJobOrder({ workCenterId: a, startTime: at(8), endTime: at(10) })
@@ -334,6 +350,7 @@ describe('POST /internal/v1/job-order-windows:batch (performance findJobWindowsB
       expect(res.body.data[item.workCenterId]).toEqual(single.body.data)
     }
     expect(res.body.data[a.toHexString()]).toHaveLength(3)
+    expect(res.body.data[a.toHexString()][0]).toMatchObject({ uom: 'pcs' })
     expect(res.body.data[c.toHexString()]).toEqual([])
   })
 

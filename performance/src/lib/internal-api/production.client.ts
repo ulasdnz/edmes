@@ -87,9 +87,13 @@ interface RawJobOrderWindow {
   _id: string
   workCenterId: string
   productId: string
+  uom: string | null
   startTime: string
   endTime: string | null
 }
+
+// A job window with the symbol of its product's unit, null when production cannot find it
+export type UnitJobWindow = JobWindow & { uom: string | null }
 
 // Returns every started job order whose interval overlaps [from, to), oldest first. A running
 // job order ends at `to`.
@@ -281,13 +285,14 @@ export async function findWorkCenterJobs(ids: string[]): Promise<Record<string, 
 }
 
 /**
- * The job order windows of many work centers, each with its own range. Items beyond 200 go in
- * further calls sent in parallel; the answers merge into one record keyed by work center id. A
- * running job order ends at the `to` of its own item. One failed call fails the whole one.
+ * The job order windows of many work centers, each with its own range and with its product's unit.
+ * Items beyond 200 go in further calls sent in parallel; the answers merge into one record keyed by
+ * work center id. A running job order ends at the `to` of its own item. One failed call fails the
+ * whole one.
  */
 export async function findJobWindowsBatch(
   items: Array<{ workCenterId: string; from: Date; to: Date }>,
-): Promise<Record<string, JobWindow[]>> {
+): Promise<Record<string, UnitJobWindow[]>> {
   const answers = await Promise.all(
     chunked(items, WORK_CENTER_BATCH_LIMIT).map(async chunk => {
       const answer = await request<Record<string, RawJobOrderWindow[]>>(
@@ -309,7 +314,7 @@ export async function findJobWindowsBatch(
   )
 
   const endOf = new Map(items.map(i => [i.workCenterId, i.to]))
-  const merged: Record<string, JobWindow[]> = {}
+  const merged: Record<string, UnitJobWindow[]> = {}
   for (const answer of answers) {
     for (const [workCenterId, windows] of Object.entries(answer)) {
       const rangeEnd = endOf.get(workCenterId)
@@ -317,6 +322,7 @@ export async function findJobWindowsBatch(
         jobOrderId: jo._id,
         workCenterId: jo.workCenterId,
         productId: jo.productId,
+        uom: jo.uom,
         start: new Date(jo.startTime),
         end: jo.endTime ? new Date(jo.endTime) : (rangeEnd as Date),
       }))

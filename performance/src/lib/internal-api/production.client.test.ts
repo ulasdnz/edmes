@@ -350,7 +350,7 @@ describe('findJobWindowsBatch', () => {
     )
   })
 
-  it('maps each window and ends a running job order at the end of its own range', async () => {
+  it('maps each window with its unit and ends a running job order at the end of its own range', async () => {
     const [wc] = wcIds(1) as [string]
     fetchMock.mockResolvedValueOnce(
       ok({
@@ -359,6 +359,7 @@ describe('findJobWindowsBatch', () => {
             _id: 'b'.repeat(24),
             workCenterId: wc,
             productId: 'c'.repeat(24),
+            uom: 'pcs',
             startTime: '2026-10-02T06:00:00.000Z',
             endTime: null,
           },
@@ -373,6 +374,7 @@ describe('findJobWindowsBatch', () => {
         jobOrderId: 'b'.repeat(24),
         workCenterId: wc,
         productId: 'c'.repeat(24),
+        uom: 'pcs',
         start: new Date('2026-10-02T06:00:00.000Z'),
         end: to,
       },
