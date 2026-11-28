@@ -32,8 +32,49 @@ type StubHandlers = {
 
 let handlers: StubHandlers = {}
 
+type BatchItem = {
+  tagId: string
+  produced?: SummaryBody['windows']
+  speed?: SummaryBody['windows']
+}
+
+// Answers `summaries:batch` the way the per-tag routes were answered: each item's produced and
+// speed windows go to the same handlers, and no handler means nothing counted in any window
+async function summariesFromHandlers(items: BatchItem[]) {
+  const answers = await Promise.all(
+    items.map(async item => {
+      const answer: Record<string, unknown> = {}
+      if (item.produced) {
+        answer.produced = handlers.getProducedSummary
+          ? await handlers.getProducedSummary(item.tagId, { windows: item.produced })
+          : {
+              windows: item.produced.map(w => ({ ...w, value: 0, qualityFlags: [] })),
+              total: 0,
+            }
+      }
+      if (item.speed) {
+        answer.speed = handlers.getSpeedSummary
+          ? await handlers.getSpeedSummary(item.tagId, { windows: item.speed })
+          : {
+              windows: item.speed.map(w => ({
+                ...w,
+                durationMs: 0,
+                timeWeightedAverage: 0,
+                valueArea: 0,
+                sampleCount: 0,
+              })),
+              total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 },
+            }
+      }
+      return [item.tagId, answer] as const
+    }),
+  )
+  return Object.fromEntries(answers)
+}
+
 function makeStubServers() {
   const wcApp = express()
+  wcApp.use(express.json())
   wcApp.get('/internal/v1/work-centers/:id', (req, res) => {
     const fn = handlers.getWorkCenter
     if (fn) {
@@ -42,6 +83,12 @@ function makeStubServers() {
       return res.json({ data })
     }
     res.status(404).json({ error: { code: 'not_found', message: 'not found' } })
+  })
+  // The same snapshots as the single route, null for an unknown id
+  wcApp.post('/internal/v1/work-centers:batch', (req, res) => {
+    const fn = handlers.getWorkCenter
+    const ids = (req.body as { ids: string[] }).ids
+    res.json({ data: Object.fromEntries(ids.map(id => [id, fn?.(id) || null])) })
   })
 
   const prodApp = express()
@@ -52,7 +99,17 @@ function makeStubServers() {
     if (fn) return res.json({ data: fn(params) })
     res.json({ data: [] })
   })
-  prodApp.post('/internal/v1/job-order-windows:batch', (_req, res) => res.json({ data: {} }))
+  // Each item answered by the single route's handler with the item's own query
+  prodApp.post('/internal/v1/job-order-windows:batch', (req, res) => {
+    const fn = handlers.getJobOrders
+    const items = (req.body as { items: Array<{ workCenterId: string; from: string; to: string }> })
+      .items
+    res.json({
+      data: Object.fromEntries(
+        items.map(item => [item.workCenterId, fn ? fn(new URLSearchParams(item)) : []]),
+      ),
+    })
+  })
   prodApp.post('/internal/v1/work-center-jobs:batch', (_req, res) => res.json({ data: {} }))
   prodApp.post('/internal/v1/product-standards/timelines:batch', (req, res) => {
     const fn = handlers.getProductStandardsBatch
@@ -81,10 +138,10 @@ function makeStubServers() {
       data: { windows: [], total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 } },
     })
   })
-  telemApp.post('/internal/v1/historian/summaries:batch', (req, res) => {
+  telemApp.post('/internal/v1/historian/summaries:batch', async (req, res) => {
     const fn = handlers.getSummariesBatch
     if (fn) return res.json({ data: fn(req.body) })
-    res.json({ data: {} })
+    res.json({ data: await summariesFromHandlers((req.body as { items: BatchItem[] }).items) })
   })
   telemApp.get('/internal/v1/historian/:tagId/latest', (_req, res) => {
     res.status(404).json({})
@@ -163,7 +220,7 @@ function loomWc(id = WC_ID) {
 }
 
 function joRecord(id = JO_ID, startTime = FROM.toISOString(), endTime: string | null = null) {
-  return { _id: id, workCenterId: WC_ID, productId: PROD_ID, startTime, endTime }
+  return { _id: id, workCenterId: WC_ID, productId: PROD_ID, uom: 'pcs', startTime, endTime }
 }
 
 function standardTimeline(

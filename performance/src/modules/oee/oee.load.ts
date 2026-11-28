@@ -1,0 +1,296 @@
+import type { TimelinesBatchItem, UnitJobWindow } from '../../lib/internal-api/production.client.js'
+import * as productionClient from '../../lib/internal-api/production.client.js'
+import type { SummaryRequest, SummaryWindow } from '../../lib/internal-api/telemetry.client.js'
+import * as telemetryClient from '../../lib/internal-api/telemetry.client.js'
+import { unreachable } from '../../lib/internal-api/telemetry-request.client.js'
+import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
+import { logger } from '../../lib/logger.js'
+import { timeSection } from '../../lib/request-metrics.js'
+import { clip } from '../../utils/intervals.js'
+import * as policyService from '../policy/policy.service.js'
+import * as reasonService from '../reason/reason.service.js'
+import {
+  measuredTag,
+  type OeeContext,
+  type PassRequest,
+  type TelemetryFacts,
+  telemetryWindows,
+  type WindowFacts,
+  windowKey,
+} from './oee.compute.js'
+import * as oeeRepository from './oee.repository.js'
+
+// Telemetry answers at most this many windows of one tag in one call
+const WINDOWS_PER_ITEM = 500
+
+type Stages = Record<string, number>
+
+// A stage's duration goes in the load's log line and, under `oee.load.<name>`, in the request's
+// metrics
+async function stage<T>(stages: Stages, name: string, fn: () => Promise<T>): Promise<T> {
+  const started = performance.now()
+  try {
+    return await timeSection(`oee.load.${name}`, fn)
+  } finally {
+    stages[name] = Math.round(performance.now() - started)
+  }
+}
+
+// One item per key, widened to cover every range asked for it: the batch routes answer by key, and
+// the records route rejects a key asked twice
+function widen<T extends { from: Date; to: Date }>(items: Map<string, T>, key: string, item: T) {
+  const known = items.get(key)
+  if (!known) {
+    items.set(key, item)
+    return
+  }
+  if (item.from.getTime() < known.from.getTime()) known.from = item.from
+  if (item.to.getTime() > known.to.getTime()) known.to = item.to
+}
+
+interface TagWindows {
+  kind: 'produced' | 'speed'
+  windows: Map<string, SummaryWindow>
+  latest: boolean
+}
+
+// Each tag's windows in calls of at most 500 windows per tag: the first call carries the first 500
+// of every tag, the next the following 500 of the tags that have more, and so on
+function summaryCalls(tags: Map<string, TagWindows>): SummaryRequest[][] {
+  const calls: SummaryRequest[][] = []
+  for (const [tagId, tag] of tags) {
+    const windows = [...tag.windows.values()]
+    const rounds = Math.max(1, Math.ceil(windows.length / WINDOWS_PER_ITEM))
+    for (let round = 0; round < rounds; round++) {
+      const chunk = windows.slice(round * WINDOWS_PER_ITEM, (round + 1) * WINDOWS_PER_ITEM)
+      if (chunk.length === 0 && !(round === 0 && tag.latest)) continue
+      const item: SummaryRequest = { tagId }
+      if (chunk.length > 0) item[tag.kind] = chunk
+      if (round === 0 && tag.latest) item.latest = true
+      if (!calls[round]) calls[round] = []
+      calls[round]?.push(item)
+    }
+  }
+  return calls
+}
+
+async function loadTelemetry(tags: Map<string, TagWindows>): Promise<Map<string, TelemetryFacts>> {
+  const calls = summaryCalls(tags)
+  const answers = await Promise.all(calls.map(items => telemetryClient.summariesBatch(items)))
+
+  const facts = new Map<string, TelemetryFacts>()
+  calls.forEach((items, round) => {
+    for (const item of items) {
+      const answer = answers[round]?.[item.tagId]
+      const tag = tags.get(item.tagId) as TagWindows
+      const known = facts.get(item.tagId) ?? { measured: new Map(), error: null, latest: null }
+      facts.set(item.tagId, known)
+      if (answer === undefined) throw unreachable(`summaries answer has no entry for ${item.tagId}`)
+      if (answer === null) {
+        known.measured = null
+        continue
+      }
+      if (answer.error) {
+        known.error = answer.error.code
+        continue
+      }
+      if (round === 0 && item.latest) known.latest = answer.latest ?? null
+
+      const asked = item[tag.kind] ?? []
+      const measured = answer[tag.kind]?.windows ?? []
+      if (measured.length !== asked.length) {
+        throw unreachable(`summaries answer has ${measured.length} of ${asked.length} windows`)
+      }
+      asked.forEach((w, i) => {
+        known.measured?.set(windowKey(w), measured[i] as never)
+      })
+    }
+  })
+  return facts
+}
+
+/**
+ * Everything the passes of many requests read, with one call or query per source whatever the
+ * number of requests: snapshots, job windows, running jobs, stops (one query per collection),
+ * standards, scrap and adjustments, and every telemetry window of every request in one summaries
+ * call (a further call only for a tag's windows beyond 500). Requests may name the same work
+ * center with different periods; each context holds its own period. A missing or virtual work
+ * center gets a context that computePass rejects as calculateOee always did.
+ */
+export async function loadContexts(requests: PassRequest[]): Promise<Map<PassRequest, OeeContext>> {
+  const contexts = new Map<PassRequest, OeeContext>()
+  if (requests.length === 0) return contexts
+  const started = performance.now()
+  const stages: Stages = {}
+  const workCenterIds = [...new Set(requests.map(r => r.workCenterId))]
+
+  // Job windows: one item per work center over all its requests' periods, cut back per request
+  const windowItems = new Map<string, { workCenterId: string; from: Date; to: Date }>()
+  for (const r of requests) {
+    widen(windowItems, r.workCenterId, { workCenterId: r.workCenterId, from: r.from, to: r.to })
+  }
+
+  const [snapshots, policies, nonOeeReasonIds, windowsByWorkCenter, stops, jobs] = await stage(
+    stages,
+    'context',
+    () =>
+      Promise.all([
+        workCenterClient.getWorkCentersByIds(workCenterIds),
+        Promise.all(workCenterIds.map(id => policyService.resolveForWorkCenter(id))),
+        reasonService.findIds({
+          affectsOee: false,
+          usages: ['planned_stop', 'unplanned_stop', 'scrap'],
+        }),
+        productionClient.findJobWindowsBatch([...windowItems.values()]),
+        oeeRepository.findStopsForOeeBatch(
+          requests.map(r => ({
+            workCenterId: r.workCenterId,
+            from: r.from,
+            to: r.to,
+            end: r.end,
+            unplanned: r.variant === 'full',
+          })),
+        ),
+        productionClient.findWorkCenterJobs(workCenterIds),
+      ]),
+  )
+
+  const policyOf = new Map(workCenterIds.map((id, i) => [id, policies[i]]))
+  const facts: WindowFacts[] = requests.map((r, i) => {
+    const workCenter = snapshots[r.workCenterId] ?? null
+    const computable = workCenter !== null && workCenter.type !== 'virtual'
+    const jobWindows: UnitJobWindow[] = computable
+      ? (windowsByWorkCenter[r.workCenterId] ?? []).filter(
+          w => w.start.getTime() < r.to.getTime() && w.end.getTime() > r.from.getTime(),
+        )
+      : []
+    const running = jobs[r.workCenterId]?.running
+    const found = stops[i] as oeeRepository.FindStopsBatchResult
+    return {
+      workCenter,
+      policy: policyOf.get(r.workCenterId) as WindowFacts['policy'],
+      nonOeeReasonIds,
+      microStopReasonId: found.microStopReasonId,
+      jobWindows,
+      planned: found.planned,
+      unplanned: found.unplanned,
+      upcomingPlanned: found.upcoming,
+      standards: {},
+      quantityAdjustmentsByJobOrderId: {},
+      scrapEntriesByJobOrderId: {},
+      runningJob:
+        computable && running && running.startTime.getTime() < r.to.getTime()
+          ? { jobOrderId: running.jobOrderId, startTime: running.startTime }
+          : null,
+    }
+  })
+
+  const withoutUnit = new Set(
+    facts.flatMap(f => f.jobWindows.filter(w => w.uom === null).map(w => w.jobOrderId)),
+  )
+  if (withoutUnit.size > 0) {
+    logger.warn('Job orders without a unit are counted under no unit', {
+      event: 'oee.job_unit_missing',
+      jobOrderIds: [...withoutUnit],
+    })
+  }
+
+  // Standards and records: one item per job order over every range asked for it. A running job's
+  // standards also cover its time since its start and the rest of the period.
+  const standardItems = new Map<string, TimelinesBatchItem>()
+  const recordItems = new Map<string, { jobOrderId: string; from: Date; to: Date }>()
+  requests.forEach((r, i) => {
+    const f = facts[i] as WindowFacts
+    for (const jw of f.jobWindows) {
+      const inside = clip(jw, { start: r.from, end: r.to })
+      if (!inside) continue
+      const { jobOrderId, workCenterId, productId } = jw
+      widen(standardItems, jobOrderId, {
+        jobOrderId,
+        workCenterId,
+        productId,
+        from: inside.start,
+        to: inside.end,
+      })
+      widen(recordItems, jobOrderId, { jobOrderId, from: inside.start, to: inside.end })
+    }
+    const running =
+      f.runningJob && f.jobWindows.find(w => w.jobOrderId === f.runningJob?.jobOrderId)
+    if (f.runningJob && running) {
+      widen(standardItems, running.jobOrderId, {
+        jobOrderId: running.jobOrderId,
+        workCenterId: running.workCenterId,
+        productId: running.productId,
+        from: f.runningJob.startTime,
+        to: r.end.getTime() > r.to.getTime() ? r.end : r.to,
+      })
+    }
+  })
+
+  // Without a job order in any period there is nothing to read
+  const [standards, records] = await stage(stages, 'records', () =>
+    Promise.all([
+      standardItems.size > 0
+        ? productionClient.findProductStandardTimelinesBatch([...standardItems.values()])
+        : {},
+      recordItems.size > 0
+        ? productionClient.findJobOrderRecordsBatch({
+            items: [...recordItems.values()],
+            include: ['quantity_adjustments', 'scrap_entries'],
+          })
+        : { quantityAdjustmentsByJobOrderId: {}, scrapEntriesByJobOrderId: {} },
+    ]),
+  )
+  for (const f of facts) {
+    f.standards = standards
+    f.quantityAdjustmentsByJobOrderId = records.quantityAdjustmentsByJobOrderId
+    f.scrapEntriesByJobOrderId = records.scrapEntriesByJobOrderId
+  }
+
+  // Telemetry: every window of every request, one item per tag
+  const tags = new Map<string, TagWindows>()
+  requests.forEach((r, i) => {
+    const f = facts[i] as WindowFacts
+    const tag = f.workCenter && measuredTag(f.workCenter)
+    if (!tag) return
+    const known = tags.get(tag.tagId) ?? { kind: tag.kind, windows: new Map(), latest: false }
+    tags.set(tag.tagId, known)
+    for (const w of telemetryWindows(f, r)) known.windows.set(windowKey(w), w)
+    if (tag.kind === 'speed') known.latest = true
+  })
+  const scrapReasonIds = [
+    ...new Set(
+      Object.values(records.scrapEntriesByJobOrderId)
+        .flat()
+        .map(e => e.reasonId)
+        .filter((id): id is string => id !== null),
+    ),
+  ]
+
+  const [telemetry, knownReasonIds] = await stage(stages, 'telemetry', () =>
+    Promise.all([loadTelemetry(tags), reasonService.findExistingIds(scrapReasonIds)]),
+  )
+
+  requests.forEach((r, i) => {
+    const f = facts[i] as WindowFacts
+    const tag = f.workCenter && measuredTag(f.workCenter)
+    contexts.set(r, {
+      ...f,
+      knownReasonIds,
+      telemetry: (tag && telemetry.get(tag.tagId)) || {
+        measured: new Map(),
+        error: null,
+        latest: null,
+      },
+    })
+  })
+
+  logger.info('OEE contexts loaded', {
+    event: 'oee.loaded',
+    workCenters: workCenterIds.length,
+    passes: requests.length,
+    durationMs: Math.round(performance.now() - started),
+    stages,
+  })
+  return contexts
+}

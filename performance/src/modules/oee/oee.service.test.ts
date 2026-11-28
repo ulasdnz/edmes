@@ -10,7 +10,8 @@ import * as policyService from '../policy/policy.service.js'
 import * as reasonService from '../reason/reason.service.js'
 import * as oeeRepository from './oee.repository.js'
 import { calculate, calculateOee } from './oee.service.js'
-import type { OeeRange } from './oee.types.js'
+import type { JobWindow, OeeRange } from './oee.types.js'
+import * as productivityCalc from './productivity.calc.js'
 import * as qualityCalc from './quality.calc.js'
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -84,32 +85,111 @@ const BASE_RECORDS = {
   scrapEntriesByJobOrderId: {},
 }
 
+// ── Stubs of the batch reads ──────────────────────────────────────────────────
+
+// Production answers these job windows for the work center
+function jobWindows(jobs: JobWindow[]) {
+  vi.mocked(productionClient.findJobWindowsBatch).mockImplementation(async items =>
+    Object.fromEntries(items.map(i => [i.workCenterId, jobs.map(j => ({ ...j, uom: 'pcs' }))])),
+  )
+}
+
+// The stop collections hold these stops for every item
+function stops(found: oeeRepository.FindStopsResult) {
+  vi.mocked(oeeRepository.findStopsForOeeBatch).mockImplementation(async items =>
+    items.map(() => ({ ...found, upcoming: [] })),
+  )
+}
+
+type Window = { from: Date; to: Date }
+type ProducedFixture = Array<{ from: string; to: string; value: number }>
+
+// Telemetry answers each asked window: a produced or speed window per asked window, in order
+function telemetry(answers: {
+  produced?: (w: Window) => { value: number }
+  speed?: (w: Window) => { valueArea: number }
+}) {
+  vi.mocked(telemetryClient.summariesBatch).mockImplementation(async items =>
+    Object.fromEntries(
+      items.map(item => [
+        item.tagId,
+        {
+          ...(item.produced && answers.produced
+            ? {
+                produced: {
+                  windows: item.produced.map(w => ({
+                    from: w.from.toISOString(),
+                    to: w.to.toISOString(),
+                    qualityFlags: [],
+                    ...(answers.produced as NonNullable<typeof answers.produced>)(w),
+                  })),
+                  total: 0,
+                },
+              }
+            : {}),
+          ...(item.speed && answers.speed
+            ? {
+                speed: {
+                  windows: item.speed.map(w => ({
+                    from: w.from.toISOString(),
+                    to: w.to.toISOString(),
+                    durationMs: 0,
+                    timeWeightedAverage: 0,
+                    sampleCount: 0,
+                    ...(answers.speed as NonNullable<typeof answers.speed>)(w),
+                  })),
+                  total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 },
+                },
+              }
+            : {}),
+        },
+      ]),
+    ),
+  )
+}
+
+// The value of the fixture window equal to the asked one; an asked window the fixture does not
+// hold fails the test
+const fromFixture = (fixture: ProducedFixture) => (w: Window) => {
+  const match = fixture.find(f => f.from === w.from.toISOString() && f.to === w.to.toISOString())
+  if (!match) throw new Error(`no fixture window ${w.from.toISOString()}/${w.to.toISOString()}`)
+  return { value: match.value }
+}
+
+const summaryItems = (call = 0) => vi.mocked(telemetryClient.summariesBatch).mock.calls[call][0]
+
+const isWholeJob = (w: Window) =>
+  w.from.getTime() === BASE_JO.start.getTime() && w.to.getTime() === BASE_JO.end.getTime()
+
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
   vi.spyOn(workCenterClient, 'getById').mockResolvedValue(BASE_WC)
+  // The batch snapshot read answers what getById's fixture holds for each id
+  vi.spyOn(workCenterClient, 'getWorkCentersByIds').mockImplementation(async ids =>
+    Object.fromEntries(
+      await Promise.all(ids.map(async id => [id, await workCenterClient.getById(id)] as const)),
+    ),
+  )
   vi.spyOn(policyService, 'resolveForWorkCenter').mockResolvedValue(BASE_POLICY)
   vi.spyOn(reasonService, 'getSystemReasonIdByCode').mockResolvedValue(MICRO_STOP_OBJ_ID)
   vi.spyOn(reasonService, 'findIds').mockResolvedValue(new Set())
   vi.spyOn(reasonService, 'findExistingIds').mockResolvedValue(new Set())
-  vi.spyOn(productionClient, 'findStartedJobOrders').mockResolvedValue([BASE_JO])
-  vi.spyOn(oeeRepository, 'findStopsForOee').mockResolvedValue(BASE_STOPS)
+  vi.spyOn(productionClient, 'findJobWindowsBatch')
+  jobWindows([BASE_JO])
+  vi.spyOn(productionClient, 'findWorkCenterJobs').mockResolvedValue({})
+  vi.spyOn(oeeRepository, 'findStopsForOeeBatch')
+  stops(BASE_STOPS)
   vi.spyOn(productionClient, 'findProductStandardTimelinesBatch').mockResolvedValue(
     BASE_STANDARDS as never,
   )
   vi.spyOn(productionClient, 'findJobOrderRecordsBatch').mockResolvedValue(BASE_RECORDS)
-  vi.spyOn(telemetryClient, 'producedSummary').mockResolvedValue({
-    windows: [
-      {
-        from: '2026-01-01T06:00:00.000Z',
-        to: '2026-01-01T18:00:00.000Z',
-        value: 7200,
-        qualityFlags: [],
-      },
-    ],
-    total: 7200,
+  vi.spyOn(telemetryClient, 'summariesBatch')
+  telemetry({
+    produced: fromFixture([
+      { from: '2026-01-01T06:00:00.000Z', to: '2026-01-01T18:00:00.000Z', value: 7200 },
+    ]),
   })
-  vi.spyOn(telemetryClient, 'speedSummary').mockResolvedValue(null)
 })
 
 afterEach(() => {
@@ -119,19 +199,20 @@ afterEach(() => {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe('calculateOee — stage orchestration', () => {
-  it('Stage 1 issues 5 parallel calls (microStopReasonId resolved once inside repository)', async () => {
+  it('Stage 1 reads each source once (microStopReasonId resolved once inside repository)', async () => {
     await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    expect(workCenterClient.getById).toHaveBeenCalledOnce()
+    expect(workCenterClient.getWorkCentersByIds).toHaveBeenCalledOnce()
     expect(policyService.resolveForWorkCenter).toHaveBeenCalledOnce()
     // getSystemReasonIdByCode must NOT be called from the service — only from inside the repo
     expect(reasonService.getSystemReasonIdByCode).not.toHaveBeenCalled()
     expect(reasonService.findIds).toHaveBeenCalledOnce()
-    expect(productionClient.findStartedJobOrders).toHaveBeenCalledOnce()
-    expect(oeeRepository.findStopsForOee).toHaveBeenCalledOnce()
-    expect(vi.mocked(oeeRepository.findStopsForOee).mock.calls[0][0]).toMatchObject({
-      excludeUnplannedSystemReasonCodes: ['MICRO_STOP'],
-    })
+    expect(productionClient.findJobWindowsBatch).toHaveBeenCalledOnce()
+    expect(productionClient.findWorkCenterJobs).toHaveBeenCalledOnce()
+    expect(oeeRepository.findStopsForOeeBatch).toHaveBeenCalledOnce()
+    expect(vi.mocked(oeeRepository.findStopsForOeeBatch).mock.calls[0][0]).toEqual([
+      { workCenterId: WC_ID, from: RANGE.from, to: RANGE.to, end: RANGE.to, unplanned: true },
+    ])
   })
 
   it('Stage 3 runs only after job orders are known (standards + records called with JO ids)', async () => {
@@ -160,14 +241,13 @@ describe('calculateOee — stage orchestration', () => {
   })
 
   it('no job orders short-circuits without calling telemetry or standards', async () => {
-    vi.mocked(productionClient.findStartedJobOrders).mockResolvedValue([])
+    jobWindows([])
 
     const result = await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
     expect(productionClient.findProductStandardTimelinesBatch).not.toHaveBeenCalled()
     expect(productionClient.findJobOrderRecordsBatch).not.toHaveBeenCalled()
-    expect(telemetryClient.producedSummary).not.toHaveBeenCalled()
-    expect(telemetryClient.speedSummary).not.toHaveBeenCalled()
+    expect(telemetryClient.summariesBatch).not.toHaveBeenCalled()
 
     expect(result.availability.status).toBe('no_context')
     expect(result.productivity.status).toBe('no_context')
@@ -195,7 +275,7 @@ describe('calculateOee — stage orchestration', () => {
       ]
     }
 
-    vi.mocked(productionClient.findStartedJobOrders).mockResolvedValue(twentyJos)
+    jobWindows(twentyJos)
     vi.mocked(productionClient.findProductStandardTimelinesBatch).mockResolvedValue(
       standards as never,
     )
@@ -203,23 +283,25 @@ describe('calculateOee — stage orchestration', () => {
 
     await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    // count_based: only 1 telemetry call for the counter tag (all windows batched)
-    expect(telemetryClient.producedSummary).toHaveBeenCalledTimes(1)
-    expect(telemetryClient.speedSummary).not.toHaveBeenCalled()
+    // count_based: only 1 telemetry call, one item for the counter tag (all windows batched)
+    expect(telemetryClient.summariesBatch).toHaveBeenCalledTimes(1)
+    expect(summaryItems()).toHaveLength(1)
+    expect(summaryItems()[0]).toMatchObject({ tagId: TAG_COUNTER, produced: expect.any(Array) })
+    expect(summaryItems()[0].speed).toBeUndefined()
 
     // Max 2 production batch calls (standards + records)
     expect(productionClient.findProductStandardTimelinesBatch).toHaveBeenCalledTimes(1)
     expect(productionClient.findJobOrderRecordsBatch).toHaveBeenCalledTimes(1)
   })
 
-  it('non-overlapping windows contract: windows passed to producedSummary are non-overlapping', async () => {
+  it('non-overlapping windows contract: windows passed to summariesBatch are non-overlapping', async () => {
     const { isNonOverlapping } = await import('./_test-utils.js')
 
     await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    const calls = vi.mocked(telemetryClient.producedSummary).mock.calls
+    const calls = vi.mocked(telemetryClient.summariesBatch).mock.calls
     expect(calls.length).toBeGreaterThan(0)
-    const windows = calls[0][1]
+    const windows = summaryItems()[0].produced
     expect(isNonOverlapping(windows as never)).toBe(true)
   })
 
@@ -257,7 +339,7 @@ describe('calculateOee — stage orchestration', () => {
       ]
     }
 
-    vi.mocked(productionClient.findStartedJobOrders).mockResolvedValue(twoJos)
+    jobWindows(twoJos)
     vi.mocked(productionClient.findProductStandardTimelinesBatch).mockResolvedValue(
       standards as never,
     )
@@ -281,22 +363,11 @@ describe('calculateOee — stage orchestration', () => {
       },
     })
 
-    vi.mocked(telemetryClient.producedSummary).mockResolvedValue({
-      windows: [
-        {
-          from: '2026-01-01T06:00:00.000Z',
-          to: '2026-01-01T12:00:00.000Z',
-          value: 100,
-          qualityFlags: [],
-        },
-        {
-          from: '2026-01-01T12:00:00.000Z',
-          to: '2026-01-01T18:00:00.000Z',
-          value: 100,
-          qualityFlags: [],
-        },
-      ],
-      total: 200,
+    telemetry({
+      produced: fromFixture([
+        { from: '2026-01-01T06:00:00.000Z', to: '2026-01-01T12:00:00.000Z', value: 100 },
+        { from: '2026-01-01T12:00:00.000Z', to: '2026-01-01T18:00:00.000Z', value: 100 },
+      ]),
     })
 
     const calculateQualitySpy = vi.spyOn(qualityCalc, 'calculateQuality')
@@ -322,7 +393,7 @@ describe('calculateOee — stage orchestration', () => {
     expect(joBEntry!.entries[0].amount).toBe(9999)
   })
 
-  it('net_run_segments: windows passed to producedSummary are non-overlapping when stop splits JO', async () => {
+  it('net_run_segments: windows the productivity measurement reads are non-overlapping when stop splits JO', async () => {
     const { isNonOverlapping } = await import('./_test-utils.js')
 
     // 12-hour JO with a 2-hour planned stop in the middle → two run segments
@@ -334,7 +405,7 @@ describe('calculateOee — stage orchestration', () => {
       actualOutputWindowMode: 'net_run_segments',
     })
 
-    vi.mocked(oeeRepository.findStopsForOee).mockResolvedValue({
+    stops({
       planned: [
         {
           _id: 'stop1',
@@ -348,12 +419,18 @@ describe('calculateOee — stage orchestration', () => {
       unplanned: [],
       microStopReasonId: 'ffffffffffffffffffffffff',
     })
+    // Telemetry knows the fixture's 06:00-18:00 count; the run segments read nothing from it
+    telemetry({ produced: w => ({ value: isWholeJob(w) ? 7200 : 0 }) })
+    const calculateProductivitySpy = vi.spyOn(productivityCalc, 'calculateProductivity')
 
     await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    const calls = vi.mocked(telemetryClient.producedSummary).mock.calls
+    const calls = vi.mocked(telemetryClient.summariesBatch).mock.calls
     expect(calls.length).toBeGreaterThan(0)
-    const windows = calls[0][1] as Array<{ from: Date; to: Date }>
+    const measured = calculateProductivitySpy.mock.calls[0][0].producedSummaryByTagId[TAG_COUNTER]
+    const windows = measured.windows.map(w => ({ from: new Date(w.from), to: new Date(w.to) }))
+    // Every window it reads was asked of telemetry
+    expect(summaryItems()[0].produced).toEqual(expect.arrayContaining(windows))
     // Must produce at least 2 sub-windows (before and after the stop)
     expect(windows.length).toBeGreaterThanOrEqual(2)
     // All must be non-overlapping
@@ -369,15 +446,15 @@ describe('calculateOee — stage orchestration', () => {
     }
   })
 
-  it('net_run_segments: gross produced for quality uses full JO window (extra telemetry call), not run-segment windows', async () => {
+  it('net_run_segments: gross produced for quality uses full JO window (extra telemetry window), not run-segment windows', async () => {
     // JO: 06:00–18:00 (720 min). Planned non-effective stop: 10:00–12:00 (120 min).
     // Run segments: 06:00–10:00 (240 min) + 12:00–18:00 (360 min) = 600 min.
     // Telemetry reports 100 units/min uniformly throughout.
-    //   Productivity call (run-segment windows): 600 min × 100 = 60 000 units
-    //   Quality call (full JO window): 720 min × 100 = 72 000 units gross
+    //   Productivity windows (run segments): 600 min × 100 = 60 000 units
+    //   Quality window (full JO window): 720 min × 100 = 72 000 units gross
     // Without fix: grossProducedAcrossExecution would be derived from productivity.actualOutput
     //   (which is over run-segment windows) → under-counts by 12 000.
-    // With fix: a second producedSummary call over the full JO window returns 72 000.
+    // With fix: the same summariesBatch call also asks the full JO window, which returns 72 000.
 
     const stopStart = new Date('2026-01-01T10:00:00.000Z')
     const stopEnd = new Date('2026-01-01T12:00:00.000Z')
@@ -387,7 +464,7 @@ describe('calculateOee — stage orchestration', () => {
       actualOutputWindowMode: 'net_run_segments',
     })
 
-    vi.mocked(oeeRepository.findStopsForOee).mockResolvedValue({
+    stops({
       planned: [
         {
           _id: 'stop1',
@@ -407,54 +484,28 @@ describe('calculateOee — stage orchestration', () => {
       scrapEntriesByJobOrderId: {},
     })
 
-    // producedSummary is called twice:
-    //   call 0 → productivity (run-segment windows): two windows, each value=30 000, total=60 000
-    //   call 1 → quality (full JO window): one window, value=72 000, total=72 000
-    let producedSummaryCallCount = 0
-    vi.mocked(telemetryClient.producedSummary).mockImplementation(async (_tagId, windows) => {
-      producedSummaryCallCount++
-      if (producedSummaryCallCount === 1) {
-        // Productivity call: two run-segment windows (240 min + 360 min at 100/min)
-        return {
-          windows: windows.map(w => ({
-            from: typeof w.from === 'string' ? w.from : (w.from as Date).toISOString(),
-            to: typeof w.to === 'string' ? w.to : (w.to as Date).toISOString(),
-            value: 30_000,
-            qualityFlags: [],
-          })),
-          total: 60_000,
-        }
-      }
-      // Quality call: full JO window (720 min at 100/min = 72 000)
-      return {
-        windows: windows.map(w => ({
-          from: typeof w.from === 'string' ? w.from : (w.from as Date).toISOString(),
-          to: typeof w.to === 'string' ? w.to : (w.to as Date).toISOString(),
-          value: 72_000,
-          qualityFlags: [],
-        })),
-        total: 72_000,
-      }
-    })
+    // Run-segment windows (productivity): each value=30 000, total=60 000
+    // Full JO window (quality): value=72 000
+    telemetry({ produced: w => ({ value: isWholeJob(w) ? 72_000 : 30_000 }) })
 
     const result = await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    // Must have issued exactly 2 calls to producedSummary
-    expect(telemetryClient.producedSummary).toHaveBeenCalledTimes(2)
-
-    // The second call must use the full JO window (single window: 06:00–18:00)
-    const qualityCall = vi.mocked(telemetryClient.producedSummary).mock.calls[1]
-    const qualityWindows = qualityCall[1]
-    expect(qualityWindows).toHaveLength(1)
-    expect(new Date(qualityWindows[0].from as never).toISOString()).toBe('2026-01-01T06:00:00.000Z')
-    expect(new Date(qualityWindows[0].to as never).toISOString()).toBe('2026-01-01T18:00:00.000Z')
+    // One summariesBatch call, whose counter item asks both the run segments and the full JO window
+    expect(telemetryClient.summariesBatch).toHaveBeenCalledTimes(1)
+    const asked = summaryItems()[0].produced
+    expect(asked).toContainEqual({ from: RANGE.from, to: stopStart })
+    expect(asked).toContainEqual({ from: stopEnd, to: RANGE.to })
+    expect(asked).toContainEqual({
+      from: new Date('2026-01-01T06:00:00.000Z'),
+      to: new Date('2026-01-01T18:00:00.000Z'),
+    })
 
     // gross produced must be 72 000 (from full JO window), not 60 000 (from run segments)
     // total = grossProduced + quantityAdjustment = 72 000 + 0 = 72 000
     expect(result.quality.total).toBe(72_000)
   })
 
-  it('net_run_segments speed_based: gross produced for quality uses full JO window (extra speedSummary call)', async () => {
+  it('net_run_segments speed_based: gross produced for quality uses full JO window (extra speed window)', async () => {
     // Same scenario as above but speed_based mode.
     const stopStart = new Date('2026-01-01T10:00:00.000Z')
     const stopEnd = new Date('2026-01-01T12:00:00.000Z')
@@ -469,7 +520,7 @@ describe('calculateOee — stage orchestration', () => {
       actualOutputWindowMode: 'net_run_segments',
     })
 
-    vi.mocked(oeeRepository.findStopsForOee).mockResolvedValue({
+    stops({
       planned: [
         {
           _id: 'stop1',
@@ -507,51 +558,26 @@ describe('calculateOee — stage orchestration', () => {
     // To yield 60 000 output units from two run-segment windows (each 30 000 output units):
     // valueArea per window = 30 000 * 60 000 = 1 800 000 000.
     // To yield 72 000 output from the full JO window: valueArea = 72 000 * 60 000 = 4 320 000 000.
-    let speedSummaryCallCount = 0
-    vi.mocked(telemetryClient.speedSummary).mockImplementation(async (_tagId, windows) => {
-      speedSummaryCallCount++
-      if (speedSummaryCallCount === 1) {
-        // Productivity call: run-segment windows
-        return {
-          windows: windows.map(w => ({
-            from: typeof w.from === 'string' ? w.from : (w.from as Date).toISOString(),
-            to: typeof w.to === 'string' ? w.to : (w.to as Date).toISOString(),
-            valueArea: 1_800_000_000,
-            durationMs: 0,
-            timeWeightedAverage: 0,
-            sampleCount: 0,
-          })),
-          total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 3_600_000_000 },
-        }
-      }
-      // Quality call: full JO window (720 min × 100/min × 60000 ms/min = 4 320 000 000)
-      return {
-        windows: windows.map(w => ({
-          from: typeof w.from === 'string' ? w.from : (w.from as Date).toISOString(),
-          to: typeof w.to === 'string' ? w.to : (w.to as Date).toISOString(),
-          valueArea: 4_320_000_000,
-          durationMs: 0,
-          timeWeightedAverage: 0,
-          sampleCount: 0,
-        })),
-        total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 4_320_000_000 },
-      }
+    // Run-segment windows (productivity): valueArea 1 800 000 000 each
+    // Full JO window (quality, 720 min × 100/min × 60000 ms/min): valueArea 4 320 000 000
+    telemetry({
+      speed: w => ({ valueArea: isWholeJob(w) ? 4_320_000_000 : 1_800_000_000 }),
     })
 
     const result = await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    expect(telemetryClient.speedSummary).toHaveBeenCalledTimes(2)
-    expect(telemetryClient.producedSummary).not.toHaveBeenCalled()
-
-    const qualityCall = vi.mocked(telemetryClient.speedSummary).mock.calls[1]
-    const qualityWindows = qualityCall[1]
-    expect(qualityWindows).toHaveLength(1)
+    // One summariesBatch call, whose speed item asks the run segments and the full JO window
+    expect(telemetryClient.summariesBatch).toHaveBeenCalledTimes(1)
+    const [item] = summaryItems()
+    expect(item.tagId).toBe(TAG_SPEED)
+    expect(item.produced).toBeUndefined()
+    expect(item.speed?.filter(isWholeJob)).toHaveLength(1)
 
     expect(result.quality.total).toBe(72_000)
   })
 
-  it('execution_span: no extra telemetry call for quality (gross produced reused from productivity)', async () => {
-    // execution_span: actualOutputWindows === jobOrderWindows → no extra call needed.
+  it('execution_span: no extra telemetry window for quality (gross produced reused from productivity)', async () => {
+    // execution_span: actualOutputWindows === jobOrderWindows → no extra window needed.
     vi.mocked(policyService.resolveForWorkCenter).mockResolvedValue({
       ...BASE_POLICY,
       actualOutputWindowMode: 'execution_span',
@@ -559,8 +585,9 @@ describe('calculateOee — stage orchestration', () => {
 
     await calculateOee({ workCenterId: WC_ID, range: RANGE })
 
-    // Only 1 producedSummary call (productivity); quality reuses the result
-    expect(telemetryClient.producedSummary).toHaveBeenCalledTimes(1)
+    // One summariesBatch call asking only the job window (productivity); quality reuses the result
+    expect(telemetryClient.summariesBatch).toHaveBeenCalledTimes(1)
+    expect(summaryItems()[0].produced).toEqual([{ from: RANGE.from, to: RANGE.to }])
   })
 })
 

@@ -1,0 +1,825 @@
+import { CustomError } from '@mes/core'
+import type {
+  ProductStandardTimeline,
+  QuantityAdjustmentRecord,
+  ScrapEntryRecord,
+  UnitJobWindow,
+} from '../../lib/internal-api/production.client.js'
+import type { ShiftOccurrence } from '../../lib/internal-api/shift.client.js'
+import type {
+  ProducedSummary,
+  ProducedSummaryWindow,
+  SpeedSummary,
+  SpeedSummaryWindow,
+  SummaryWindow,
+} from '../../lib/internal-api/telemetry.client.js'
+import { unreachable } from '../../lib/internal-api/telemetry-request.client.js'
+import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.client.js'
+import { clip, type Interval, mergeIntervals, subtractOne } from '../../utils/intervals.js'
+import { bucketsOf, fixedBuckets, shiftBuckets } from '../monitoring/range.js'
+import type { StateValue } from '../monitoring/state.js'
+import type { IPerformanceRuntimePolicy } from '../policy/policy.model.js'
+import { type AvailabilityResult, calculateAvailability } from './availability.calc.js'
+import type { Diagnostic } from './diagnostics.js'
+import { type NormalizeOutput, normalize } from './interval-normalizer.js'
+import type { OeeRange, StopInterval } from './oee.types.js'
+import {
+  actualOutputWindowsForJo,
+  calculateProductivity,
+  countedOutput,
+  type ProductivityResult,
+  speedOutput,
+  splitAtBoundaries,
+  splitAtStandards,
+} from './productivity.calc.js'
+import { calculateQuality, type QualityResult, type QualityStatus } from './quality.calc.js'
+
+// ── Requests and contexts ─────────────────────────────────────────────────────
+
+export type PassStep = 'hour' | 'day' | 'shift' | { seconds: number } | null
+
+// One work center, one period and its buckets
+export interface PassRequest {
+  workCenterId: string
+  from: Date
+  // The end of what has been measured
+  to: Date
+  // The end of the period `to` belongs to, such as the end of the current shift
+  end: Date
+  step: PassStep
+  shiftOccurrences?: ShiftOccurrence[]
+  // `production` computes production and plan only: no unplanned stops, no OEE factor
+  variant: 'full' | 'production'
+}
+
+export interface TelemetryFacts {
+  // Every window asked of the tag, by windowKey. Null when the work center has no tag to read or
+  // telemetry does not know it: its output counts as 0, as a missing summary always did.
+  measured: Map<string, ProducedSummaryWindow | SpeedSummaryWindow> | null
+  // The tag cannot give what was asked, such as produced counts of a tag that is not a counter
+  error: string | null
+  latest: { value: number; occurredAt: string } | null
+}
+
+// Everything one pass reads, loaded beforehand by loadContexts
+export interface OeeContext {
+  workCenter: WorkCenterSnapshot | null
+  policy: IPerformanceRuntimePolicy
+  nonOeeReasonIds: Set<string>
+  knownReasonIds: Set<string>
+  microStopReasonId: string
+  // The job windows that overlap the request's period; a running one ends at `to` or later
+  jobWindows: UnitJobWindow[]
+  planned: StopInterval[]
+  unplanned: StopInterval[]
+  // The planned stops on record between `to` and `end`
+  upcomingPlanned: Interval[]
+  standards: Record<string, ProductStandardTimeline[]>
+  quantityAdjustmentsByJobOrderId: Record<string, QuantityAdjustmentRecord[]>
+  scrapEntriesByJobOrderId: Record<string, ScrapEntryRecord[]>
+  // The job order running on the work center, when it started before `to`
+  runningJob: { jobOrderId: string; startTime: Date } | null
+  telemetry: TelemetryFacts
+}
+
+// What the telemetry windows of a pass depend on
+export type WindowFacts = Omit<OeeContext, 'telemetry' | 'knownReasonIds'>
+
+// ── Results ───────────────────────────────────────────────────────────────────
+
+type FactorStatus = 'ok' | 'no_context' | 'not_calculable'
+
+type OeeFactorResponse = {
+  percentage: number
+  status: FactorStatus
+  diagnostics: Diagnostic[]
+}
+
+type OeeStatus = 'ok' | 'no_context' | 'not_calculable'
+
+export type OeePublicResponse = {
+  workCenterId: string
+  range: { from: string; to: string }
+  availability: OeeFactorResponse
+  productivity: OeeFactorResponse
+  quality: OeeFactorResponse
+  oee: OeeFactorResponse & { status: OeeStatus }
+  diagnostics: Diagnostic[]
+}
+
+export type OeeOutput = {
+  availability: AvailabilityResult
+  productivity: ProductivityResult
+  quality: QualityResult
+}
+
+// Unrounded ratios
+export interface OeeHeadline {
+  status: OeeStatus
+  oee: number
+  availability: number
+  productivity: number
+  quality: number
+}
+
+// The figures the plant composition sums across work centers (spec §3.3)
+export interface OeeComposition {
+  plannedMs: number
+  runMs: number
+  jobs: Array<{ runMs: number; ratio: number }>
+  quality: { status: QualityStatus; ratio: number }
+}
+
+export interface UnitFigures {
+  good: number
+  plan: number
+  scrap: number
+  // The unit's plan in time: each job segment's plan ÷ its idealOutputPerMinute, summed
+  planMinutes: number
+}
+
+export interface ProductionFigures {
+  // Counted inside job windows only
+  produced: number
+  // produced + adjustments − scrap, with all scrap whatever its reason
+  good: number
+  scrap: number
+  adjustments: number
+  // The standard rate × planned time; it never reads unplanned stops
+  plan: number
+  // Job time minus planned stops
+  plannedSeconds: number
+  // Produced since the running job order started
+  jobProduced: number | null
+  // The running job's standard rate × planned time from `to` to `end`, less the planned stops on
+  // record in that time
+  planToEnd: number | null
+  // By unit symbol; '' for a job order whose unit cannot be found
+  byUom: Record<string, UnitFigures>
+  speed: { value: number; occurredAt: string } | null
+}
+
+export interface PassSummary {
+  oee: OeeHeadline | null
+  composition: OeeComposition | null
+  production: ProductionFigures
+  from: string
+  to: string
+}
+
+export interface PassBucket {
+  from: string
+  to: string
+  label: string | null
+  oee: OeeHeadline | null
+  composition: OeeComposition | null
+  production: Pick<ProductionFigures, 'byUom'>
+}
+
+export interface TimelineSegment {
+  kind: StateValue
+  from: string
+  to: string
+  reasonId: string | null
+  jobOrderId: string | null
+}
+
+export interface PassResult {
+  summary: PassSummary
+  timeline: TimelineSegment[] | null
+  buckets: PassBucket[] | null
+  detail: OeePublicResponse | null
+}
+
+// ── Public OEE answer ─────────────────────────────────────────────────────────
+
+export function toPercentage(ratio: number): number {
+  return Math.round(Math.max(0, ratio) * 100)
+}
+
+export function resolveOeeStatus(a: FactorStatus, p: FactorStatus, q: FactorStatus): OeeStatus {
+  if (a === 'not_calculable' || p === 'not_calculable' || q === 'not_calculable') {
+    return 'not_calculable'
+  }
+  if (a === 'no_context' && p === 'no_context' && q === 'no_context') {
+    return 'no_context'
+  }
+  return 'ok'
+}
+
+export function toPublicResponse(
+  workCenterId: string,
+  range: OeeRange,
+  result: OeeOutput,
+): OeePublicResponse {
+  const aStatus = result.availability.status as FactorStatus
+  const pStatus = result.productivity.status as FactorStatus
+  const qStatus = result.quality.status as FactorStatus
+  const oeeStatus = resolveOeeStatus(aStatus, pStatus, qStatus)
+
+  const oeeRatio =
+    oeeStatus === 'ok'
+      ? result.availability.ratio * result.productivity.ratio * result.quality.ratio
+      : 0
+
+  return {
+    workCenterId,
+    range: { from: range.from.toISOString(), to: range.to.toISOString() },
+    availability: {
+      percentage: toPercentage(result.availability.ratio),
+      status: aStatus,
+      diagnostics: [],
+    },
+    productivity: {
+      percentage: toPercentage(result.productivity.ratio),
+      status: pStatus,
+      diagnostics: result.productivity.jobOrders
+        .filter(jo => jo.notCalculable)
+        .map(() => ({ code: 'no_production_total' as const, severity: 'warning' as const })),
+    },
+    quality: {
+      percentage: toPercentage(result.quality.ratio),
+      status: qStatus,
+      diagnostics: result.quality.diagnostics,
+    },
+    oee: {
+      percentage: toPercentage(oeeRatio),
+      status: oeeStatus,
+      diagnostics: [],
+    },
+    diagnostics: [],
+  }
+}
+
+// ── Telemetry windows ─────────────────────────────────────────────────────────
+
+export const windowKey = (w: SummaryWindow): string => `${w.from.getTime()}-${w.to.getTime()}`
+
+// The tag a work center's output is read from: its counter when count based, else its speed tag
+export function measuredTag(
+  workCenter: WorkCenterSnapshot,
+): { tagId: string; kind: 'produced' | 'speed' } | null {
+  const tagId =
+    workCenter.productivityMode === 'count_based'
+      ? workCenter.tagBindings?.productionCounterTagId
+      : workCenter.tagBindings?.speedTagId
+  if (!tagId) return null
+  return { tagId, kind: workCenter.productivityMode === 'count_based' ? 'produced' : 'speed' }
+}
+
+function lookup(
+  telemetry: TelemetryFacts,
+  windows: SummaryWindow[],
+): Array<ProducedSummaryWindow | SpeedSummaryWindow> | null {
+  // The tag cannot answer what the pass needs: the pass fails as an unanswered telemetry call does
+  if (telemetry.error) throw unreachable(telemetry.error)
+  if (!telemetry.measured) return null
+  const measured = telemetry.measured
+  return windows.map(w => {
+    const found = measured.get(windowKey(w))
+    if (!found) throw new Error(`Telemetry window ${windowKey(w)} was not loaded`)
+    return found
+  })
+}
+
+function producedSummaryOf(
+  telemetry: TelemetryFacts,
+  windows: SummaryWindow[],
+): ProducedSummary | null {
+  const found = lookup(telemetry, windows) as ProducedSummaryWindow[] | null
+  if (!found) return null
+  return { windows: found, total: found.reduce((sum, w) => sum + w.value, 0) }
+}
+
+function speedSummaryOf(telemetry: TelemetryFacts, windows: SummaryWindow[]): SpeedSummary | null {
+  const found = lookup(telemetry, windows) as SpeedSummaryWindow[] | null
+  if (!found) return null
+  const durationMs = found.reduce((sum, w) => sum + w.durationMs, 0)
+  const valueArea = found.reduce((sum, w) => sum + w.valueArea, 0)
+  return {
+    windows: found,
+    total: {
+      durationMs,
+      valueArea,
+      timeWeightedAverage: durationMs > 0 ? valueArea / durationMs : 0,
+    },
+  }
+}
+
+type Bucket = OeeRange & { label: string | null }
+
+function bucketRanges(request: PassRequest): Bucket[] | null {
+  const { step } = request
+  if (step === null) return null
+  const range = { from: request.from, to: request.to, end: request.end, live: false }
+  if (step === 'hour' || step === 'day') {
+    return bucketsOf(range, step).map(b => ({ ...b, label: null }))
+  }
+  if (step === 'shift') return shiftBuckets(request.shiftOccurrences ?? [], range)
+  const spanMs = request.end.getTime() - request.from.getTime()
+  const count = Math.max(1, Math.round(spanMs / (step.seconds * 1000)))
+  return fixedBuckets(request.from, request.end, request.to, count).map(b => ({
+    ...b,
+    label: null,
+  }))
+}
+
+const normalized = (f: WindowFacts, range: OeeRange): NormalizeOutput =>
+  normalize({
+    range,
+    jobOrderWindows: f.jobWindows,
+    planned: f.planned,
+    unplanned: f.unplanned,
+    nonOeeReasonIds: f.nonOeeReasonIds,
+    microStopReasonId: f.microStopReasonId,
+  })
+
+// The windows of a job's time inside a range, split where its standard changes
+function grossWindows(f: WindowFacts, jobs: UnitJobWindow[], range: OeeRange): SummaryWindow[] {
+  return jobs.flatMap(jw => {
+    const inside = clip(jw, { start: range.from, end: range.to })
+    if (!inside) return []
+    return splitAtStandards(
+      [{ from: inside.start, to: inside.end }],
+      f.standards[jw.jobOrderId] ?? [],
+    )
+  })
+}
+
+/**
+ * Every telemetry window a pass reads: the whole period and each bucket, with the productivity
+ * windows of the policy's output mode when the variant is `full`, and the running job's time since
+ * its start. loadContexts asks telemetry exactly these; computePass reads them by windowKey.
+ */
+export function telemetryWindows(f: WindowFacts, request: PassRequest): SummaryWindow[] {
+  const { workCenter } = f
+  if (!workCenter || workCenter.type === 'virtual' || !measuredTag(workCenter)) return []
+
+  const windows = new Map<string, SummaryWindow>()
+  const add = (list: SummaryWindow[]) => {
+    for (const w of list) windows.set(windowKey(w), w)
+  }
+
+  const pass = { from: request.from, to: request.to }
+  const passJobs = normalized(f, pass).clippedJobWindows as UnitJobWindow[]
+  for (const range of [pass, ...(bucketRanges(request) ?? [])]) {
+    if (request.variant === 'full') {
+      const n = normalized(f, range)
+      for (const jw of n.clippedJobWindows) {
+        add(
+          splitAtStandards(
+            actualOutputWindowsForJo(jw, n.productionRunWindows, f.policy.actualOutputWindowMode),
+            f.standards[jw.jobOrderId] ?? [],
+          ),
+        )
+      }
+    }
+    add(grossWindows(f, passJobs, range))
+  }
+
+  const running = f.runningJob
+  if (running && running.startTime.getTime() < request.to.getTime()) {
+    add(
+      splitAtStandards(
+        [{ from: running.startTime, to: request.to }],
+        f.standards[running.jobOrderId] ?? [],
+      ),
+    )
+  }
+  return [...windows.values()]
+}
+
+// ── OEE ───────────────────────────────────────────────────────────────────────
+
+function computableWorkCenter(ctx: Pick<OeeContext, 'workCenter'>): WorkCenterSnapshot {
+  if (!ctx.workCenter) throw new CustomError(404, 'error.not_found')
+  if (ctx.workCenter.type === 'virtual') {
+    throw new CustomError(400, 'error.virtual_work_center_not_supported_here')
+  }
+  return ctx.workCenter
+}
+
+/** The availability, productivity and quality of the work center over the range. */
+export function computeOee(ctx: OeeContext, range: OeeRange): OeeOutput {
+  const workCenter = computableWorkCenter(ctx)
+  const { policy } = ctx
+  const jobOrders = ctx.jobWindows.filter(
+    w => w.start.getTime() < range.to.getTime() && w.end.getTime() > range.from.getTime(),
+  )
+
+  if (jobOrders.length === 0) {
+    const noContextAvailability = calculateAvailability({
+      clippedJobWindows: [],
+      calculationStops: [],
+    })
+    const noContextProductivity = calculateProductivity({
+      jobOrders: [],
+      clippedJobWindows: [],
+      productionRunWindows: [],
+      productStandardsByJobOrderId: {},
+      quantityAdjustmentsByJobOrderId: {},
+      producedSummaryByTagId: {},
+      speedSummaryByTagId: {},
+      productivityMode: workCenter.productivityMode ?? 'count_based',
+      productionCounterTagId: workCenter.tagBindings?.productionCounterTagId,
+      speedTagId: workCenter.tagBindings?.speedTagId,
+      actualOutputWindowMode: policy.actualOutputWindowMode,
+      productivityAggregationMode: policy.productivityAggregationMode,
+      allowProductivityOver100: policy.allowProductivityOver100,
+    })
+    const noContextQuality = calculateQuality({
+      grossProducedAcrossExecution: 0,
+      quantityAdjustmentSum: 0,
+      scrapEntriesByJobOrder: [],
+      nonOeeReasonIds: new Set(),
+      knownReasonIds: new Set(),
+    })
+    return {
+      availability: noContextAvailability,
+      productivity: noContextProductivity,
+      quality: noContextQuality,
+    }
+  }
+
+  const { clippedJobWindows, calculationStops, productionRunWindows } = normalized(ctx, range)
+
+  const availability = calculateAvailability({ clippedJobWindows, calculationStops })
+
+  const isCountBased = workCenter.productivityMode === 'count_based'
+  const productionCounterTagId = workCenter.tagBindings?.productionCounterTagId
+  const speedTagId = workCenter.tagBindings?.speedTagId
+  const standardsOf = (jobOrderId: string) => ctx.standards[jobOrderId] ?? []
+
+  // Every measurement converts with the standard valid at its time
+  const allActualWindows: SummaryWindow[] = []
+  for (const jw of clippedJobWindows) {
+    allActualWindows.push(
+      ...splitAtStandards(
+        actualOutputWindowsForJo(jw, productionRunWindows, policy.actualOutputWindowMode),
+        standardsOf(jw.jobOrderId),
+      ),
+    )
+  }
+  const sortedWindows = [...allActualWindows].sort((a, b) => a.from.getTime() - b.from.getTime())
+
+  const producedSummaryResult =
+    isCountBased && productionCounterTagId && sortedWindows.length > 0
+      ? producedSummaryOf(ctx.telemetry, sortedWindows)
+      : null
+  const speedSummaryResult =
+    !isCountBased && speedTagId && sortedWindows.length > 0
+      ? speedSummaryOf(ctx.telemetry, sortedWindows)
+      : null
+
+  const producedSummaryByTagId: Record<string, ProducedSummary> = {}
+  if (producedSummaryResult && productionCounterTagId) {
+    producedSummaryByTagId[productionCounterTagId] = producedSummaryResult
+  }
+  const speedSummaryByTagId: Record<string, SpeedSummary> = {}
+  if (speedSummaryResult && speedTagId) {
+    speedSummaryByTagId[speedTagId] = speedSummaryResult
+  }
+
+  const productivity = calculateProductivity({
+    jobOrders,
+    clippedJobWindows,
+    productionRunWindows,
+    productStandardsByJobOrderId: ctx.standards,
+    quantityAdjustmentsByJobOrderId: ctx.quantityAdjustmentsByJobOrderId,
+    producedSummaryByTagId,
+    speedSummaryByTagId,
+    productivityMode: workCenter.productivityMode ?? 'count_based',
+    productionCounterTagId,
+    speedTagId,
+    actualOutputWindowMode: policy.actualOutputWindowMode,
+    productivityAggregationMode: policy.productivityAggregationMode,
+    allowProductivityOver100: policy.allowProductivityOver100,
+  })
+
+  // In execution_span the productivity windows are the job windows, so its output gives the gross.
+  // In net_run_segments they leave out the stops, while quality counts the whole job window
+  // (production during a stop still happened), read over the full job windows.
+  const grossProducedPerJo: Record<string, number> = {}
+  if (policy.actualOutputWindowMode === 'net_run_segments') {
+    const joWindows = clippedJobWindows.flatMap(jw =>
+      splitAtStandards([{ from: jw.start, to: jw.end }], standardsOf(jw.jobOrderId)),
+    )
+    const joProducedResult =
+      isCountBased && productionCounterTagId && joWindows.length > 0
+        ? producedSummaryOf(ctx.telemetry, joWindows)
+        : null
+    const joSpeedResult =
+      !isCountBased && speedTagId && joWindows.length > 0
+        ? speedSummaryOf(ctx.telemetry, joWindows)
+        : null
+
+    // A JO whose standard cannot convert its measurements is already not calculable in
+    // productivity, and quality skips it (filtered by !jo.notCalculable), so its 0 is never summed.
+    for (const jw of clippedJobWindows) {
+      const fullWindow = [{ from: jw.start, to: jw.end }]
+      const standards = standardsOf(jw.jobOrderId)
+      let gross: number | null = 0
+      if (joProducedResult) gross = countedOutput(fullWindow, standards, joProducedResult)
+      else if (joSpeedResult) gross = speedOutput(fullWindow, standards, joSpeedResult)
+      grossProducedPerJo[jw.jobOrderId] = gross ?? 0
+    }
+  } else {
+    for (const jo of productivity.jobOrders) {
+      if (!jo.notCalculable) {
+        grossProducedPerJo[jo.jobOrderId] = jo.actualOutput - jo.quantityAdjustment
+      }
+    }
+  }
+
+  const scrapEntriesByJo = clippedJobWindows.map(jw => {
+    const entries = (ctx.scrapEntriesByJobOrderId[jw.jobOrderId] ?? []).map(e => ({
+      amount: e.amount,
+      reasonId: e.reasonId,
+      startTime: new Date(e.startTime),
+      endTime: new Date(e.endTime),
+    }))
+    return { clippedJobOrderWindow: { start: jw.start, end: jw.end }, entries }
+  })
+
+  let grossProducedAcrossExecution = 0
+  let quantityAdjustmentSum = 0
+  for (const jo of productivity.jobOrders) {
+    if (!jo.notCalculable) {
+      grossProducedAcrossExecution += grossProducedPerJo[jo.jobOrderId] ?? 0
+      quantityAdjustmentSum += jo.quantityAdjustment
+    }
+  }
+
+  const quality = calculateQuality({
+    grossProducedAcrossExecution,
+    quantityAdjustmentSum,
+    scrapEntriesByJobOrder: scrapEntriesByJo,
+    nonOeeReasonIds: ctx.nonOeeReasonIds,
+    knownReasonIds: ctx.knownReasonIds,
+  })
+
+  return { availability, productivity, quality }
+}
+
+function headlineOf(output: OeeOutput): OeeHeadline {
+  const { availability, productivity, quality } = output
+  const status = resolveOeeStatus(availability.status, productivity.status, quality.status)
+  return {
+    status,
+    oee: status === 'ok' ? availability.ratio * productivity.ratio * quality.ratio : 0,
+    availability: availability.ratio,
+    productivity: productivity.ratio,
+    quality: quality.ratio,
+  }
+}
+
+function compositionOf(output: OeeOutput): OeeComposition {
+  return {
+    plannedMs: output.availability.oeeEligibleTimeMs,
+    runMs: output.availability.effectiveRunTimeMs,
+    jobs: output.productivity.jobOrders.map(j => ({ runMs: j.productionRunMs, ratio: j.ratio })),
+    quality: { status: output.quality.status, ratio: output.quality.ratio },
+  }
+}
+
+// ── Production ────────────────────────────────────────────────────────────────
+
+const MINUTE_MS = 60_000
+
+// Output of the windows in product units; 0 when nothing can be read or converted
+function outputOf(
+  ctx: OeeContext,
+  workCenter: WorkCenterSnapshot,
+  windows: SummaryWindow[],
+  standards: ProductStandardTimeline[],
+): number {
+  const tag = measuredTag(workCenter)
+  const split = splitAtStandards(windows, standards)
+  if (!tag || split.length === 0) return 0
+  if (tag.kind === 'produced') {
+    const summary = producedSummaryOf(ctx.telemetry, split)
+    return summary ? (countedOutput(windows, standards, summary) ?? 0) : 0
+  }
+  const summary = speedSummaryOf(ctx.telemetry, split)
+  return summary ? (speedOutput(windows, standards, summary) ?? 0) : 0
+}
+
+// The plan of planned intervals: each standard's rate × the minutes it is valid in them
+function planOf(intervals: Interval[], standards: ProductStandardTimeline[]) {
+  let plan = 0
+  let planMinutes = 0
+  for (const interval of intervals) {
+    for (const segment of splitAtBoundaries(interval.start, interval.end, standards)) {
+      const minutes = (segment.end.getTime() - segment.start.getTime()) / MINUTE_MS
+      const rate = segment.standard.idealOutputPerMinute
+      plan += rate * minutes
+      if (rate > 0) planMinutes += minutes
+    }
+  }
+  return { plan, planMinutes }
+}
+
+const sumMs = (intervals: Interval[]) =>
+  intervals.reduce((sum, i) => sum + i.end.getTime() - i.start.getTime(), 0)
+
+type RangeFigures = Omit<ProductionFigures, 'jobProduced' | 'planToEnd' | 'speed'>
+
+/**
+ * The production of the pass's job orders inside a range of the pass. An adjustment falls in the
+ * range that holds its time, the range's end belonging to it only when it is the pass's end, so the
+ * buckets add up to the pass; a scrap entry is split by overlap, as the OEE quality splits it.
+ */
+function productionOf(
+  ctx: OeeContext,
+  workCenter: WorkCenterSnapshot,
+  passJobs: UnitJobWindow[],
+  plannedStops: Interval[],
+  range: OeeRange,
+  closedEnd: boolean,
+): RangeFigures {
+  const figures: RangeFigures = {
+    produced: 0,
+    good: 0,
+    scrap: 0,
+    adjustments: 0,
+    plan: 0,
+    plannedSeconds: 0,
+    byUom: {},
+  }
+  const fromMs = range.from.getTime()
+  const toMs = range.to.getTime()
+
+  for (const jw of passJobs) {
+    const standards = ctx.standards[jw.jobOrderId] ?? []
+    const inside = clip(jw, { start: range.from, end: range.to })
+
+    let produced = 0
+    let scrap = 0
+    let planned = { plan: 0, planMinutes: 0 }
+    let plannedMs = 0
+    if (inside) {
+      const plannedTime = subtractOne(inside, plannedStops)
+      plannedMs = sumMs(plannedTime)
+      planned = planOf(plannedTime, standards)
+      produced = outputOf(ctx, workCenter, [{ from: inside.start, to: inside.end }], standards)
+      for (const entry of ctx.scrapEntriesByJobOrderId[jw.jobOrderId] ?? []) {
+        const entryStart = new Date(entry.startTime).getTime()
+        const entryEnd = new Date(entry.endTime).getTime()
+        const overlapMs =
+          Math.min(entryEnd, inside.end.getTime()) - Math.max(entryStart, inside.start.getTime())
+        if (overlapMs > 0) scrap += entry.amount * (overlapMs / (entryEnd - entryStart))
+      }
+    }
+
+    let adjustments = 0
+    let anyAdjustment = false
+    for (const a of ctx.quantityAdjustmentsByJobOrderId[jw.jobOrderId] ?? []) {
+      const t = new Date(a.time).getTime()
+      const inJob = t >= jw.start.getTime() && t <= jw.end.getTime()
+      const inRange = t >= fromMs && (t < toMs || (closedEnd && t === toMs))
+      if (inJob && inRange) {
+        adjustments += a.amount
+        anyAdjustment = true
+      }
+    }
+    if (!inside && !anyAdjustment) continue
+
+    const good = produced + adjustments - scrap
+    figures.produced += produced
+    figures.good += good
+    figures.scrap += scrap
+    figures.adjustments += adjustments
+    figures.plan += planned.plan
+    figures.plannedSeconds += plannedMs / 1000
+
+    const key = jw.uom ?? ''
+    const unit = figures.byUom[key] ?? { good: 0, plan: 0, scrap: 0, planMinutes: 0 }
+    unit.good += good
+    unit.plan += planned.plan
+    unit.scrap += scrap
+    unit.planMinutes += planned.planMinutes
+    figures.byUom[key] = unit
+  }
+  return figures
+}
+
+// ── Timeline ──────────────────────────────────────────────────────────────────
+
+// The state over the period as contiguous segments: a planned stop before an unplanned one, as the
+// normalizer decides, then a running job order, else idle
+function timelineOf(n: NormalizeOutput, range: OeeRange): TimelineSegment[] {
+  const jobs = n.clippedJobWindows
+  const planned = n.calculationStops.filter(s => s.source === 'planned')
+  const unplanned = n.calculationStops.filter(s => s.source === 'unplanned')
+  const fromMs = range.from.getTime()
+  const toMs = range.to.getTime()
+  const edges = [
+    ...new Set(
+      [range.from, range.to, ...jobs.flatMap(j => [j.start, j.end])]
+        .concat(n.calculationStops.flatMap(s => [s.start, s.end]))
+        .map(d => d.getTime())
+        .filter(t => t >= fromMs && t <= toMs),
+    ),
+  ].sort((a, b) => a - b)
+
+  const segments: Array<Omit<TimelineSegment, 'from' | 'to'> & { from: number; to: number }> = []
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const a = edges[i] as number
+    const b = edges[i + 1] as number
+    const covers = (s: { start: Date; end: Date }) => s.start.getTime() <= a && s.end.getTime() >= b
+    const job = jobs.find(covers)
+    const plannedStop = planned.find(covers)
+    const unplannedStop = unplanned.find(covers)
+    const kind: StateValue = plannedStop
+      ? 'planned_stop'
+      : unplannedStop
+        ? 'unplanned_stop'
+        : job
+          ? 'running'
+          : 'idle'
+    const reasonId = (plannedStop ?? unplannedStop)?.reasonId ?? null
+    const jobOrderId = job?.jobOrderId ?? null
+
+    const last = segments.at(-1)
+    if (
+      last &&
+      last.kind === kind &&
+      last.reasonId === reasonId &&
+      last.jobOrderId === jobOrderId
+    ) {
+      last.to = b
+    } else {
+      segments.push({ kind, from: a, to: b, reasonId, jobOrderId })
+    }
+  }
+  return segments.map(s => ({
+    ...s,
+    from: new Date(s.from).toISOString(),
+    to: new Date(s.to).toISOString(),
+  }))
+}
+
+// ── The pass ──────────────────────────────────────────────────────────────────
+
+/**
+ * One pass from its loaded context, with no I/O and no clock: the OEE, the production figures, the
+ * timeline and the buckets. Each bucket's OEE is the OEE of that bucket alone; the buckets'
+ * production adds up to the pass's.
+ */
+export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
+  const workCenter = computableWorkCenter(ctx)
+  const range = { from: request.from, to: request.to }
+  const full = request.variant === 'full'
+
+  const output = full ? computeOee(ctx, range) : null
+  const n = normalized(ctx, range)
+  const passJobs = n.clippedJobWindows as UnitJobWindow[]
+  const plannedStops = mergeIntervals(n.calculationStops.filter(s => s.source === 'planned'))
+  const passFigures = productionOf(ctx, workCenter, passJobs, plannedStops, range, true)
+
+  const running = ctx.runningJob
+  const runningBeforeTo = running && running.startTime.getTime() < request.to.getTime()
+  const runningStandards = running ? (ctx.standards[running.jobOrderId] ?? []) : []
+  const jobProduced = runningBeforeTo
+    ? outputOf(ctx, workCenter, [{ from: running.startTime, to: request.to }], runningStandards)
+    : null
+  const planToEnd = runningBeforeTo
+    ? request.end.getTime() > request.to.getTime()
+      ? planOf(
+          subtractOne({ start: request.to, end: request.end }, mergeIntervals(ctx.upcomingPlanned)),
+          runningStandards,
+        ).plan
+      : 0
+    : null
+  const tag = measuredTag(workCenter)
+  const speed = tag?.kind === 'speed' ? ctx.telemetry.latest : null
+
+  const buckets =
+    bucketRanges(request)?.map((bucket): PassBucket => {
+      const bucketOutput = full ? computeOee(ctx, bucket) : null
+      const closedEnd = bucket.to.getTime() === request.to.getTime()
+      return {
+        from: bucket.from.toISOString(),
+        to: bucket.to.toISOString(),
+        label: bucket.label,
+        oee: bucketOutput && headlineOf(bucketOutput),
+        composition: bucketOutput && compositionOf(bucketOutput),
+        production: {
+          byUom: productionOf(ctx, workCenter, passJobs, plannedStops, bucket, closedEnd).byUom,
+        },
+      }
+    }) ?? null
+
+  return {
+    summary: {
+      oee: output && headlineOf(output),
+      composition: output && compositionOf(output),
+      production: { ...passFigures, jobProduced, planToEnd, speed },
+      from: request.from.toISOString(),
+      to: request.to.toISOString(),
+    },
+    timeline: full ? timelineOf(n, range) : null,
+    buckets,
+    detail: output && toPublicResponse(request.workCenterId, range, output),
+  }
+}
