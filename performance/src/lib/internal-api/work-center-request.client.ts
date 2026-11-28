@@ -15,12 +15,35 @@ export function chunked<T>(items: T[], size: number): T[][] {
 
 const unreachable = () => new CustomError(503, 'error.work_center_unreachable')
 
+export interface RequestOptions {
+  // Answer null for a 404 and for an answer without data, instead of failing. For the read of one
+  // work center, where 404 means there is no such work center
+  nullOnNotFound?: boolean
+  // The fields of the failure log lines in place of the path, for a caller whose log lines name
+  // the work center
+  logContext?: Record<string, unknown>
+}
+
 /**
- * One counted HTTP attempt to a work-center batch route. These routes always answer 200 with data,
- * so a 404 means work-center has no such route and is a failure, not an empty answer; so is any
- * other non-2xx answer, an answer without data or a failed fetch.
+ * One counted HTTP attempt to work-center, the one path of every call to it. By default a 404 means
+ * work-center has no such route and is a failure, not an empty answer; so is any other non-2xx
+ * answer, an answer without data or a failed fetch.
  */
-export async function requestWorkCenter<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestWorkCenter<T>(
+  path: string,
+  init?: RequestInit,
+  options?: { nullOnNotFound?: false; logContext?: Record<string, unknown> },
+): Promise<T>
+export async function requestWorkCenter<T>(
+  path: string,
+  init: RequestInit | undefined,
+  options: { nullOnNotFound: true; logContext?: Record<string, unknown> },
+): Promise<T | null>
+export async function requestWorkCenter<T>(
+  path: string,
+  init?: RequestInit,
+  { nullOnNotFound = false, logContext }: RequestOptions = {},
+): Promise<T | null> {
   try {
     countDownstreamCall('work-center')
     const res = await fetch(`${config.INTERNAL_API_WORK_CENTER}${path}`, {
@@ -33,22 +56,27 @@ export async function requestWorkCenter<T>(path: string, init?: RequestInit): Pr
         accept: 'application/json',
       },
     })
+    if (nullOnNotFound && res.status === 404) return null
+    // Unreachable is not "no such work center"
     if (!res.ok) {
       logger.warn('Work center internal fetch failed', {
         event: 'internal_api.work_center.fetch_failed',
         status: res.status,
-        path,
+        ...(logContext ?? { path }),
       })
       throw unreachable()
     }
     const body = (await res.json()) as { data?: T }
-    if (body.data === undefined || body.data === null) throw unreachable()
+    if (body.data === undefined || body.data === null) {
+      if (nullOnNotFound) return null
+      throw unreachable()
+    }
     return body.data
   } catch (err) {
     if (err instanceof CustomError) throw err
     logger.warn('Work center internal fetch errored', {
       event: 'internal_api.work_center.fetch_errored',
-      path,
+      ...(logContext ?? { path }),
       error: err instanceof Error ? err.message : err,
     })
     throw unreachable()

@@ -213,6 +213,16 @@ describe('shift and work-center id cache invalidation', () => {
     expect(askedIds(shiftCalls()[1] as unknown[])).toEqual([a])
   })
 
+  it('[HIGH] work_center.updated deletes shift:v1:{workCenterId}, because its default shifts feed the schedule', async () => {
+    await getShifts([a, b], new Date())
+
+    await deliver('work_center.updated', { workCenterId: a })
+    await getShifts([a, b], new Date())
+
+    expect(shiftCalls()).toHaveLength(2)
+    expect(askedIds(shiftCalls()[1] as unknown[])).toEqual([a])
+  })
+
   it.each([
     'work_center.shift.updated',
     'work_center.shift.deleted',

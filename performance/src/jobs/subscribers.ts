@@ -39,7 +39,11 @@ const streams = {
   // centers: whether a work center is in it is what most of them change
   'events.work_center': {
     'work_center.created': syncWorkCenterEvent,
-    'work_center.updated': syncWorkCenterEvent,
+    // Its default shifts feed the effective schedule, as a calendar does
+    'work_center.updated': async (data: { workCenterId: string }) => {
+      await cacheDel(`shift:v1:${data.workCenterId}`)
+      await syncWorkCenterEvent(data)
+    },
     'work_center.reactivated': syncWorkCenterEvent,
     'work_center.archived': syncWorkCenterEvent,
     'work_center.deleted': syncWorkCenterEvent,

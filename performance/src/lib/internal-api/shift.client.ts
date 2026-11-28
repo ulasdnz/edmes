@@ -64,7 +64,9 @@ export async function getShifts(
 ): Promise<Record<string, WorkCenterShifts>> {
   const result: Record<string, WorkCenterShifts> = {}
   const cached = await Promise.all(
-    ids.map(async id => [id, await cacheGet<RawWorkCenterShifts>(shiftKey(id))] as const),
+    [...new Set(ids)].map(
+      async id => [id, await cacheGet<RawWorkCenterShifts>(shiftKey(id))] as const,
+    ),
   )
   const misses: string[] = []
   for (const [id, raw] of cached) {
@@ -107,7 +109,7 @@ export async function getShiftOccurrences(
   to: Date,
 ): Promise<Record<string, ShiftOccurrence[]>> {
   const answers = await Promise.all(
-    chunked(ids, WORK_CENTER_BATCH_LIMIT).map(chunk =>
+    chunked([...new Set(ids)], WORK_CENTER_BATCH_LIMIT).map(chunk =>
       requestWorkCenter<Record<string, RawShiftOccurrence[]>>(
         '/internal/v1/work-centers/shift-occurrences:batch',
         {

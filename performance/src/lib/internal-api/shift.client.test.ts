@@ -147,6 +147,17 @@ describe('getShifts', () => {
     expect(Object.keys(result)).toHaveLength(450)
   })
 
+  it('asks for a duplicate id once, instead of failing on the 400 of the route', async () => {
+    const id = idOf(1)
+    fetchMock.mockResolvedValue(answer({ [id]: runningShift(3_600_000) }))
+
+    await getShifts([id, id], new Date())
+
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toMatchObject({
+      workCenterIds: [id],
+    })
+  })
+
   it('answers 503 on a 404 and when one chunk fails', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 404, json: async () => ({}) })
     await expect(getShifts([idOf(1)], new Date())).rejects.toMatchObject({
@@ -219,6 +230,17 @@ describe('getShiftOccurrences', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(Object.keys(result)).toHaveLength(450)
+  })
+
+  it('asks for a duplicate id once, instead of failing on the 400 of the route', async () => {
+    const id = idOf(1)
+    fetchMock.mockResolvedValue(answer({ [id]: [] }))
+
+    await getShiftOccurrences([id, id], from, to)
+
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toMatchObject({
+      workCenterIds: [id],
+    })
   })
 
   it('answers 503 on a 404 instead of an empty record', async () => {

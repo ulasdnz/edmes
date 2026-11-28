@@ -46,6 +46,17 @@ describe('getActiveOperators', () => {
     ])
   })
 
+  it('asks for a duplicate id once, instead of failing on the 400 of the route', async () => {
+    const id = idOf(1)
+    fetchMock.mockResolvedValue(answer({ [id]: [] }))
+
+    await getActiveOperators([id, id])
+
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
+      workCenterIds: [id],
+    })
+  })
+
   it('is not cached: a second call makes the HTTP call again', async () => {
     const id = idOf(1)
     fetchMock.mockResolvedValue(answer({ [id]: [] }))

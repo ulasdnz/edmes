@@ -20,7 +20,7 @@ interface RawActiveOperator {
  */
 export async function getActiveOperators(ids: string[]): Promise<Record<string, ActiveOperator[]>> {
   const answers = await Promise.all(
-    chunked(ids, WORK_CENTER_BATCH_LIMIT).map(chunk =>
+    chunked([...new Set(ids)], WORK_CENTER_BATCH_LIMIT).map(chunk =>
       requestWorkCenter<Record<string, RawActiveOperator[]>>(
         '/internal/v1/operators/active:batch',
         { method: 'POST', body: JSON.stringify({ workCenterIds: chunk }) },
