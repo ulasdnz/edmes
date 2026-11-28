@@ -120,6 +120,18 @@ export function occurrenceEndOnDay(
     : plantLocalToUtc(occurrenceDay, endMin, timezone)
 }
 
+export function occurrenceOnDay(
+  shift: ShiftLike,
+  occurrenceDay: string,
+  timezone: string,
+): { startedAt: Date; endedAt: Date } {
+  const { start: startMin } = shiftToMinutes(shift)
+  return {
+    startedAt: plantLocalToUtc(occurrenceDay, startMin, timezone),
+    endedAt: occurrenceEndOnDay(shift, occurrenceDay, timezone),
+  }
+}
+
 export function endBoundariesBetween(
   shift: ShiftLike,
   from: Date,
@@ -154,7 +166,7 @@ export function isShiftCurrentlyRunning(shift: ShiftLike, now: Date, timezone: s
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
 
-function addDays(yyyyMmDd: string, delta: number): string {
+export function addDays(yyyyMmDd: string, delta: number): string {
   const [y, m, d] = yyyyMmDd.split('-').map(Number) as [number, number, number]
   const base = new Date(Date.UTC(y, m - 1, d))
   base.setUTCDate(base.getUTCDate() + delta)

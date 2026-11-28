@@ -2,8 +2,12 @@ import '../../test/contract-setup.js'
 
 import { publishEvent } from '@mes/events'
 import type { Redis } from 'ioredis'
-import { describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getShifts } from '../../lib/internal-api/shift.client.js'
+import { getActivePhysicalIds } from '../../lib/internal-api/work-center.client.js'
+import { closeRedis, initRedis } from '../../lib/redis.js'
 import { testStreamRedis } from '../../test/contract-setup.js'
+import { __test__ as subscribers } from '../subscribers.js'
 
 // ── helper ─────────────────────────────────────────────────────────────────────
 
@@ -133,5 +137,118 @@ describe('events.performance — publishEvent shape', () => {
     const entry = await readNextFromStream(testStreamRedis, STREAM, before)
     expect(entry).not.toBeNull()
     expect(entry!.data.traceId).toBe('test-trace-123')
+  })
+})
+
+// ── Shift and work-center id cache invalidation (real Redis, work-center stubbed at fetch) ─────────
+
+type EventHandler = (data: unknown, type: string) => Promise<unknown>
+const workCenterHandlers = subscribers.streams['events.work_center'] as Record<string, EventHandler>
+
+// What the stream consumer does: the handler of the type, else the catch-all
+const deliver = (type: string, data: Record<string, unknown>) => {
+  const handler = workCenterHandlers[type] ?? workCenterHandlers['*']
+  if (!handler) throw new Error(`no handler for ${type}`)
+  return handler(data, type)
+}
+
+describe('shift and work-center id cache invalidation', () => {
+  const [a, b] = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbb']
+  const fetchMock = vi.fn()
+
+  const answer = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ data }) })
+  const runningShift = () => {
+    const now = Date.now()
+    const occurrence = (from: number, to: number) => ({
+      shiftId: 'ffffffffffffffffffffffff',
+      name: 'Morning',
+      startedAt: new Date(from).toISOString(),
+      endsAt: new Date(to).toISOString(),
+    })
+    return {
+      current: occurrence(now - 3_600_000, now + 3 * 3_600_000),
+      previous: occurrence(now - 12 * 3_600_000, now - 3_600_000),
+    }
+  }
+
+  beforeAll(async () => {
+    await initRedis()
+  })
+
+  afterAll(async () => {
+    await closeRedis()
+  })
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/work-centers/shifts:batch')) {
+        const ids = (JSON.parse(String(init?.body)) as { workCenterIds: string[] }).workCenterIds
+        return answer(Object.fromEntries(ids.map(id => [id, runningShift()])))
+      }
+      if (url.endsWith('/work-centers/active-physical')) return answer([a, b])
+      // The work center read of syncWorkCenter
+      return answer({ _id: a, type: 'physical', status: 'active' })
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const shiftCalls = () =>
+    fetchMock.mock.calls.filter(([url]) => String(url).includes('shifts:batch'))
+  const askedIds = (call: unknown[]) =>
+    (JSON.parse(String((call[1] as RequestInit).body)) as { workCenterIds: string[] }).workCenterIds
+
+  it('[HIGH] work_center.schedule.changed deletes shift:v1:{workCenterId}; the next getShifts for it misses', async () => {
+    await getShifts([a, b], new Date())
+    expect(shiftCalls()).toHaveLength(1)
+
+    await deliver('work_center.schedule.changed', { workCenterId: a })
+    await getShifts([a, b], new Date())
+
+    expect(shiftCalls()).toHaveLength(2)
+    expect(askedIds(shiftCalls()[1] as unknown[])).toEqual([a])
+  })
+
+  it.each([
+    'work_center.shift.updated',
+    'work_center.shift.deleted',
+  ])('[HIGH] %s deletes every shift:v1:* entry; the next read misses', async type => {
+    await getShifts([a, b], new Date())
+
+    await deliver(type, { shiftId: 'cccccccccccccccccccccccc' })
+    await getShifts([a, b], new Date())
+
+    expect(shiftCalls()).toHaveLength(2)
+    expect(askedIds(shiftCalls()[1] as unknown[]).sort()).toEqual([a, b])
+  })
+
+  it.each([
+    ['work_center.created', { workCenterId: a }],
+    ['work_center.updated', { workCenterId: a }],
+    ['work_center.archived', { workCenterId: a }],
+    ['work_center.reactivated', { workCenterId: a }],
+    ['work_center.deleted', { workCenterId: a }],
+    ['work_center.metric_composition.changed', { workCenterId: a }],
+    ['work_center.hierarchy.changed', { workCenterId: a }],
+    ['work_center.schedule.changed', { workCenterId: a }],
+    ['work_center.shift.created', { shiftId: 'cccccccccccccccccccccccc' }],
+    ['work_center.shift.updated', { shiftId: 'cccccccccccccccccccccccc' }],
+    ['work_center.shift.deleted', { shiftId: 'cccccccccccccccccccccccc' }],
+    ['work_center.operator.checked_in', { workCenterId: a }],
+  ])('%s deletes wc-ids:v1:active-physical; the next getActivePhysicalIds misses', async (type, data) => {
+    const idCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/work-centers/active-physical'))
+    await getActivePhysicalIds()
+    await getActivePhysicalIds()
+    expect(idCalls()).toHaveLength(1)
+
+    await deliver(type, data)
+    await getActivePhysicalIds()
+
+    expect(idCalls()).toHaveLength(2)
   })
 })

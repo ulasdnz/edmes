@@ -1,7 +1,8 @@
 import { buildAuthContextCacheKey } from '@mes/auth'
 import { runInContext } from '@mes/core'
 import { createStreamConsumer } from '@mes/events'
-import { sharedCacheDel } from '../lib/cache.js'
+import { cacheDel, cacheDelPattern, sharedCacheDel } from '../lib/cache.js'
+import { invalidateActivePhysicalIds } from '../lib/internal-api/work-center.client.js'
 import { logger } from '../lib/logger.js'
 import { streamClient } from '../lib/redis.js'
 import { handleRunModeSample } from '../modules/run-mode/run-mode.processor.js'
@@ -13,6 +14,16 @@ const CONSUMER_ID = `performance-${process.pid}`
 // Run-mode tags warned about as not binary, until one of their samples is binary again
 const notBinaryTags = new Set<string>()
 
+const syncWorkCenterEvent = async (data: { workCenterId: string }) => {
+  await invalidateActivePhysicalIds()
+  await syncWorkCenter(data.workCenterId)
+}
+
+const dropAllShifts = async () => {
+  await invalidateActivePhysicalIds()
+  await cacheDelPattern('shift:v1:*')
+}
+
 const streams = {
   'events.user': {
     'user.updated': async (data: { userId: string }) => {
@@ -23,20 +34,26 @@ const streams = {
       })
     },
   },
-  // Each one reads the work center from work-center, so the order they arrive in does not matter
+  // Each one reads the work center from work-center, so the order they arrive in does not matter.
+  // Every event of the stream, handled or not, drops the cached list of active physical work
+  // centers: whether a work center is in it is what most of them change
   'events.work_center': {
-    'work_center.created': async (data: { workCenterId: string }) =>
-      syncWorkCenter(data.workCenterId),
-    'work_center.updated': async (data: { workCenterId: string }) =>
-      syncWorkCenter(data.workCenterId),
-    'work_center.reactivated': async (data: { workCenterId: string }) =>
-      syncWorkCenter(data.workCenterId),
-    'work_center.archived': async (data: { workCenterId: string }) =>
-      syncWorkCenter(data.workCenterId),
-    'work_center.deleted': async (data: { workCenterId: string }) =>
-      syncWorkCenter(data.workCenterId),
-    'work_center.metric_composition.changed': async (data: { workCenterId: string }) =>
-      syncWorkCenter(data.workCenterId),
+    'work_center.created': syncWorkCenterEvent,
+    'work_center.updated': syncWorkCenterEvent,
+    'work_center.reactivated': syncWorkCenterEvent,
+    'work_center.archived': syncWorkCenterEvent,
+    'work_center.deleted': syncWorkCenterEvent,
+    'work_center.metric_composition.changed': syncWorkCenterEvent,
+    'work_center.schedule.changed': async (data: { workCenterId: string }) => {
+      await invalidateActivePhysicalIds()
+      await cacheDel(`shift:v1:${data.workCenterId}`)
+    },
+    // These two name a shift, not the work centers whose calendars use it
+    'work_center.shift.updated': dropAllShifts,
+    'work_center.shift.deleted': dropAllShifts,
+    '*': async () => {
+      await invalidateActivePhysicalIds()
+    },
   },
   'events.telemetry': {
     'tag.value.recorded': async (data: {

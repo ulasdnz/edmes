@@ -9,7 +9,7 @@ const { redis } = await vi.hoisted(async () => {
   return { redis }
 })
 
-import { cacheWrap, cacheWrapDedup } from './cache.js'
+import { cacheDelPattern, cacheGet, cacheSet, cacheWrap, cacheWrapDedup } from './cache.js'
 import { closeRedis, initRedis } from './redis.js'
 import { withRequestMetrics } from './request-metrics.js'
 
@@ -44,5 +44,20 @@ describe.each([
 
     expect(first.metrics.cacheMisses).toBe(1)
     expect(second.metrics.cacheMisses).toBe(1)
+  })
+})
+
+describe('cacheDelPattern', () => {
+  it('deletes the keys of the pattern through the key prefix of the client, and only those', async () => {
+    await cacheSet('pattern:v1:a', { n: 1 }, 60)
+    await cacheSet('pattern:v1:b', { n: 2 }, 60)
+    await cacheSet('pattern:other:c', { n: 3 }, 60)
+
+    const deleted = await cacheDelPattern('pattern:v1:*')
+
+    expect(deleted).toBe(2)
+    expect(await cacheGet('pattern:v1:a')).toBeNull()
+    expect(await cacheGet('pattern:v1:b')).toBeNull()
+    expect(await cacheGet('pattern:other:c')).toEqual({ n: 3 })
   })
 })

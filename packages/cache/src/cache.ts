@@ -57,11 +57,17 @@ export const setupCache = (redisClient: Redis, logger: Logger) => {
   const cacheDelPattern = async (pattern: string): Promise<number> => {
     try {
       let deleted = 0
-      const stream = redisClient.scanStream({ match: pattern, count: 100 })
+      // ioredis adds keyPrefix to the keys of a command but not to the SCAN pattern, and SCAN
+      // answers full keys, which del would prefix a second time
+      const prefix = redisClient.options.keyPrefix ?? ''
+      const stream = redisClient.scanStream({ match: `${prefix}${pattern}`, count: 100 })
 
       for await (const keys of stream) {
-        if ((keys as string[]).length > 0) {
-          deleted += await redisClient.del(...(keys as string[]))
+        const unprefixed = (keys as string[]).map(key =>
+          key.startsWith(prefix) ? key.slice(prefix.length) : key,
+        )
+        if (unprefixed.length > 0) {
+          deleted += await redisClient.del(...unprefixed)
         }
       }
 

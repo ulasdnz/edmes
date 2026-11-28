@@ -12,7 +12,10 @@ import { sharedCacheWrapDedup } from '../../lib/cache.js'
 import { httpLoggerMiddleware, logger, morganMiddleware } from '../../lib/logger.js'
 import { openApiDocument } from '../../lib/openapi/document.js'
 import { redisClient } from '../../lib/redis.js'
+import operatorsBatchRoutes from '../../modules/internal/operators-batch.routes.js'
 import runModeMonitorsRoutes from '../../modules/internal/run-mode-monitors.routes.js'
+import shiftsBatchRoutes from '../../modules/internal/shifts-batch.routes.js'
+import workCentersBatchRoutes from '../../modules/internal/work-centers-batch.routes.js'
 import operatorRoutes from '../../modules/operators/operators.routes.js'
 import scheduleRoutes from '../../modules/schedule/schedule.routes.js'
 import shiftRoutes from '../../modules/shift/shift.routes.js'
@@ -102,6 +105,9 @@ export const initExpress = async () => {
   // Internal-only routes mounted BEFORE shared routes so their specific paths
   // win over generic `:id` param routes (e.g. GET /work-centers/:id).
   internalRouter.use(runModeMonitorsRoutes)
+  internalRouter.use(workCentersBatchRoutes)
+  internalRouter.use(shiftsBatchRoutes)
+  internalRouter.use(operatorsBatchRoutes)
   mountSharedRoutes(internalRouter)
 
   app.use('/internal/v1', internalRouter)
