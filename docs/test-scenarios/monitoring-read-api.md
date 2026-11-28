@@ -213,7 +213,8 @@ Scope: telemetry window summaries and the batch read, the production, work-cente
 ### happy path
 - `POST /internal/v1/work-center-jobs:batch` answers `{ data: Record<id, { running: RunningJob | null; lastEndedAt: string | null }> }` as performance's `findWorkCenterJobs` parses it
 - `POST /internal/v1/job-order-windows:batch` with items `{ workCenterId, from, to }` → `{ data: Record<workCenterId, JobWindowWire[]> }`, each list equal to what the single job-order-windows route answers for the same work center and period
-- the windows batch reads all items with one query (`$or` of `{ workCenterId, overlap(from, to) }` clauses)
+- the windows batch reads all items with a fixed number of queries, whatever the number of items: one `$or` over the ended jobs hinted to `workCenterId_1_endTime_-1_ended` and one `$or` over the running jobs hinted to the running-job index, sent in parallel
+  - RESOLVED: two hinted queries instead of one `$or` (reason: on 438,000 jobs the single `$or` let MongoDB scan 70,083 keys to return 32 and kept a plan cached from a small collection; a hint fails loudly instead of degrading)
 
 ### constraints
 - the windows batch with 201 items or 0 items → 400
