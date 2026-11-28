@@ -82,8 +82,8 @@ const computeWindow = (
  *
  * Each window costs a constant number of index seeks, not a read of every sample in it: the
  * first and the last sample of the window, the reset samples (the partial index
- * `occurredAt_1_reset` holds only those) and the last sample at or before `from`, which is the
- * baseline when the first sample has no `prevValue`. All of them go to MongoDB in one aggregate
+ * `occurredAt_1_reset` holds only those) and, only when the first sample has no `prevValue`, the
+ * last sample at or before `from`, the baseline. All of them go to MongoDB in one aggregate
  * per tag: `$documents` lists the windows and a `$lookup` per read takes its bounds from the
  * window through `let`. `$expr` comparisons of a field with a constant use the index of the
  * `from` collection, and the plan is the same as the equivalent `find`s (the tests check
@@ -126,11 +126,34 @@ export const calculateProducedMulti = async (
       readOf('first', [inWindow, { $sort: { occurredAt: 1 } }, { $limit: 1 }]),
       readOf('last', [inWindow, { $sort: { occurredAt: -1 } }, { $limit: 1 }]),
       readOf('resets', [{ $match: { reset: true } }, inWindow, { $sort: { occurredAt: 1 } }]),
-      readOf('baseline', [
-        { $match: { $expr: { $lte: ['$occurredAt', '$$f'] } } },
-        { $sort: { occurredAt: -1 } },
-        { $limit: 1 },
-      ]),
+      // The window needs a baseline only when its first sample has no `prevValue`; the lookup
+      // matches nothing otherwise and reads no document
+      {
+        $set: {
+          needsBaseline: {
+            $and: [
+              { $gt: [{ $size: '$first' }, 0] },
+              { $eq: [{ $ifNull: [{ $arrayElemAt: ['$first.prevValue', 0] }, null] }, null] },
+            ],
+          },
+        },
+      },
+      {
+        $lookup: {
+          from: collection.collectionName,
+          let: { f: '$from', needed: '$needsBaseline' },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $and: ['$$needed', { $lte: ['$occurredAt', '$$f'] }] },
+              },
+            },
+            { $sort: { occurredAt: -1 } },
+            { $limit: 1 },
+          ],
+          as: 'baseline',
+        },
+      },
     ])
     .toArray()
 
@@ -140,14 +163,7 @@ export const calculateProducedMulti = async (
     }
     const { from, to } = windows[i]
     const firstDoc = first[0] ?? null
-    return computeWindow(
-      from,
-      to,
-      firstDoc,
-      last[0] ?? null,
-      resets,
-      firstDoc && firstDoc.prevValue == null ? (baseline[0] ?? null) : null,
-    )
+    return computeWindow(from, to, firstDoc, last[0] ?? null, resets, baseline[0] ?? null)
   })
 
   const total = results.reduce((sum, r) => sum + r.value, 0)

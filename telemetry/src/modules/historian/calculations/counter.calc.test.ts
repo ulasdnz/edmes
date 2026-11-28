@@ -309,20 +309,28 @@ describe('calculateProducedMulti cost', () => {
     expect(plan).toContain('occurredAt_1_reset')
   })
 
-  it('reads the baseline in the same command, whether or not the first sample carries a prevValue', async () => {
+  it('reads no baseline when the first sample of the window carries a prevValue, one when it does not', async () => {
     const points = costStream()
-    const tagId = await seedTag(buildStream(points))
-    const inside = { from: new Date(points[500].at), to: new Date(points[560].at) }
+    const samples = buildStream(points)
+    // The sample after points[500] has lost its predecessor, as after a gap the ingestion could
+    // not bridge: its window needs the last sample at or before `from` as baseline
+    samples[501] = { ...samples[501], prevValue: null, prevTs: null }
+    const tagId = await seedTag(samples)
+    const inside = { from: new Date(points[900].at), to: new Date(points[960].at) }
+    const noPrev = { from: new Date(points[500].at), to: new Date(points[560].at) }
     const atStart = { from: new Date(T0 - 10 * SECOND), to: new Date(points[60].at) }
 
     const withPrev = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [inside]))
-    const withoutPrev = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [atStart]))
+    const withoutPrev = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [noPrev]))
+    const beforeAll = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [atStart]))
 
-    // first, last and the baseline; before the first sample there is no baseline to read
-    expect(withPrev.operations).toHaveLength(1)
-    expect(withoutPrev.operations).toHaveLength(1)
-    expect(docsExamined(withPrev.operations)).toBe(3)
-    expect(docsExamined(withoutPrev.operations)).toBe(2)
+    // one command each; first and last, plus the baseline only for the window that needs it
+    for (const run of [withPrev, withoutPrev, beforeAll]) expect(run.operations).toHaveLength(1)
+    expect(docsExamined(withPrev.operations)).toBe(2)
+    expect(docsExamined(withoutPrev.operations)).toBe(3)
+    // its first sample has no prevValue but no sample precedes it either: the read finds nothing
+    expect(docsExamined(beforeAll.operations)).toBe(2)
+    expect(withoutPrev.result).toEqual(await calculateProducedMulti(tagId, [noPrev]))
   })
 })
 
