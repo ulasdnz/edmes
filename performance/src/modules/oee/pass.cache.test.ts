@@ -163,13 +163,14 @@ describe('getPasses', () => {
   })
 
   it('computes the passes again once their lifetime is over', async () => {
-    passTtlSeconds.live = 1
+    passTtlSeconds.live = 2
     const requests = seed(10).map(id => shiftRequest(id))
     await getPasses(requests, PARTS)
-    const key = storedKey(requests[0] as PassRequest, 'summary')
-    expect(await raw.exists(key)).toBe(1)
+    // Redis times each key's lifetime from its own SET, so the pipeline's keys expire one by one
+    const keys = requests.flatMap(r => PARTS.map(p => storedKey(r, p)))
+    expect(await raw.exists(...keys)).toBe(40)
 
-    await vi.waitFor(async () => expect(await raw.exists(key)).toBe(0), {
+    await vi.waitFor(async () => expect(await raw.exists(...keys)).toBe(0), {
       timeout: 5_000,
       interval: 100,
     })

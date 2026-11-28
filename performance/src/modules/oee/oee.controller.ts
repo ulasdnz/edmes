@@ -5,10 +5,16 @@ import { getSeries } from './oee.series.js'
 import { calculate } from './oee.service.js'
 import type { OeeQuery, OeeSeriesQuery } from './oee.validators.js'
 
+// The authenticated caller and the work centers it may see
+const callerOf = (req: Request) => ({
+  userId: req.user!.id,
+  workCenterIds: req.user!.workCenterIds,
+})
+
 export const getOee = async (req: Request, res: Response) => {
   const { workCenterId, range, from, to } = req.query as unknown as OeeQuery
   const started = performance.now()
-  const caller = { userId: req.user!.id, workCenterIds: req.user!.workCenterIds }
+  const caller = callerOf(req)
   const { result, metrics } = await withRequestMetrics(() =>
     calculate(
       range
@@ -29,12 +35,7 @@ export const getOeeSeries = async (req: Request, res: Response) => {
   const { workCenterId, range } = req.query as unknown as OeeSeriesQuery
   const started = performance.now()
   const { result, metrics } = await withRequestMetrics(() =>
-    getSeries({
-      workCenterId,
-      range,
-      userId: req.user!.id,
-      workCenterIds: req.user!.workCenterIds,
-    }),
+    getSeries({ workCenterId, range, ...callerOf(req) }),
   )
   logger.info('OEE series read', {
     event: 'oee.series.read',
