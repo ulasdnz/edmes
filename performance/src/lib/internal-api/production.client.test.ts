@@ -5,6 +5,7 @@ import * as productionClient from './production.client.js'
 const fetchMock = vi.fn()
 
 beforeEach(() => {
+  fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
 })
 
@@ -200,6 +201,221 @@ describe('findJobOrderRecordsBatch', () => {
         include: ['quantity_adjustments'],
       }),
     ).rejects.toMatchObject({ statusCode: 503, message: 'error.production_unreachable' })
+  })
+})
+
+const wcIds = (n: number) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(24, '0'))
+const bodyOf = (call: number) => JSON.parse(fetchMock.mock.calls[call]?.[1].body as string)
+const sizesOf = (key: 'items' | 'workCenterIds') =>
+  fetchMock.mock.calls.map(c => JSON.parse(c[1].body)[key].length)
+const ok = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ data }) })
+const unreachable = { statusCode: 503, message: 'error.production_unreachable' }
+
+describe('findWorkCenterJobs', () => {
+  it('sends 450 ids in 3 parallel calls of at most 200 and merges the answers', async () => {
+    const ids = wcIds(450)
+    const inFlight: number[] = []
+    let active = 0
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      active++
+      inFlight.push(active)
+      await Promise.resolve()
+      active--
+      const { workCenterIds } = JSON.parse(init.body) as { workCenterIds: string[] }
+      return ok(
+        Object.fromEntries(workCenterIds.map(id => [id, { running: null, lastEndedAt: null }])),
+      )
+    })
+
+    const result = await productionClient.findWorkCenterJobs(ids)
+
+    expect(sizesOf('workCenterIds')).toEqual([200, 200, 50])
+    expect(Math.max(...inFlight)).toBe(3)
+    expect(Object.keys(result).sort()).toEqual([...ids].sort())
+    const url = new URL(fetchMock.mock.calls[0]?.[0] as string)
+    expect(url.pathname).toBe('/internal/v1/work-center-jobs:batch')
+  })
+
+  it('parses the running job and the instants', async () => {
+    const [wc] = wcIds(1) as [string]
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        [wc]: {
+          running: {
+            jobOrderId: 'b'.repeat(24),
+            code: 'JO-1',
+            productId: 'c'.repeat(24),
+            productCode: 'P1',
+            productName: 'Bracket',
+            uom: 'pcs',
+            targetQuantity: 40,
+            plannedStartAt: '2026-10-28T05:00:00.000Z',
+            dueAt: null,
+            startTime: '2026-10-28T06:00:00.000Z',
+          },
+          lastEndedAt: '2026-10-27T10:00:00.000Z',
+        },
+      }),
+    )
+
+    const result = await productionClient.findWorkCenterJobs([wc])
+
+    expect(result[wc]).toEqual({
+      running: {
+        jobOrderId: 'b'.repeat(24),
+        code: 'JO-1',
+        productId: 'c'.repeat(24),
+        productCode: 'P1',
+        productName: 'Bracket',
+        uom: 'pcs',
+        targetQuantity: 40,
+        plannedStartAt: new Date('2026-10-28T05:00:00.000Z'),
+        dueAt: null,
+        startTime: new Date('2026-10-28T06:00:00.000Z'),
+      },
+      lastEndedAt: new Date('2026-10-27T10:00:00.000Z'),
+    })
+  })
+
+  it('calls nothing for no ids', async () => {
+    expect(await productionClient.findWorkCenterJobs([])).toEqual({})
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('fails the whole call when one chunk fails', async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok({}))
+      .mockResolvedValueOnce({ ok: false, status: 500 })
+      .mockResolvedValueOnce(ok({}))
+
+    await expect(productionClient.findWorkCenterJobs(wcIds(450))).rejects.toMatchObject(unreachable)
+  })
+
+  it('treats a 404 as production unreachable, not as no running jobs', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404 })
+
+    await expect(productionClient.findWorkCenterJobs(wcIds(1))).rejects.toMatchObject(unreachable)
+  })
+})
+
+describe('findJobWindowsBatch', () => {
+  const from = new Date('2026-10-01T00:00:00.000Z')
+  const to = new Date('2026-10-31T00:00:00.000Z')
+  const itemsOf = (n: number) => wcIds(n).map(workCenterId => ({ workCenterId, from, to }))
+
+  it('sends 450 items in 3 calls of at most 200 and merges the windows', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      const { items } = JSON.parse(init.body) as { items: Array<{ workCenterId: string }> }
+      return ok(Object.fromEntries(items.map(i => [i.workCenterId, []])))
+    })
+
+    const result = await productionClient.findJobWindowsBatch(itemsOf(450))
+
+    expect(sizesOf('items')).toEqual([200, 200, 50])
+    expect(Object.keys(result)).toHaveLength(450)
+    expect(bodyOf(0).items[0]).toEqual({
+      workCenterId: wcIds(1)[0],
+      from: from.toISOString(),
+      to: to.toISOString(),
+    })
+    expect(new URL(fetchMock.mock.calls[0]?.[0] as string).pathname).toBe(
+      '/internal/v1/job-order-windows:batch',
+    )
+  })
+
+  it('maps each window and ends a running job order at the end of its own range', async () => {
+    const [wc] = wcIds(1) as [string]
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        [wc]: [
+          {
+            _id: 'b'.repeat(24),
+            workCenterId: wc,
+            productId: 'c'.repeat(24),
+            startTime: '2026-10-02T06:00:00.000Z',
+            endTime: null,
+          },
+        ],
+      }),
+    )
+
+    const result = await productionClient.findJobWindowsBatch([{ workCenterId: wc, from, to }])
+
+    expect(result[wc]).toEqual([
+      {
+        jobOrderId: 'b'.repeat(24),
+        workCenterId: wc,
+        productId: 'c'.repeat(24),
+        start: new Date('2026-10-02T06:00:00.000Z'),
+        end: to,
+      },
+    ])
+  })
+
+  it('fails the whole call when one chunk fails', async () => {
+    fetchMock.mockResolvedValueOnce(ok({})).mockResolvedValueOnce({ ok: false, status: 500 })
+
+    await expect(productionClient.findJobWindowsBatch(itemsOf(201))).rejects.toMatchObject(
+      unreachable,
+    )
+  })
+
+  it('treats a 404 as production unreachable, not as no windows', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404 })
+
+    await expect(productionClient.findJobWindowsBatch(itemsOf(1))).rejects.toMatchObject(
+      unreachable,
+    )
+  })
+
+  it('calls nothing for no items', async () => {
+    expect(await productionClient.findJobWindowsBatch([])).toEqual({})
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('chunking of the existing batch reads', () => {
+  const day = {
+    from: new Date('2026-10-01T00:00:00.000Z'),
+    to: new Date('2026-10-02T00:00:00.000Z'),
+  }
+
+  it('splits product standard timelines at the 500 items the route accepts', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      const { items } = JSON.parse(init.body) as { items: Array<{ jobOrderId: string }> }
+      return ok({
+        items: items.map(i => ({ jobOrderId: i.jobOrderId, standards: [], qualityFlags: [] })),
+      })
+    })
+    const items = wcIds(1200).map(id => ({
+      jobOrderId: id,
+      workCenterId: id,
+      productId: id,
+      ...day,
+    }))
+
+    const result = await productionClient.findProductStandardTimelinesBatch(items)
+
+    expect(sizesOf('items')).toEqual([500, 500, 200])
+    expect(Object.keys(result)).toHaveLength(1200)
+  })
+
+  it('splits job order records at the 500 items the route accepts and merges both lists', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      const { items } = JSON.parse(init.body) as { items: Array<{ jobOrderId: string }> }
+      const byId = Object.fromEntries(items.map(i => [i.jobOrderId, []]))
+      return ok({ quantityAdjustmentsByJobOrderId: byId, scrapEntriesByJobOrderId: byId })
+    })
+    const items = wcIds(1200).map(jobOrderId => ({ jobOrderId, ...day }))
+
+    const result = await productionClient.findJobOrderRecordsBatch({
+      items,
+      include: ['quantity_adjustments', 'scrap_entries'],
+    })
+
+    expect(sizesOf('items')).toEqual([500, 500, 200])
+    expect(Object.keys(result.quantityAdjustmentsByJobOrderId)).toHaveLength(1200)
+    expect(Object.keys(result.scrapEntriesByJobOrderId)).toHaveLength(1200)
   })
 })
 

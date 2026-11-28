@@ -45,6 +45,16 @@ jobOrderSchema.index(
   { unique: true, partialFilterExpression: { startTime: { $type: 'date' }, endTime: null } },
 )
 
+// The last end of each work center is the first key of its group: a DISTINCT_SCAN reads one key per
+// work center, however many ended job orders it has
+jobOrderSchema.index(
+  { workCenterId: 1, endTime: -1 },
+  {
+    name: 'workCenterId_1_endTime_-1_ended',
+    partialFilterExpression: { endTime: { $type: 'date' } },
+  },
+)
+
 jobOrderSchema.set('toObject', {
   transform: (_doc: unknown, ret: Record<string, unknown>) => {
     delete ret.__v

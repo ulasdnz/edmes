@@ -52,6 +52,8 @@ function makeStubServers() {
     if (fn) return res.json({ data: fn(params) })
     res.json({ data: [] })
   })
+  prodApp.post('/internal/v1/job-order-windows:batch', (_req, res) => res.json({ data: {} }))
+  prodApp.post('/internal/v1/work-center-jobs:batch', (_req, res) => res.json({ data: {} }))
   prodApp.post('/internal/v1/product-standards/timelines:batch', (req, res) => {
     const fn = handlers.getProductStandardsBatch
     if (fn) return res.json({ data: fn(req.body) })
