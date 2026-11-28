@@ -30,10 +30,15 @@ const getCollectionName = (tagId: string) => `tag_samples_${tagId}`
 
 const historianCollectionInit = new Map<string, Promise<void>>()
 
-const initializeHistorianCollection = async (tagId: string): Promise<void> => {
+export const initializeHistorianCollection = async (tagId: string): Promise<void> => {
   const collectionName = getCollectionName(tagId)
   const collection = mongoose.connection.db!.collection(collectionName)
   await collection.createIndex({ occurredAt: 1 }, { name: 'occurredAt_1' })
+  // Counter summaries seek the reset samples; the index holds only those, so it stays tiny
+  await collection.createIndex(
+    { occurredAt: 1 },
+    { name: 'occurredAt_1_reset', partialFilterExpression: { reset: true } },
+  )
 }
 
 const ensureHistorianCollectionInitialized = async (tagId: string): Promise<void> => {
