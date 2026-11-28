@@ -2,6 +2,7 @@ import { buildAuthContextCacheKey } from '@mes/auth'
 import { runInContext } from '@mes/core'
 import { createStreamConsumer } from '@mes/events'
 import { cacheDel, cacheDelPattern, sharedCacheDel } from '../lib/cache.js'
+import { invalidateUserName } from '../lib/internal-api/user.client.js'
 import { invalidateActivePhysicalIds } from '../lib/internal-api/work-center.client.js'
 import { logger } from '../lib/logger.js'
 import { streamClient } from '../lib/redis.js'
@@ -24,15 +25,20 @@ const dropAllShifts = async () => {
   await cacheDelPattern('shift:v1:*')
 }
 
+// The auth context and the cached display name both follow the user record
+const dropUserCaches = async (data: { userId: string }) => {
+  await sharedCacheDel(buildAuthContextCacheKey(data.userId))
+  await invalidateUserName(data.userId)
+  logger.debug('Invalidated auth context and name caches', {
+    event: 'cache.auth_context.invalidated',
+    userId: data.userId,
+  })
+}
+
 const streams = {
   'events.user': {
-    'user.updated': async (data: { userId: string }) => {
-      await sharedCacheDel(buildAuthContextCacheKey(data.userId))
-      logger.debug('Invalidated auth context cache', {
-        event: 'cache.auth_context.invalidated',
-        userId: data.userId,
-      })
-    },
+    'user.updated': dropUserCaches,
+    'user.deleted': dropUserCaches,
   },
   // Each one reads the work center from work-center, so the order they arrive in does not matter.
   // Every event of the stream, handled or not, drops the cached list of active physical work
