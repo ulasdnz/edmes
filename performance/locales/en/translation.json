@@ -31,6 +31,10 @@
     "debounce_not_below_micro_stop": "The run-mode debounce must be shorter than the micro stop threshold. Set the threshold to 0 to turn micro stops off.",
     "debounce_not_below_micro_stop_on_work_centers": "This debounce reaches the micro stop threshold of work centers that set their own threshold: {{workCenters}}. Change those work centers first."
   },
+  "monitoring": {
+    "section_unavailable": "This information cannot be loaded right now. Please try again shortly.",
+    "no_context": "No shift is running on this work center right now."
+  },
   "diagnostic": {
     "no_job_order_in_range": "No job order found in the requested time range",
     "overlapping_stop_records_clipped": "Overlapping stop records were clipped",

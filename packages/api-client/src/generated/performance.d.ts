@@ -431,6 +431,178 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/monitoring/work-centers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The asked sections of many work centers over their current shift
+         * @description Covers the caller work centers only, physical ones. A section not asked is absent; one asked that failed, that the caller may not read, or that has no current shift is null with an entry in errors. Sections and their permissions: state and stops readUnplannedStops and readPlannedStops; shift readSchedules; job readJobOrders; production readJobOrders and readProductionAdjustments; operators readOperators; oee and oeePrevious readOee; timeline readJobOrders, readUnplannedStops and readPlannedStops; signal readEdgeDevices.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see. */
+                    workCenterIds?: string;
+                    /** @description Comma-separated sections of state, shift, job, production, stops, operators, oee, oeePrevious, timeline, signal. Default state,job. */
+                    include?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One entry per answered work center, in the order asked */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: {
+                                workCenterId: string;
+                                code: string | null;
+                                name: string | null;
+                                state?: {
+                                    /** @enum {string} */
+                                    value: "running" | "unplanned_stop" | "planned_stop" | "idle";
+                                    since: string | null;
+                                    asOf: string;
+                                } | null;
+                                shift?: {
+                                    shiftId: string;
+                                    name: string;
+                                    startedAt: string;
+                                    endsAt: string;
+                                } | null;
+                                job?: {
+                                    jobOrderId: string;
+                                    code: string;
+                                    productId: string;
+                                    productCode: string | null;
+                                    productName: string | null;
+                                    uom: string | null;
+                                    targetQuantity: number;
+                                    plannedStartAt: string | null;
+                                    dueAt: string | null;
+                                    startTime: string;
+                                } | null;
+                                production?: {
+                                    produced: number;
+                                    good: number;
+                                    scrap: number;
+                                    adjustments: number;
+                                    expected: number;
+                                    plannedSeconds: number;
+                                    jobProduced: number | null;
+                                    pace: ("on_pace" | "behind" | "not_started") | null;
+                                    speed: {
+                                        value: number;
+                                        occurredAt: string;
+                                    } | null;
+                                    asOf: string;
+                                } | null;
+                                stops?: {
+                                    unplanned: {
+                                        unplannedStopId: string;
+                                        reasonId: string | null;
+                                        reasonName: string | null;
+                                        /** @enum {string} */
+                                        source: "run_mode" | "manual";
+                                        startAt: string;
+                                    } | null;
+                                    planned: {
+                                        plannedStopId: string;
+                                        reasonId: string;
+                                        reasonName: string | null;
+                                        /** @enum {string} */
+                                        source: "manual" | "scheduled" | "converted" | "template";
+                                        startedAt: string;
+                                        plannedEndAt: string;
+                                    } | null;
+                                } | null;
+                                operators?: {
+                                    operatorId: string;
+                                    name: string | null;
+                                    checkedInAt: string;
+                                }[] | null;
+                                oee?: {
+                                    /** @enum {string} */
+                                    status: "ok" | "no_context" | "not_calculable";
+                                    oee: number;
+                                    availability: number;
+                                    productivity: number;
+                                    quality: number;
+                                    asOf: string;
+                                } | null;
+                                oeePrevious?: {
+                                    /** @enum {string} */
+                                    status: "ok" | "no_context" | "not_calculable";
+                                    oee: number;
+                                    availability: number;
+                                    productivity: number;
+                                    quality: number;
+                                    from: string;
+                                    to: string;
+                                } | null;
+                                timeline?: {
+                                    /** @enum {string} */
+                                    kind: "running" | "unplanned_stop" | "planned_stop" | "idle";
+                                    from: string;
+                                    to: string;
+                                    reasonId: string | null;
+                                    jobOrderId: string | null;
+                                }[] | null;
+                                signal?: ("receiving" | "not_receiving") | null;
+                                errors: {
+                                    /** @enum {string} */
+                                    section: "state" | "shift" | "job" | "production" | "stops" | "operators" | "oee" | "oeePrevious" | "timeline" | "signal";
+                                    /** @enum {string} */
+                                    code: "monitoring.section_unavailable" | "auth.insufficient_permissions" | "monitoring.no_context";
+                                    message: string;
+                                }[];
+                            }[];
+                            meta: {
+                                serverTime: string;
+                                shifts?: {
+                                    shiftId: string;
+                                    name: string;
+                                    startedAt: string;
+                                    endsAt: string;
+                                    workCenterCount: number;
+                                }[] | null;
+                            };
+                        };
+                    };
+                };
+                /** @description A malformed work center id or an unknown section */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The work center snapshots cannot be read */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {

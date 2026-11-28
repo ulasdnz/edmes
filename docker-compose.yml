@@ -351,7 +351,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=mes_network"
-      - "traefik.http.routers.performance.rule=PathPrefix(`/api/v1/oee`) || PathPrefix(`/api/v1/reasons`) || PathPrefix(`/api/v1/planned-stops`) || PathPrefix(`/api/v1/planned-stop-templates`) || PathPrefix(`/api/v1/planned-stop-schedules`) || PathPrefix(`/api/v1/unplanned-stops`) || PathPrefix(`/api/v1/performance-policies`)"
+      - "traefik.http.routers.performance.rule=PathPrefix(`/api/v1/oee`) || PathPrefix(`/api/v1/reasons`) || PathPrefix(`/api/v1/planned-stops`) || PathPrefix(`/api/v1/planned-stop-templates`) || PathPrefix(`/api/v1/planned-stop-schedules`) || PathPrefix(`/api/v1/unplanned-stops`) || PathPrefix(`/api/v1/performance-policies`) || PathPrefix(`/api/v1/monitoring`)"
       - "traefik.http.routers.performance.entrypoints=web"
       - "traefik.http.routers.performance.priority=5"
       - "traefik.http.routers.performance.middlewares=global-compress@docker,secure-headers@docker,rate-limit@docker,body-limit@docker"

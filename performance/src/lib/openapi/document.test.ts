@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { openApiDocument } from './document.js'
 
-type Schema = { properties?: Record<string, Schema>; anyOf?: Schema[]; type?: string }
+type Schema = {
+  properties?: Record<string, Schema>
+  anyOf?: Schema[]
+  type?: string
+  items?: Schema
+  required?: string[]
+}
 type Operation = {
   parameters?: Array<{ name: string; required?: boolean }>
   responses: Record<string, { content?: Record<string, { schema: Schema }> }>
@@ -41,5 +47,31 @@ describe('performance service openapi document', () => {
       'total',
       'buckets',
     ])
+  })
+
+  it('documents GET /monitoring/work-centers with its two query parameters, each section optional and nullable', () => {
+    const doc = openApiDocument as Doc
+    const operation = doc.paths['/monitoring/work-centers']?.get
+    expect(operation?.parameters?.map(p => [p.name, p.required ?? false])).toEqual([
+      ['workCenterIds', false],
+      ['include', false],
+    ])
+    const row = dataOf('/monitoring/work-centers')?.items
+    const sections = [
+      'state',
+      'shift',
+      'job',
+      'production',
+      'stops',
+      'operators',
+      'oee',
+      'oeePrevious',
+      'timeline',
+      'signal',
+    ]
+    expect(row?.required).toEqual(['workCenterId', 'code', 'name', 'errors'])
+    for (const section of sections) {
+      expect(row?.properties?.[section]?.anyOf, section).toContainEqual({ type: 'null' })
+    }
   })
 })

@@ -15,14 +15,39 @@ export type RawJob = {
 
 type RawOccurrence = { shiftId: string; name: string; startedAt: string; endsAt: string }
 
+// The running job order as production's work-center-jobs batch answers it
+export type RawRunning = {
+  jobOrderId: string
+  code: string
+  productId: string
+  productCode: string | null
+  productName: string | null
+  uom: string | null
+  targetQuantity: number
+  plannedStartAt: string | null
+  dueAt: string | null
+  startTime: string
+}
+
 export type FloorWorkCenter = {
   snapshot: Record<string, unknown>
   jobs: RawJob[]
   shifts?: { current: RawOccurrence | null; previous: RawOccurrence | null }
+  // What the work-center-jobs batch answers; none running and no last end when not set
+  running?: RawRunning | null
+  lastEndedAt?: string | null
+  // The open check-ins, newest first
+  operators?: Array<{ operatorId: string; checkedInAt: string }>
 }
 
 type SummaryWire = { from: string; to: string }
-type SummaryItemWire = { tagId: string; produced?: SummaryWire[]; speed?: SummaryWire[] }
+type SummaryItemWire = {
+  tagId: string
+  produced?: SummaryWire[]
+  speed?: SummaryWire[]
+  latest?: true
+  device?: true
+}
 
 export const MIN = 60_000
 // Every job's standard: this many parts a minute, one part per count
@@ -37,6 +62,18 @@ export interface Floor {
   failing: Map<string, number>
   // While set, every answer waits for it
   gate: Promise<void> | null
+  // The scrap entries and quantity adjustments of each job order; none when not listed
+  records: Map<string, { scrap: unknown[]; adjustments: unknown[] }>
+  // The latest value of each speed tag, and the steady speed of its windows
+  speeds: Map<string, { value: number; occurredAt: string }>
+  // The edge device status of each tag; a tag not listed has no device
+  devices: Map<string, 'online' | 'offline' | 'unknown'>
+  // Tags answered with this item error instead of their summaries
+  tagErrors: Map<string, string>
+  // The users user-service knows; any other id is unknown
+  users: Map<string, { name: string; surname: string }>
+  // The standards of a job order in place of the steady IDEAL_PER_MINUTE one
+  standards: Map<string, Array<{ validFrom: string; idealOutputPerMinute: number }>>
 }
 
 export const oid = () => new Types.ObjectId().toHexString()
@@ -60,8 +97,13 @@ export const rawJob = (workCenterId: string, startTime: Date, endTime: Date | nu
   endTime: endTime?.toISOString() ?? null,
 })
 
-export const occurrence = (startedAt: Date, endsAt: Date, name = 'Morning'): RawOccurrence => ({
-  shiftId: 'ffffffffffffffffffffffff',
+export const occurrence = (
+  startedAt: Date,
+  endsAt: Date,
+  name = 'Morning',
+  shiftId = 'ffffffffffffffffffffffff',
+): RawOccurrence => ({
+  shiftId,
   name,
   startedAt: startedAt.toISOString(),
   endsAt: endsAt.toISOString(),
@@ -97,36 +139,54 @@ function answer(floor: Floor, path: string, body: Record<string, unknown>): unkn
           ),
         ]),
       )
+    case '/internal/v1/work-centers/active-physical':
+      return [...floor.workCenters]
+        .filter(([, wc]) => wc.snapshot.type === 'physical' && wc.snapshot.status === 'active')
+        .map(([id]) => id)
+    case '/internal/v1/operators/active:batch':
+      return Object.fromEntries(
+        (body.workCenterIds as string[]).map(id => [
+          id,
+          floor.workCenters.get(id)?.operators ?? [],
+        ]),
+      )
+    case '/internal/v1/users/names:batch':
+      return Object.fromEntries((body.ids as string[]).map(id => [id, floor.users.get(id) ?? null]))
     case '/internal/v1/work-center-jobs:batch':
       return Object.fromEntries(
-        (body.workCenterIds as string[]).map(id => [id, { running: null, lastEndedAt: null }]),
+        (body.workCenterIds as string[]).map(id => {
+          const wc = floor.workCenters.get(id)
+          return [id, { running: wc?.running ?? null, lastEndedAt: wc?.lastEndedAt ?? null }]
+        }),
       )
     case '/internal/v1/product-standards/timelines:batch':
       return {
         items: (body.items as Array<{ jobOrderId: string }>).map(i => ({
           jobOrderId: i.jobOrderId,
-          standards: [
-            {
-              _id: 'std',
-              validFrom: '2025-01-01T00:00:00.000Z',
-              idealOutputPerMinute: IDEAL_PER_MINUTE,
-              counterMultiplier: 1,
-              idealSpeed: null,
-            },
-          ],
+          standards: (
+            floor.standards.get(i.jobOrderId) ?? [
+              { validFrom: '2025-01-01T00:00:00.000Z', idealOutputPerMinute: IDEAL_PER_MINUTE },
+            ]
+          ).map((s, n) => ({ _id: `std-${n}`, counterMultiplier: 1, idealSpeed: null, ...s })),
           qualityFlags: [],
         })),
       }
     case '/internal/v1/job-order-records:batch': {
       const ids = (body.items as Array<{ jobOrderId: string }>).map(i => i.jobOrderId)
       return {
-        quantityAdjustmentsByJobOrderId: Object.fromEntries(ids.map(id => [id, []])),
-        scrapEntriesByJobOrderId: Object.fromEntries(ids.map(id => [id, []])),
+        quantityAdjustmentsByJobOrderId: Object.fromEntries(
+          ids.map(id => [id, floor.records.get(id)?.adjustments ?? []]),
+        ),
+        scrapEntriesByJobOrderId: Object.fromEntries(
+          ids.map(id => [id, floor.records.get(id)?.scrap ?? []]),
+        ),
       }
     }
     case '/internal/v1/historian/summaries:batch':
       return Object.fromEntries(
         (body.items as SummaryItemWire[]).map(item => {
+          const code = floor.tagErrors.get(item.tagId)
+          if (code) return [item.tagId, { error: { code } }]
           const rate = floor.countsPerMinute.get(item.tagId) ?? IDEAL_PER_MINUTE
           const windows = (item.produced ?? []).map(w => ({
             from: w.from,
@@ -134,10 +194,30 @@ function answer(floor: Floor, path: string, body: Record<string, unknown>): unkn
             value: rate * minutesOf(w),
             qualityFlags: [],
           }))
-          return [
-            item.tagId,
-            { produced: { windows, total: windows.reduce((s, w) => s + w.value, 0) } },
-          ]
+          const answer: Record<string, unknown> = {
+            produced: { windows, total: windows.reduce((s, w) => s + w.value, 0) },
+          }
+          const speed = floor.speeds.get(item.tagId)?.value ?? 0
+          if (item.speed) {
+            const speedWindows = item.speed.map(w => ({
+              from: w.from,
+              to: w.to,
+              durationMs: minutesOf(w) * MIN,
+              timeWeightedAverage: speed,
+              valueArea: speed * minutesOf(w) * MIN,
+              sampleCount: 1,
+            }))
+            answer.speed = {
+              windows: speedWindows,
+              total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 },
+            }
+          }
+          if (item.latest) answer.latest = floor.speeds.get(item.tagId) ?? null
+          if (item.device) {
+            const status = floor.devices.get(item.tagId)
+            answer.device = status ? { status } : null
+          }
+          return [item.tagId, answer]
         }),
       )
     default:
@@ -153,6 +233,12 @@ export function stubFloor(): Floor {
     countsPerMinute: new Map(),
     failing: new Map(),
     gate: null,
+    records: new Map(),
+    speeds: new Map(),
+    devices: new Map(),
+    tagErrors: new Map(),
+    users: new Map(),
+    standards: new Map(),
   }
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname

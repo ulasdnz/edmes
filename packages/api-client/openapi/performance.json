@@ -1456,6 +1456,711 @@
           }
         }
       }
+    },
+    "/monitoring/work-centers": {
+      "get": {
+        "tags": [
+          "Monitoring"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "The asked sections of many work centers over their current shift",
+        "description": "Covers the caller work centers only, physical ones. A section not asked is absent; one asked that failed, that the caller may not read, or that has no current shift is null with an entry in errors. Sections and their permissions: state and stops readUnplannedStops and readPlannedStops; shift readSchedules; job readJobOrders; production readJobOrders and readProductionAdjustments; operators readOperators; oee and oeePrevious readOee; timeline readJobOrders, readUnplannedStops and readPlannedStops; signal readEdgeDevices.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "workCenterIds",
+            "schema": {
+              "description": "Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see.",
+              "type": "string"
+            },
+            "description": "Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see."
+          },
+          {
+            "in": "query",
+            "name": "include",
+            "schema": {
+              "description": "Comma-separated sections of state, shift, job, production, stops, operators, oee, oeePrevious, timeline, signal. Default state,job.",
+              "type": "string"
+            },
+            "description": "Comma-separated sections of state, shift, job, production, stops, operators, oee, oeePrevious, timeline, signal. Default state,job."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One entry per answered work center, in the order asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "workCenterId": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "value": {
+                                    "type": "string",
+                                    "enum": [
+                                      "running",
+                                      "unplanned_stop",
+                                      "planned_stop",
+                                      "idle"
+                                    ]
+                                  },
+                                  "since": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "asOf": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "value",
+                                  "since",
+                                  "asOf"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "shift": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "shiftId": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "startedAt": {
+                                    "type": "string"
+                                  },
+                                  "endsAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "shiftId",
+                                  "name",
+                                  "startedAt",
+                                  "endsAt"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "job": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "jobOrderId": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "productId": {
+                                    "type": "string"
+                                  },
+                                  "productCode": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "productName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "uom": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "targetQuantity": {
+                                    "type": "number"
+                                  },
+                                  "plannedStartAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "dueAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "startTime": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "jobOrderId",
+                                  "code",
+                                  "productId",
+                                  "productCode",
+                                  "productName",
+                                  "uom",
+                                  "targetQuantity",
+                                  "plannedStartAt",
+                                  "dueAt",
+                                  "startTime"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "production": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "produced": {
+                                    "type": "number"
+                                  },
+                                  "good": {
+                                    "type": "number"
+                                  },
+                                  "scrap": {
+                                    "type": "number"
+                                  },
+                                  "adjustments": {
+                                    "type": "number"
+                                  },
+                                  "expected": {
+                                    "type": "number"
+                                  },
+                                  "plannedSeconds": {
+                                    "type": "number"
+                                  },
+                                  "jobProduced": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "pace": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "on_pace",
+                                          "behind",
+                                          "not_started"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "speed": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "value": {
+                                            "type": "number"
+                                          },
+                                          "occurredAt": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "value",
+                                          "occurredAt"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "asOf": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "produced",
+                                  "good",
+                                  "scrap",
+                                  "adjustments",
+                                  "expected",
+                                  "plannedSeconds",
+                                  "jobProduced",
+                                  "pace",
+                                  "speed",
+                                  "asOf"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "stops": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "unplanned": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "unplannedStopId": {
+                                            "type": "string"
+                                          },
+                                          "reasonId": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          },
+                                          "reasonName": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          },
+                                          "source": {
+                                            "type": "string",
+                                            "enum": [
+                                              "run_mode",
+                                              "manual"
+                                            ]
+                                          },
+                                          "startAt": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "unplannedStopId",
+                                          "reasonId",
+                                          "reasonName",
+                                          "source",
+                                          "startAt"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "planned": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "plannedStopId": {
+                                            "type": "string"
+                                          },
+                                          "reasonId": {
+                                            "type": "string"
+                                          },
+                                          "reasonName": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          },
+                                          "source": {
+                                            "type": "string",
+                                            "enum": [
+                                              "manual",
+                                              "scheduled",
+                                              "converted",
+                                              "template"
+                                            ]
+                                          },
+                                          "startedAt": {
+                                            "type": "string"
+                                          },
+                                          "plannedEndAt": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "plannedStopId",
+                                          "reasonId",
+                                          "reasonName",
+                                          "source",
+                                          "startedAt",
+                                          "plannedEndAt"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "unplanned",
+                                  "planned"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "operators": {
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "operatorId": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "checkedInAt": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "operatorId",
+                                    "name",
+                                    "checkedInAt"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "oee": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ok",
+                                      "no_context",
+                                      "not_calculable"
+                                    ]
+                                  },
+                                  "oee": {
+                                    "type": "number"
+                                  },
+                                  "availability": {
+                                    "type": "number"
+                                  },
+                                  "productivity": {
+                                    "type": "number"
+                                  },
+                                  "quality": {
+                                    "type": "number"
+                                  },
+                                  "asOf": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "status",
+                                  "oee",
+                                  "availability",
+                                  "productivity",
+                                  "quality",
+                                  "asOf"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "oeePrevious": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ok",
+                                      "no_context",
+                                      "not_calculable"
+                                    ]
+                                  },
+                                  "oee": {
+                                    "type": "number"
+                                  },
+                                  "availability": {
+                                    "type": "number"
+                                  },
+                                  "productivity": {
+                                    "type": "number"
+                                  },
+                                  "quality": {
+                                    "type": "number"
+                                  },
+                                  "from": {
+                                    "type": "string"
+                                  },
+                                  "to": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "status",
+                                  "oee",
+                                  "availability",
+                                  "productivity",
+                                  "quality",
+                                  "from",
+                                  "to"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "timeline": {
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "running",
+                                        "unplanned_stop",
+                                        "planned_stop",
+                                        "idle"
+                                      ]
+                                    },
+                                    "from": {
+                                      "type": "string"
+                                    },
+                                    "to": {
+                                      "type": "string"
+                                    },
+                                    "reasonId": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "jobOrderId": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "from",
+                                    "to",
+                                    "reasonId",
+                                    "jobOrderId"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "signal": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "receiving",
+                                  "not_receiving"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "errors": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "section": {
+                                  "type": "string",
+                                  "enum": [
+                                    "state",
+                                    "shift",
+                                    "job",
+                                    "production",
+                                    "stops",
+                                    "operators",
+                                    "oee",
+                                    "oeePrevious",
+                                    "timeline",
+                                    "signal"
+                                  ]
+                                },
+                                "code": {
+                                  "type": "string",
+                                  "enum": [
+                                    "monitoring.section_unavailable",
+                                    "auth.insufficient_permissions",
+                                    "monitoring.no_context"
+                                  ]
+                                },
+                                "message": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "section",
+                                "code",
+                                "message"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "workCenterId",
+                          "code",
+                          "name",
+                          "errors"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "serverTime": {
+                          "type": "string"
+                        },
+                        "shifts": {
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "shiftId": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "startedAt": {
+                                    "type": "string"
+                                  },
+                                  "endsAt": {
+                                    "type": "string"
+                                  },
+                                  "workCenterCount": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "shiftId",
+                                  "name",
+                                  "startedAt",
+                                  "endsAt",
+                                  "workCenterCount"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "serverTime"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed work center id or an unknown section"
+          },
+          "503": {
+            "description": "The work center snapshots cannot be read"
+          }
+        }
+      }
     }
   },
   "components": {
