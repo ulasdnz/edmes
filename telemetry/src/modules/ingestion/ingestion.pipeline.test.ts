@@ -6,6 +6,7 @@ import { streamClient } from '../../lib/redis.js'
 import type { ITag } from '../tag/tag.model.js'
 import { getHistorianCollection } from './historian.repository.js'
 import { ingestValue } from './ingestion.pipeline.js'
+import { predecessorDelete } from './predecessor-cache.js'
 
 // Telemetry publishes on its stream client, which reads REDIS_URL when its module loads, so Redis
 // runs before the imports above are evaluated
@@ -112,6 +113,86 @@ describe('ingestValue with concurrent samples for the same tag', () => {
       value: { applied: true, reason: 'history_inserted' },
     })
     expect(await storedSamples(tag)).toMatchObject([{ value: 6, prevValue: null }])
+  })
+})
+
+describe('the cumArea and seq a speed sample stores', () => {
+  const chain = async (tag: ITag) =>
+    (await storedSamples(tag)).map(({ value, cumArea, seq }) => ({ value, cumArea, seq }))
+
+  it('starts at 0 and 1, then adds value times milliseconds and counts up', async () => {
+    const tag = makeTag('speed')
+
+    await ingestValue(tag, 10, at(0))
+    await ingestValue(tag, 20, at(1))
+    await ingestValue(tag, 5, at(3))
+
+    expect(await chain(tag)).toEqual([
+      { value: 10, cumArea: 0, seq: 1 },
+      { value: 20, cumArea: 10_000, seq: 2 },
+      { value: 5, cumArea: 50_000, seq: 3 },
+    ])
+  })
+
+  it('does not advance them for a sample dropped as same_value', async () => {
+    const tag = makeTag('speed')
+
+    await ingestValue(tag, 10, at(0))
+    expect(await ingestValue(tag, 10, at(2))).toEqual({ applied: false, reason: 'same_value' })
+    await ingestValue(tag, 20, at(4))
+
+    expect(await chain(tag)).toEqual([
+      { value: 10, cumArea: 0, seq: 1 },
+      { value: 20, cumArea: 40_000, seq: 2 },
+    ])
+  })
+
+  it('continues the chain after a restart, from the last stored document', async () => {
+    const tag = makeTag('speed')
+    const tagId = tag._id.toString()
+
+    await ingestValue(tag, 10, at(0))
+    await ingestValue(tag, 20, at(1))
+    // A restart empties the predecessor cache; the next sample reloads it from MongoDB
+    predecessorDelete(tagId)
+    await ingestValue(tag, 5, at(3))
+    predecessorDelete(tagId)
+    await ingestValue(tag, 7, at(4))
+
+    expect(await chain(tag)).toEqual([
+      { value: 10, cumArea: 0, seq: 1 },
+      { value: 20, cumArea: 10_000, seq: 2 },
+      { value: 5, cumArea: 50_000, seq: 3 },
+      { value: 7, cumArea: 55_000, seq: 4 },
+    ])
+  })
+
+  it('leaves them unchanged when an out-of-order sample is rejected', async () => {
+    const tag = makeTag('speed')
+
+    await ingestValue(tag, 10, at(0))
+    await ingestValue(tag, 20, at(5))
+    expect(await ingestValue(tag, 99, at(2))).toEqual({ applied: false, reason: 'out_of_order' })
+    expect(await ingestValue(tag, 99, at(5))).toEqual({ applied: false, reason: 'out_of_order' })
+    await ingestValue(tag, 30, at(6))
+
+    expect(await chain(tag)).toEqual([
+      { value: 10, cumArea: 0, seq: 1 },
+      { value: 20, cumArea: 50_000, seq: 2 },
+      { value: 30, cumArea: 70_000, seq: 3 },
+    ])
+  })
+
+  it('stores neither field for a counter or a binary sample', async () => {
+    for (const behavior of ['counter', 'binary'] as const) {
+      const tag = makeTag(behavior)
+      await ingestValue(tag, 1, at(0))
+      await ingestValue(tag, 0, at(1))
+      for (const sample of await storedSamples(tag)) {
+        expect(sample).not.toHaveProperty('cumArea')
+        expect(sample).not.toHaveProperty('seq')
+      }
+    }
   })
 })
 

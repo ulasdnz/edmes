@@ -7,6 +7,8 @@ export interface PredecessorEntry {
   prevTs: Date | null
   prev2Value?: number | null
   prev2Ts?: Date | null
+  cumArea?: number
+  seq?: number
 }
 
 const cache = new Map<string, PredecessorEntry>()
@@ -43,6 +45,11 @@ export const predecessorLoad = async (
   if (behavior === 'counter') {
     entry.prev2Value = (lastDoc.prev2Value as number) ?? null
     entry.prev2Ts = (lastDoc.prev2Ts as Date) ?? null
+  }
+
+  if (behavior === 'speed') {
+    entry.cumArea = lastDoc.cumArea as number
+    entry.seq = lastDoc.seq as number
   }
 
   cache.set(tagId, entry)

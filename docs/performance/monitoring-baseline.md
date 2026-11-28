@@ -107,6 +107,29 @@ Run on the same machine, with this task's request counters in the performance im
 
 After Tasks 2 and 3 this run is repeated; the result must be no worse.
 
+## After, ingestion
+
+`pnpm test:capacity` repeated after Task 3 (speed samples store `cumArea` and `seq`), same machine and
+defaults. Passed (2,712 s). Counter samples and transitions are counted per run, so their totals differ.
+
+| Measure | Before | After Task 3 |
+|---|---|---|
+| Queued messages after the outage | 903,804 (908,500 published) | 902,886 (906,500 published) |
+| Broker store | 135,570,928 B | 136,999,976 B (150.0 B per queued message) |
+| Persistence save | 2.22 s, 256,560,650 B | 0.84 s, 259,263,434 B |
+| Telemetry stored the backlog within | 685 s, 1,338 samples/s | 519 s, 1,710 samples/s |
+| Telemetry caught up from the reconnect | 1,078 s | 745 s |
+| Telemetry peak memory (RSS) while it caught up | 93 MB docker stats (143 MiB) | 94 MB docker stats (148 MiB) |
+| Telemetry peak CPU while it caught up | 0.61 cores | 0.65 cores |
+| Performance peak memory / CPU | 68 MB / 0.31 cores | 69 MB / 0.33 cores |
+| Performance peak lag behind `events.telemetry` | 2,963 entries | 4,324 entries |
+| Counter samples lost | 0 of 1,322,100 | 0 of 1,170,450 |
+| Run-mode transitions lost | 0 of 212 | 0 of 194 |
+| Dropped-message counter, session-lost logs | 0, 0 | 0, 0 |
+| Error lines in any service | 0 | 0 |
+
+The run was not repeated for a spread, so the differences between the two columns are one run each.
+
 ## After
 
 Filled in when the monitoring read API is accepted.

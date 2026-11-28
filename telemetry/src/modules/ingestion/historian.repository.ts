@@ -15,6 +15,10 @@ export interface SpeedSample {
   value: number
   prevValue: number | null
   prevTs: Date | null
+  // value x milliseconds from the tag's first stored sample to this one, 0 for the first
+  cumArea: number
+  // 1 for the tag's first stored sample, then one more for each
+  seq: number
 }
 
 export interface BinarySample {
