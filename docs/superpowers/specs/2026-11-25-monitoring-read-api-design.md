@@ -263,6 +263,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
   - availability: `{ plannedMs, runMs, downtimeMs, excludedStopMs }`;
   - productivity: `{ actualOutput, idealOutput, jobs: [{ jobOrderId, runMs, ratio, actualOutput, idealOutput }] }`;
   - quality: `{ total, good, oeeScrap, excludedScrap }`.
+- A virtual work center's figures follow its rule (owner, 2026-11-28): under `primary_work_center` they are the primary contributor's figures; under `average` and `weighted` they are `null`, in the total and in every bucket, because those ratios do not sum from figures and a shown figure must match the shown ratio.
 - These figures are calculated today and then dropped, and the percentages are rounded to whole numbers (`toPercentage`, `oee.service.ts:68`). The OEE analysis screen shows 78.2% and "Run time 4 h 02 min of 4 h 24 min scheduled", so both changes cost nothing and are needed there. There is no flag: the figures are small and always calculated anyway, and a flag would add a second cache key and a second test path.
 
 ## 4. How a request is computed
@@ -340,7 +341,8 @@ A **pass** is one work center, one period and its buckets. It comes in two varia
 
 - **OEE is calculated on demand, not on a timer.** An idle floor costs nothing. Ten screens asking at once cost one pass per work center.
 - For a live period, `to` is "now" rounded down to the 30-second boundary, so every viewer in that window shares one key.
-- The keys are `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}`, under the service's Redis prefix. `full` passes for the current shift, today and yesterday always use hourly buckets, so `GET /oee`, the series and the monitoring sections share one key per work center. The `v1` segment means a change in the calculation never reads old entries.
+- A correction (a standard, a scrap entry or an adjustment entered after the fact) shows within one cache lifetime: at most 30 seconds for a live period, 60 seconds for a closed one. Passes are not dropped on corrections (owner, 2026-11-28).
+- The keys are `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}`, under the service's Redis prefix. `end` is in the key because the plan to the end of the period depends on it; without it a shift that starts at midnight would share its current-shift value with `today`. `full` passes for the current shift, today and yesterday always use hourly buckets, so `GET /oee`, the series and the monitoring sections share one key per work center. The `v1` segment means a change in the calculation never reads old entries.
 - If the measurement shows that the first request after a 30-second boundary waits too long at 400 work centers, serving the previous value while the next is calculated is the next step. It is not built before the numbers ask for it.
 
 ## 6. How the screens use it

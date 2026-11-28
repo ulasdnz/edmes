@@ -27,7 +27,7 @@
   - a pass over a closed period: 60 s;
   - state, job, stops, operators, signal: not cached.
 - **Live periods:** a live period's `to` is now rounded down to the 30-second boundary.
-- **Keys:** under the service's Redis prefix with a version segment: `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}`, `shift:v1:{workCenterId}`, `user-name:v1:{userId}`.
+- **Keys:** under the service's Redis prefix with a version segment: `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}`, `shift:v1:{workCenterId}`, `user-name:v1:{userId}`.
 - **Shared steps:** `full` passes for `currentShift`, `today` and `yesterday` always use `hour` buckets; `previousShift` and an explicit `from`/`to` use none. This is what lets `GET /oee`, the series and the monitoring sections share one key per work center. The chart uses `production` passes with its own steps.
 - **State order:** active planned stop → `planned_stop`; else open unplanned stop → `unplanned_stop`; else running job order → `running`; else `idle`. The stops decide first.
 - **Production formulas:**
