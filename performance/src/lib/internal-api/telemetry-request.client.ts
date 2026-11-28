@@ -2,6 +2,7 @@ import { INTERNAL_TOKEN_HEADER } from '@mes/auth'
 import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import { logger } from '../logger.js'
+import { countDownstreamCall } from '../request-metrics.js'
 
 export interface RequestOptions {
   // A caller that logs a failure itself, from the cause the error carries, lowers the request's own
@@ -23,6 +24,7 @@ export async function request<T>(
   { failureLogLevel = 'warn' }: RequestOptions = {},
 ): Promise<T | null> {
   try {
+    countDownstreamCall('telemetry')
     const res = await fetch(`${config.INTERNAL_API_TELEMETRY}${path}`, {
       ...init,
       headers: {

@@ -3,6 +3,7 @@ import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import type { JobWindow } from '../../modules/oee/oee.types.js'
 import { logger } from '../logger.js'
+import { countDownstreamCall } from '../request-metrics.js'
 
 export interface ProductStandardTimeline {
   _id: string
@@ -48,6 +49,7 @@ export interface JobOrderRecordsBatchResult {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T | null> {
   try {
+    countDownstreamCall('production')
     const res = await fetch(`${config.INTERNAL_API_PRODUCTION}${path}`, {
       ...init,
       headers: {

@@ -3,6 +3,7 @@ import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import { cacheDel, cacheWrapDedup } from '../cache.js'
 import { logger } from '../logger.js'
+import { countDownstreamCall } from '../request-metrics.js'
 
 export interface WorkCenterSnapshot {
   _id: string
@@ -25,6 +26,7 @@ const cacheKey = (id: string) => `wc:${id}`
 export async function getById(workCenterId: string): Promise<WorkCenterSnapshot | null> {
   return cacheWrapDedup<WorkCenterSnapshot | null>(cacheKey(workCenterId), CACHE_TTL, async () => {
     try {
+      countDownstreamCall('work-center')
       const res = await fetch(
         `${config.INTERNAL_API_WORK_CENTER}/internal/v1/work-centers/${workCenterId}`,
         {

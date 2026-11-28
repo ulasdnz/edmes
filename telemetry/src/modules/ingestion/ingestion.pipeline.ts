@@ -7,8 +7,9 @@ import { getPeriodLock } from '../../jobs/subscribers.js'
 import { logger } from '../../lib/logger.js'
 import type { ITag } from '../tag/tag.model.js'
 import { bindingCacheResolve } from './binding-cache.js'
-import { type HistorianSample, insertSample } from './historian.repository.js'
+import { insertSample } from './historian.repository.js'
 import { predecessorDelete, predecessorLoad, predecessorSet } from './predecessor-cache.js'
+import { buildSample, nextPredecessor } from './sample-builder.js'
 
 interface IncomingMessage {
   time: string
@@ -257,54 +258,9 @@ const applyValue = async (
 
   await insertSample(tagId, sample)
 
-  const newPred = {
-    value,
-    occurredAt,
-    prevValue: pred?.value ?? null,
-    prevTs: pred?.occurredAt ?? null,
-    ...(tag.behavior === 'counter'
-      ? {
-          prev2Value: pred?.prevValue ?? null,
-          prev2Ts: pred?.prevTs ?? null,
-        }
-      : {}),
-  }
+  const newPred = nextPredecessor(tag.behavior, value, occurredAt, pred)
   predecessorSet(tagId, newPred)
 
   await emitTagValueRecorded(tagId, tag.behavior, value, occurredAt, pred?.occurredAt ?? null)
   return { applied: true, reason: 'history_inserted' }
-}
-
-function buildSample(
-  behavior: string,
-  value: number,
-  occurredAt: Date,
-  pred:
-    | {
-        value: number
-        occurredAt: Date
-        prevValue: number | null
-        prevTs: Date | null
-        prev2Value?: number | null
-        prev2Ts?: Date | null
-      }
-    | undefined,
-): HistorianSample {
-  const prevValue = pred?.value ?? null
-  const prevTs = pred?.occurredAt ?? null
-
-  if (behavior === 'counter') {
-    const prev2Value = pred?.prevValue ?? null
-    const prev2Ts = pred?.prevTs ?? null
-
-    let reset = false
-    if (prev2Value != null && prevValue != null) {
-      reset =
-        (prev2Value > value && value > prevValue) || (prev2Value > prevValue && prevValue > value)
-    }
-
-    return { occurredAt, value, prevValue, prevTs, prev2Value, prev2Ts, reset }
-  }
-
-  return { occurredAt, value, prevValue, prevTs }
 }

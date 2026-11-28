@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { withRequestMetrics } from '../request-metrics.js'
 import * as productionClient from './production.client.js'
 
 const fetchMock = vi.fn()
@@ -199,5 +200,21 @@ describe('findJobOrderRecordsBatch', () => {
         include: ['quantity_adjustments'],
       }),
     ).rejects.toMatchObject({ statusCode: 503, message: 'error.production_unreachable' })
+  })
+})
+
+describe('request metrics', () => {
+  it('counts every HTTP attempt, also a failed one, under production', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: [] }) })
+      .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) })
+    const window = { workCenterId: 'aaaaaaaaaaaaaaaaaaaaaaaa', from: new Date(), to: new Date() }
+
+    const { metrics } = await withRequestMetrics(async () => {
+      await productionClient.findStartedJobOrders(window)
+      await productionClient.findStartedJobOrders(window).catch(() => undefined)
+    })
+
+    expect(metrics.downstreamCalls).toEqual({ production: 2 })
   })
 })

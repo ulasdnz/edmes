@@ -16,6 +16,7 @@ vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
 
+import { withRequestMetrics } from '../request-metrics.js'
 import { producedSummary, speedSummary } from './telemetry.client.js'
 
 const fetchMock = vi.fn()
@@ -121,5 +122,24 @@ describe('speedSummary', () => {
     expect(url).toBe('http://telemetry.test/internal/v1/historian/tag-1/speed-summary')
     expect((init as RequestInit).method).toBe('POST')
     expect(result).toEqual(payload)
+  })
+})
+
+describe('request metrics', () => {
+  it('counts every HTTP attempt, also a failed one, under telemetry', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: { windows: [] } }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) })
+
+    const { metrics } = await withRequestMetrics(async () => {
+      await producedSummary('tag-1', []).catch(() => undefined)
+      await producedSummary('tag-1', []).catch(() => undefined)
+    })
+
+    expect(metrics.downstreamCalls).toEqual({ telemetry: 2 })
   })
 })

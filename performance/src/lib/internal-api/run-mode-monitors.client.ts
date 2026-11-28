@@ -2,6 +2,7 @@ import { INTERNAL_TOKEN_HEADER } from '@mes/auth'
 import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import { logger } from '../logger.js'
+import { countDownstreamCall } from '../request-metrics.js'
 
 export interface RunModeMonitor {
   workCenterId: string
@@ -24,6 +25,7 @@ export async function listRunModeMonitors({
   signal,
 }: MonitorsRequestOptions = {}): Promise<RunModeMonitor[]> {
   try {
+    countDownstreamCall('work-center')
     const res = await fetch(
       `${config.INTERNAL_API_WORK_CENTER}/internal/v1/work-centers/run-mode-monitors`,
       {

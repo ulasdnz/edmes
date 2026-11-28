@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "measure:summaries": "tsx scripts/measure-summaries.ts"
   },
   "devDependencies": {
     "@faker-js/faker": "^10.6.0",
