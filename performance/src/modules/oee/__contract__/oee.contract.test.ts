@@ -25,6 +25,9 @@ type StubHandlers = {
   getJobOrderRecordsBatch?: (body: unknown) => unknown
   getProducedSummary?: (tagId: string, body: SummaryBody) => unknown
   getSpeedSummary?: (tagId: string, body: SummaryBody) => unknown
+  // Answers `summaries:batch` with one entry per tagId: a summary, `null` for an unknown tag, or
+  // `{ error: { code } }` for an item whose request does not fit its tag
+  getSummariesBatch?: (body: { items: Array<{ tagId: string }> }) => unknown
 }
 
 let handlers: StubHandlers = {}
@@ -75,6 +78,11 @@ function makeStubServers() {
     res.json({
       data: { windows: [], total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 } },
     })
+  })
+  telemApp.post('/internal/v1/historian/summaries:batch', (req, res) => {
+    const fn = handlers.getSummariesBatch
+    if (fn) return res.json({ data: fn(req.body) })
+    res.json({ data: {} })
   })
   telemApp.get('/internal/v1/historian/:tagId/latest', (_req, res) => {
     res.status(404).json({})

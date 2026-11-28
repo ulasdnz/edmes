@@ -25,6 +25,7 @@
     "command_unsupported": "Bagli edge node yazma komutunu desteklemiyor."
   },
   "validation": {
-    "datetime_utc_z_required": "Tarih/saat 'Z' ile biten gecerli bir ISO 8601 UTC ani olmalidir"
+    "datetime_utc_z_required": "Tarih/saat 'Z' ile biten gecerli bir ISO 8601 UTC ani olmalidir",
+    "duplicate_tag_id": "Her tagId yalnizca bir kez yer alabilir"
   }
 }

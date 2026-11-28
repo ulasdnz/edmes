@@ -54,10 +54,12 @@ const emptyWindow = (from: Date, to: Date): SpeedWindowResult => ({
  * - A window with no sample at or before `to` has no speed to report: its duration counts as 0.
  *
  * A sample on `from` opens the integral with its own value, one on `to` closes it.
+ * A caller that wants the documents the queries returned passes `stats`, which gains their number.
  */
 export const calculateSpeedAvgMulti = async (
   tagId: string,
   windows: SpeedWindowInput[],
+  stats?: { documentsRead: number },
 ): Promise<SpeedMultiResult> => {
   if (windows.length === 0) {
     return { windows: [], total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 } }
@@ -70,13 +72,18 @@ export const calculateSpeedAvgMulti = async (
   const lastAtOrBefore = (t: Date) => {
     let lookup = lookups.get(t.getTime())
     if (!lookup) {
-      lookup = collection.findOne<SpeedPoint>(
-        { occurredAt: { $lte: t } },
-        {
-          sort: { occurredAt: -1 },
-          projection: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 },
-        },
-      )
+      lookup = collection
+        .findOne<SpeedPoint>(
+          { occurredAt: { $lte: t } },
+          {
+            sort: { occurredAt: -1 },
+            projection: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 },
+          },
+        )
+        .then(point => {
+          if (point && stats) stats.documentsRead++
+          return point
+        })
       lookups.set(t.getTime(), lookup)
     }
     return lookup

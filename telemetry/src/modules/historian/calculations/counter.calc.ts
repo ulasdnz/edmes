@@ -84,10 +84,12 @@ const computeWindow = (
  * `occurredAt_1_reset` holds only those), and, only when the first sample has no `prevValue`,
  * the last sample at or before `from`. The queries also run on a collection that lacks the
  * partial index, only slower. Windows may overlap; each is computed on its own, in parallel.
+ * A caller that wants the documents the queries returned passes `stats`, which gains their number.
  */
 export const calculateProducedMulti = async (
   tagId: string,
   windows: ProducedWindowInput[],
+  stats?: { documentsRead: number },
 ): Promise<ProducedMultiResult> => {
   if (windows.length === 0) return { windows: [], total: 0 }
 
@@ -111,6 +113,9 @@ export const calculateProducedMulti = async (
               { sort: { occurredAt: -1 } },
             )
           : null
+      if (stats) {
+        stats.documentsRead += resets.length + [first, last, baseline].filter(Boolean).length
+      }
       return computeWindow(from, to, first, last, resets, baseline)
     }),
   )

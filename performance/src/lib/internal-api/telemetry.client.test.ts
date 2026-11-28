@@ -17,7 +17,7 @@ vi.mock('../logger.js', () => ({
 }))
 
 import { withRequestMetrics } from '../request-metrics.js'
-import { producedSummary, speedSummary } from './telemetry.client.js'
+import { producedSummary, speedSummary, summariesBatch } from './telemetry.client.js'
 
 const fetchMock = vi.fn()
 
@@ -122,6 +122,125 @@ describe('speedSummary', () => {
     expect(url).toBe('http://telemetry.test/internal/v1/historian/tag-1/speed-summary')
     expect((init as RequestInit).method).toBe('POST')
     expect(result).toEqual(payload)
+  })
+})
+
+describe('summariesBatch', () => {
+  const W = { from: new Date('2026-04-01T00:00:00.000Z'), to: new Date('2026-04-01T01:00:00.000Z') }
+  const requests = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ tagId: `tag-${i}`, produced: [W] }))
+  const bodyOf = (call: unknown[]) =>
+    JSON.parse(String((call[1] as RequestInit).body)) as { items: Array<{ tagId: string }> }
+
+  // Answers each request as telemetry would: one entry per tagId of its body
+  const answerPerItem = () =>
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: Object.fromEntries(
+          (JSON.parse(String(init.body)) as { items: Array<{ tagId: string }> }).items.map(i => [
+            i.tagId,
+            { latest: null },
+          ]),
+        ),
+      }),
+    }))
+
+  it('POSTs the items with windows as ISO strings and returns the parsed record', async () => {
+    const data = {
+      'tag-1': { produced: { windows: [], total: 0 }, device: { status: 'online' } },
+      'tag-2': null,
+      'tag-3': { error: { code: 'historian.counter_only' } },
+    }
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ data }) })
+
+    const result = await summariesBatch([
+      { tagId: 'tag-1', produced: [W], speed: [W], latest: true, device: true },
+      { tagId: 'tag-2', latest: true },
+      { tagId: 'tag-3', produced: [W] },
+    ])
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://telemetry.test/internal/v1/historian/summaries:batch')
+    expect((init as RequestInit).method).toBe('POST')
+    const window = { from: '2026-04-01T00:00:00.000Z', to: '2026-04-01T01:00:00.000Z' }
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      items: [
+        { tagId: 'tag-1', produced: [window], speed: [window], latest: true, device: true },
+        { tagId: 'tag-2', latest: true },
+        { tagId: 'tag-3', produced: [window] },
+      ],
+    })
+    expect(result).toEqual(data)
+  })
+
+  it('sends 200 items as one call', async () => {
+    answerPerItem()
+
+    const result = await summariesBatch(requests(200))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(Object.keys(result)).toHaveLength(200)
+  })
+
+  it('splits 450 items into calls of 200, 200 and 50 sent in parallel and merges the results', async () => {
+    const release: Array<() => void> = []
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise(resolve => {
+          release.push(() =>
+            resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                data: Object.fromEntries(
+                  (JSON.parse(String(init.body)) as { items: Array<{ tagId: string }> }).items.map(
+                    i => [i.tagId, { latest: null }],
+                  ),
+                ),
+              }),
+            }),
+          )
+        }),
+    )
+
+    const pending = summariesBatch(requests(450))
+    // All three are in flight before any answers
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    for (const fn of release) fn()
+    const result = await pending
+
+    expect(fetchMock.mock.calls.map(call => bodyOf(call).items.length)).toEqual([200, 200, 50])
+    expect(Object.keys(result)).toHaveLength(450)
+    expect(result['tag-0']).toEqual({ latest: null })
+    expect(result['tag-449']).toEqual({ latest: null })
+  })
+
+  it('fails the whole call when one chunk fails', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: {} }) })
+      .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) })
+
+    await expect(summariesBatch(requests(250))).rejects.toMatchObject({
+      message: 'error.telemetry_unreachable',
+    })
+  })
+
+  it('answers an empty record without a call for no items', async () => {
+    expect(await summariesBatch([])).toEqual({})
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('counts each chunk as one telemetry call', async () => {
+    answerPerItem()
+
+    const { metrics } = await withRequestMetrics(async () => {
+      await summariesBatch(requests(450))
+    })
+
+    expect(metrics.downstreamCalls).toEqual({ telemetry: 3 })
   })
 })
 

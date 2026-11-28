@@ -15,6 +15,7 @@ import discoveryRoutes from '../../modules/discovery/discovery.routes.js'
 import edgeDeviceRoutes from '../../modules/edge-device/edge-device.routes.js'
 import historianInternalRoutes from '../../modules/historian/historian.internal.routes.js'
 import historianRoutes from '../../modules/historian/historian.routes.js'
+import summariesBatchRoutes from '../../modules/historian/summaries-batch.routes.js'
 import tagRoutes from '../../modules/tag/tag.routes.js'
 import tagTypeRoutes from '../../modules/tag-type/tag-type.routes.js'
 import { errorHandler } from '../middleware/error-handler.js'
@@ -78,6 +79,7 @@ export const initExpress = async () => {
   })
   mountSharedRoutes(internalRouter)
   internalRouter.use(historianInternalRoutes)
+  internalRouter.use(summariesBatchRoutes)
 
   app.use('/internal/v1', internalRouter)
 
