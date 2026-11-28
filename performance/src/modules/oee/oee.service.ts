@@ -71,13 +71,41 @@ async function periodsOf(
 }
 
 /**
- * The work center the caller asked for, as a node of physical contributors, and the asked parts of
- * each physical one's `full` pass over its period. A failed pass fails the read with its error.
+ * The range the answer covers: the from/to asked, or the plant day resolved, whatever work centers
+ * contribute. For a shift range, from the earliest start to the latest end of the contributors' own
+ * shifts, and null when none of them has that shift.
+ */
+function answerRange(
+  input: CalculateInput,
+  now: Date,
+  periods: Map<string, MonitoringRange | null>,
+): MonitoringRange | null {
+  if (input.range === undefined)
+    return { from: input.from, to: input.to, end: input.to, live: false }
+  if (input.range === 'today' || input.range === 'yesterday') {
+    return resolveRange(input.range, now, null)
+  }
+  const found = [...periods.values()].filter((p): p is MonitoringRange => p !== null)
+  if (found.length === 0) return null
+  const latest = (pick: (p: MonitoringRange) => Date) =>
+    new Date(Math.max(...found.map(p => pick(p).getTime())))
+  return {
+    from: new Date(Math.min(...found.map(p => p.from.getTime()))),
+    to: latest(p => p.to),
+    end: latest(p => p.end),
+    live: found.some(p => p.live),
+  }
+}
+
+/**
+ * The work center the caller asked for, as a node of physical contributors, the asked parts of each
+ * physical one's `full` pass over its period, and the range the answer covers. A failed pass fails
+ * the read with its error.
  */
 export async function readPasses(
   input: CalculateInput,
   parts: PassPart[],
-): Promise<{ node: OeeNode; passes: LeafPasses }> {
+): Promise<{ node: OeeNode; passes: LeafPasses; range: MonitoringRange | null }> {
   const { workCenterId, userId, workCenterIds = [] } = input
   if (userId !== SYSTEM_IDENTITY && !workCenterIds.includes(workCenterId)) {
     throw new CustomError(404, 'error.not_found')
@@ -89,7 +117,8 @@ export async function readPasses(
 
   const node = await resolveNode(workCenterId, wc)
   const ids = physicalIds(node)
-  const periods = await periodsOf(ids, input, new Date())
+  const now = new Date()
+  const periods = await periodsOf(ids, input, now)
   const step = input.range !== undefined && HOURLY.has(input.range) ? 'hour' : null
 
   const requests = new Map<string, PassRequest>()
@@ -112,30 +141,29 @@ export async function readPasses(
     if (!outcome.ok) throw outcome.error
     passes.set(id, { period: periods.get(id) as MonitoringRange, parts: outcome.parts })
   }
-  return { node, passes }
-}
-
-// From the earliest start to the latest end of the contributors' periods; null when none has one
-function spanOf(passes: LeafPasses): OeePublicResponse['range'] {
-  const periods = [...passes.values()].flatMap(pass => (pass ? [pass.period] : []))
-  if (periods.length === 0) return null
-  const from = Math.min(...periods.map(p => p.from.getTime()))
-  const to = Math.max(...periods.map(p => p.to.getTime()))
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
+  return { node, passes, range: answerRange(input, now, periods) }
 }
 
 // A virtual work center's answer over its contributors' passes
-export function composedAnswer(node: VirtualNode, passes: LeafPasses): OeePublicResponse {
+export function composedAnswer(
+  node: VirtualNode,
+  passes: LeafPasses,
+  range: MonitoringRange | null,
+): OeePublicResponse {
   const composed = composeNode(node, id => {
     const detail = passes.get(id)?.parts.detail
     return factorsOf(detail ?? noContextResponse(id))
   })
-  return composedResponse(node.workCenterId, spanOf(passes), composed)
+  return composedResponse(
+    node.workCenterId,
+    range && { from: range.from.toISOString(), to: range.to.toISOString() },
+    composed,
+  )
 }
 
 export async function calculate(input: CalculateInput): Promise<OeePublicResponse> {
-  const { node, passes } = await readPasses(input, ['detail'])
-  if (node.virtual) return composedAnswer(node, passes)
+  const { node, passes, range } = await readPasses(input, ['detail'])
+  if (node.virtual) return composedAnswer(node, passes, range)
   return passes.get(node.workCenterId)?.parts.detail ?? noContextResponse(node.workCenterId)
 }
 

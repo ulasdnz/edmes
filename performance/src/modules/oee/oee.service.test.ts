@@ -1026,4 +1026,68 @@ describe('calculate — named ranges', () => {
       })
     })
   })
+
+  // A virtual work center created before its composition is configured has no physical
+  // contributor, so no pass: its answer keeps the range asked, as it always did
+  describe('a virtual work center without a physical contributor', () => {
+    const WC_EMPTY = 'dddddddddddddddddddddddf'
+    const FROM = '2026-01-01T06:00:00.000Z'
+    const TO = '2026-01-01T07:00:00.000Z'
+    const notCalculable = { status: 'not_calculable' }
+    // Plant midnight in Istanbul (UTC+3) to now floored to 30 s
+    const TODAY = { from: '2025-12-31T21:00:00.000Z', to: NOW_FLOORED }
+
+    const virtual = (metricComposition?: unknown) =>
+      vi
+        .mocked(workCenterClient.getById)
+        .mockImplementation(async (id: string) =>
+          id === WC_EMPTY
+            ? { ...BASE_WC, _id: WC_EMPTY, type: 'virtual', metricComposition }
+            : null,
+        )
+    const none = { rule: 'average', contributors: [] }
+
+    it.each([
+      ['from/to', { from: new Date(FROM), to: new Date(TO) }, { from: FROM, to: TO }],
+      ['today', { range: 'today' as const }, TODAY],
+    ])('without a composition answers the range asked (%s), every status not_calculable', async (_name, period, range) => {
+      virtual()
+
+      const result = await calculate({
+        workCenterId: WC_EMPTY,
+        userId: SYSTEM_IDENTITY,
+        ...period,
+      })
+
+      expect(result).toMatchObject({
+        workCenterId: WC_EMPTY,
+        range,
+        availability: notCalculable,
+        productivity: notCalculable,
+        quality: notCalculable,
+        oee: notCalculable,
+      })
+    })
+
+    it.each([
+      ['from/to', { from: new Date(FROM), to: new Date(TO) }, { from: FROM, to: TO }],
+      ['today', { range: 'today' as const }, TODAY],
+    ])('with empty contributor lists answers the range asked (%s), every status no_context', async (_name, period, range) => {
+      virtual({ availability: none, productivity: none, quality: none })
+
+      const result = await calculate({
+        workCenterId: WC_EMPTY,
+        userId: SYSTEM_IDENTITY,
+        ...period,
+      })
+
+      expect(result).toMatchObject({
+        range,
+        availability: noContext,
+        productivity: noContext,
+        quality: noContext,
+        oee: noContext,
+      })
+    })
+  })
 })

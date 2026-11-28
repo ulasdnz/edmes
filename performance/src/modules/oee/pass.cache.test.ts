@@ -431,3 +431,68 @@ describe('getPasses failures (Ruling 20)', () => {
     expect([...again.result.values()].every(o => o.ok)).toBe(true)
   })
 })
+
+describe('getPasses cache faults (Ruling 23)', () => {
+  it('a write that throws is a warning: the computed parts are answered, to a waiter too, and nothing stays in flight', async () => {
+    const ids = seed(3)
+    const warn = vi.spyOn(logger, 'warn')
+    vi.spyOn(redisClient, 'pipeline').mockImplementationOnce(() => {
+      throw new Error('pipeline unavailable')
+    })
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const [loader, waiter] = await Promise.all(
+        [0, 1].map(() =>
+          withRequestMetrics(() =>
+            getPasses(
+              ids.map(id => shiftRequest(id)),
+              PARTS,
+            ),
+          ),
+        ),
+      )
+      // An unhandled rejection is reported once the microtasks of the call have run
+      await new Promise(resolve => setImmediate(resolve))
+
+      for (const answer of [loader, waiter]) {
+        expect([...answer.result.values()].every(o => o.ok && o.parts.detail)).toBe(true)
+      }
+      expect((loader?.metrics.passes ?? 0) + (waiter?.metrics.passes ?? 0)).toBe(3)
+      expect(logged(warn, 'oee.pass_cache.write_failed')).toHaveLength(1)
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+
+    // Nothing was cached and nothing is left in flight, so the passes are computed again
+    const again = await withRequestMetrics(() =>
+      getPasses(
+        ids.map(id => shiftRequest(id)),
+        PARTS,
+      ),
+    )
+    expect(again.metrics.passes).toBe(3)
+  })
+
+  it('an unparsable cached part is a miss for its pass alone, which is computed again and overwritten', async () => {
+    const requests = seed(3).map(id => shiftRequest(id))
+    await getPasses(requests, PARTS)
+    const broken = storedKey(requests[1] as PassRequest, 'summary')
+    await raw.set(broken, '{"oee": not json', 'EX', 30)
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+    const answer = await withRequestMetrics(() => getPasses(requests, ['summary', 'detail']))
+
+    expect([...answer.result.values()].every(o => o.ok && o.parts.summary && o.parts.detail)).toBe(
+      true,
+    )
+    // The other two passes come from Redis: only the broken one is loaded and computed
+    expect(answer.metrics.passes).toBe(1)
+    expect(loads.mock.calls[0]?.[0]).toEqual([requests[1]])
+    expect(JSON.parse((await raw.get(broken)) as string)).toMatchObject({
+      from: requests[1]?.from.toISOString(),
+    })
+  })
+})

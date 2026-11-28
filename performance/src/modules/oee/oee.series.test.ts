@@ -267,6 +267,51 @@ describe('getSeries', () => {
   })
 })
 
+describe('getSeries for a virtual work center without a physical contributor', () => {
+  // Each bucket is composed as the total is: no composition is not calculable, as GET /oee
+  // always answered it, and empty contributor lists have no context
+  it.each([
+    ['without a composition', undefined, 'not_calculable'],
+    [
+      'with empty contributor lists',
+      {
+        availability: { rule: 'average', contributors: [] },
+        productivity: { rule: 'average', contributors: [] },
+        quality: { rule: 'average', contributors: [] },
+      },
+      'no_context',
+    ],
+  ])('%s: today has the hours of the plant day so far and the range asked', async (_name, metricComposition, status) => {
+    const line = oid()
+    floor.workCenters.set(line, {
+      snapshot: { _id: line, type: 'virtual', status: 'active', metricComposition },
+      jobs: [],
+    })
+    now(local('10:42'))
+
+    const series = await getSeries({ workCenterId: line, range: 'today', ...system })
+
+    const today = { from: iso(local('00:00')), to: iso(local('10:42')) }
+    expect(series.total).toMatchObject({ range: today, oee: { status } })
+    expect(series.buckets).toHaveLength(11)
+    expect(span(series.buckets[0] as SeriesBucket)).toEqual([
+      iso(local('00:00')),
+      iso(local('01:00')),
+    ])
+    expect(span(series.buckets[10] as SeriesBucket)).toEqual([iso(local('10:00')), today.to])
+    for (const bucket of series.buckets) {
+      expect(bucket).toMatchObject({
+        workCenterId: line,
+        range: { from: bucket.from, to: bucket.to },
+        availability: { status },
+        productivity: { status },
+        quality: { status },
+        oee: { status },
+      })
+    }
+  })
+})
+
 describe('GET /oee/series', () => {
   const permitted = { permissions: ['readOee'] }
 

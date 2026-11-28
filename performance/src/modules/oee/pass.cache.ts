@@ -42,7 +42,8 @@ const inflight = new Map<string, Promise<PassResult>>()
 type Computed = Map<PassRequest, { ok: true; result: PassResult } | { ok: false; error: unknown }>
 
 // The asked parts of each pass that Redis holds whole, read with one MGET. A pass missing any of
-// them is not cached. A failed read is no cache, as a failed cacheGet is.
+// them, or holding one that cannot be parsed, is not cached. A failed read is no cache, as a failed
+// cacheGet is.
 async function readParts(
   keys: string[],
   parts: PassPart[],
@@ -62,23 +63,36 @@ async function readParts(
   keys.forEach((key, i) => {
     const raw = values.slice(i * parts.length, (i + 1) * parts.length)
     if (raw.some(value => value === null)) return
-    found.set(key, Object.fromEntries(parts.map((part, j) => [part, JSON.parse(raw[j] as string)])))
+    try {
+      found.set(
+        key,
+        Object.fromEntries(parts.map((part, j) => [part, JSON.parse(raw[j] as string)])),
+      )
+    } catch (error) {
+      logger.warn('Pass cache entry unreadable, computing it again', {
+        event: 'oee.pass_cache.entry_unreadable',
+        key,
+        error: errorMessage(error),
+      })
+    }
   })
   return found
 }
 
-// All four parts of every computed pass with one pipeline, each kept for its period's lifetime
+// All four parts of every computed pass with one pipeline, each kept for its period's lifetime. A
+// failed write only logs: the passes are answered all the same.
 async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<void> {
   if (passes.length === 0) return
-  const now = Date.now()
-  const pipeline = redisClient.pipeline()
-  for (const [request, result] of passes) {
-    const key = passKey(request)
-    const ttl = isLive(request, now) ? passTtlSeconds.live : passTtlSeconds.closed
-    for (const part of PARTS)
-      pipeline.set(`${key}:${part}`, JSON.stringify(result[part]), 'EX', ttl)
-  }
   try {
+    const now = Date.now()
+    const pipeline = redisClient.pipeline()
+    for (const [request, result] of passes) {
+      const key = passKey(request)
+      const ttl = isLive(request, now) ? passTtlSeconds.live : passTtlSeconds.closed
+      for (const part of PARTS) {
+        pipeline.set(`${key}:${part}`, JSON.stringify(result[part]), 'EX', ttl)
+      }
+    }
     const failed = ((await pipeline.exec()) ?? []).filter(([error]) => error !== null)
     if (failed.length > 0) {
       logger.warn('Pass cache write failed', {
@@ -120,21 +134,22 @@ async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
 }
 
 // Starts the passes and holds each in the in-flight map, from before the load's first await until
-// its parts are written or it failed. Requests reach here only for keys not in flight.
+// its parts are written or it failed. Requests reach here only for keys not in flight. The entries
+// leave in the load's own chain, so every promise it makes is one a caller awaits.
 function startPasses(requests: PassRequest[]): Map<string, Promise<PassResult>> {
-  const load = loadAndCompute(requests)
+  const keys = requests.map(passKey)
+  const load = loadAndCompute(requests).finally(() => {
+    for (const key of keys) inflight.delete(key)
+  })
   const started = new Map<string, Promise<PassResult>>()
-  for (const request of requests) {
+  requests.forEach((request, i) => {
     const pass = load.then(computed => {
       const outcome = computed.get(request)
       if (!outcome?.ok) throw outcome?.error
       return outcome.result
     })
-    inflight.set(passKey(request), pass)
-    started.set(passKey(request), pass)
-  }
-  void load.finally(() => {
-    for (const key of started.keys()) inflight.delete(key)
+    inflight.set(keys[i] as string, pass)
+    started.set(keys[i] as string, pass)
   })
   return started
 }
