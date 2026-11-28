@@ -220,13 +220,13 @@ describe('getSummariesBatch', () => {
     const calls = info.mock.calls as unknown as Array<[string, Record<string, unknown>]>
     const lines = calls.filter(([, meta]) => meta?.event === 'historian.summary_batch')
     expect(lines).toHaveLength(1)
-    // 2 tags + 1 device + 1 latest sample + 4 counter samples (first and last of two windows)
-    // + 2 speed samples (the last at or before 06:30 and before 06:00) = 10
+    // 2 tags + 1 device + 1 latest sample + 6 counter samples (first, last and baseline of two
+    // windows) + 2 speed samples (the last at or before 06:30 and before 06:00) = 12
     expect(lines[0][1]).toEqual({
       event: 'historian.summary_batch',
       tags: 3,
       windows: 3,
-      documentsRead: 10,
+      documentsRead: 12,
     })
   })
 })

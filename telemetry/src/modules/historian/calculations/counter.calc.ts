@@ -1,3 +1,4 @@
+import mongoose from 'mongoose'
 import { getHistorianCollection } from '../../ingestion/historian.repository.js'
 
 interface CounterDoc {
@@ -81,9 +82,14 @@ const computeWindow = (
  *
  * Each window costs a constant number of index seeks, not a read of every sample in it: the
  * first and the last sample of the window, the reset samples (the partial index
- * `occurredAt_1_reset` holds only those), and, only when the first sample has no `prevValue`,
- * the last sample at or before `from`. The queries also run on a collection that lacks the
- * partial index, only slower. Windows may overlap; each is computed on its own, in parallel.
+ * `occurredAt_1_reset` holds only those) and the last sample at or before `from`, which is the
+ * baseline when the first sample has no `prevValue`. All of them go to MongoDB in one aggregate
+ * per tag: `$documents` lists the windows and a `$lookup` per read takes its bounds from the
+ * window through `let`. `$expr` comparisons of a field with a constant use the index of the
+ * `from` collection, and the plan is the same as the equivalent `find`s (the tests check
+ * docsExamined). The pipeline has a fixed number of stages whatever the number of windows, so
+ * the 1,000-stage limit of a pipeline never applies. The reads also run on a collection that
+ * lacks the partial index, only slower. Windows may overlap; each is computed on its own.
  * A caller that wants the documents the queries returned passes `stats`, which gains their number.
  */
 export const calculateProducedMulti = async (
@@ -94,31 +100,55 @@ export const calculateProducedMulti = async (
   if (windows.length === 0) return { windows: [], total: 0 }
 
   const collection = getHistorianCollection(tagId)
+  const readOf = (as: string, steps: mongoose.mongo.Document[]) => ({
+    $lookup: {
+      from: collection.collectionName,
+      let: { f: '$from', t: '$to' },
+      pipeline: steps,
+      as,
+    },
+  })
+  const inWindow = {
+    $match: {
+      $expr: { $and: [{ $gt: ['$occurredAt', '$$f'] }, { $lte: ['$occurredAt', '$$t'] }] },
+    },
+  }
 
-  const results = await Promise.all(
-    windows.map(async ({ from, to }) => {
-      const inWindow = { occurredAt: { $gt: from, $lte: to } }
-      const [first, last, resets] = await Promise.all([
-        collection.findOne<CounterDoc>(inWindow, { sort: { occurredAt: 1 } }),
-        collection.findOne<CounterDoc>(inWindow, { sort: { occurredAt: -1 } }),
-        collection
-          .find<CounterDoc>({ ...inWindow, reset: true })
-          .sort({ occurredAt: 1 })
-          .toArray(),
-      ])
-      const baseline =
-        first && first.prevValue == null
-          ? await collection.findOne<CounterDoc>(
-              { occurredAt: { $lte: from } },
-              { sort: { occurredAt: -1 } },
-            )
-          : null
-      if (stats) {
-        stats.documentsRead += resets.length + [first, last, baseline].filter(Boolean).length
-      }
-      return computeWindow(from, to, first, last, resets, baseline)
-    }),
-  )
+  const reads = await mongoose.connection
+    .db!.aggregate<{
+      i: number
+      first: CounterDoc[]
+      last: CounterDoc[]
+      resets: CounterDoc[]
+      baseline: CounterDoc[]
+    }>([
+      { $documents: windows.map(({ from, to }, i) => ({ i, from, to })) },
+      readOf('first', [inWindow, { $sort: { occurredAt: 1 } }, { $limit: 1 }]),
+      readOf('last', [inWindow, { $sort: { occurredAt: -1 } }, { $limit: 1 }]),
+      readOf('resets', [{ $match: { reset: true } }, inWindow, { $sort: { occurredAt: 1 } }]),
+      readOf('baseline', [
+        { $match: { $expr: { $lte: ['$occurredAt', '$$f'] } } },
+        { $sort: { occurredAt: -1 } },
+        { $limit: 1 },
+      ]),
+    ])
+    .toArray()
+
+  const results = reads.map(({ i, first, last, resets, baseline }) => {
+    if (stats) {
+      stats.documentsRead += first.length + last.length + resets.length + baseline.length
+    }
+    const { from, to } = windows[i]
+    const firstDoc = first[0] ?? null
+    return computeWindow(
+      from,
+      to,
+      firstDoc,
+      last[0] ?? null,
+      resets,
+      firstDoc && firstDoc.prevValue == null ? (baseline[0] ?? null) : null,
+    )
+  })
 
   const total = results.reduce((sum, r) => sum + r.value, 0)
   return { windows: results, total }

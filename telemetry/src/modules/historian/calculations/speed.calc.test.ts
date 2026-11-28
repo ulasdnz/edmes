@@ -302,6 +302,9 @@ describe('calculateSpeedAvgMulti against known values', () => {
 const costStream = () =>
   Array.from({ length: 100_000 }, (_, i) => ({ at: T0 + i * SECOND, value: 300 + (i % 50) }))
 
+// The aggregate that reads a tag's windows is profiled under the database, not under the collection
+const AGGREGATE = '$cmd.aggregate'
+
 const docsExamined = (operations: mongoose.mongo.Document[]) =>
   operations.reduce((sum, op) => sum + (op.docsExamined ?? 0), 0)
 
@@ -309,7 +312,6 @@ describe('calculateSpeedAvgMulti cost', () => {
   it('reads at most 4 documents for a window of a minute, a day and the whole range of 100,000 samples', async () => {
     const points = costStream()
     const tagId = await seedTag(buildStream(points))
-    const name = `tag_samples_${tagId}`
     const windows = {
       minute: { from: new Date(points[60_000].at), to: new Date(points[60_060].at) },
       day: { from: new Date(points[5_000].at), to: new Date(points[91_400].at) },
@@ -317,7 +319,8 @@ describe('calculateSpeedAvgMulti cost', () => {
     }
 
     for (const [name_, w] of Object.entries(windows)) {
-      const run = await profileOperations(name, () => calculateSpeedAvgMulti(tagId, [w]))
+      const run = await profileOperations(AGGREGATE, () => calculateSpeedAvgMulti(tagId, [w]))
+      expect(run.operations, name_).toHaveLength(1)
       expect(docsExamined(run.operations), name_).toBeLessThanOrEqual(4)
       expectEquivalent(run.result, await calculateOracle(tagId, [w]), name_)
     }
@@ -331,9 +334,9 @@ describe('calculateSpeedAvgMulti cost', () => {
       to: new Date(points[i * 9_000 + 8_000].at + 500),
     }))
 
-    const run = await profileOperations(`tag_samples_${tagId}`, () =>
-      calculateSpeedAvgMulti(tagId, windows),
-    )
+    const run = await profileOperations(AGGREGATE, () => calculateSpeedAvgMulti(tagId, windows))
+    // One command for all the windows, each edge one index seek
+    expect(run.operations).toHaveLength(1)
     expect(docsExamined(run.operations)).toBeLessThanOrEqual(4 * windows.length)
   })
 })

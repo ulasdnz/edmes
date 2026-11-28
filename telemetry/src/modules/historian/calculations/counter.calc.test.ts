@@ -241,19 +241,23 @@ const costStream = () => {
   return points
 }
 
+// The aggregate that reads a tag's windows is profiled under the database, not under the collection
+const AGGREGATE = '$cmd.aggregate'
+
 const docsExamined = (operations: mongoose.mongo.Document[]) =>
   operations.reduce((sum, op) => sum + (op.docsExamined ?? 0), 0)
+const keysExamined = (operations: mongoose.mongo.Document[]) =>
+  operations.reduce((sum, op) => sum + (op.keysExamined ?? 0), 0)
 
 describe('calculateProducedMulti cost', () => {
   it('reads at most 4 documents for a minute and at most 7 for the whole range of 100,000 samples', async () => {
     const points = costStream()
     const tagId = await seedTag(buildStream(points))
-    const name = `tag_samples_${tagId}`
     const minute = { from: new Date(points[60_000].at), to: new Date(points[60_060].at) }
     const whole = { from: new Date(T0 - SECOND), to: new Date(points[99_999].at) }
 
-    const minuteRun = await profileOperations(name, () => calculateSeek(tagId, [minute]))
-    const wholeRun = await profileOperations(name, () => calculateSeek(tagId, [whole]))
+    const minuteRun = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [minute]))
+    const wholeRun = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [whole]))
 
     expect(docsExamined(minuteRun.operations)).toBeLessThanOrEqual(4)
     expect(docsExamined(wholeRun.operations)).toBeLessThanOrEqual(7)
@@ -261,18 +265,43 @@ describe('calculateProducedMulti cost', () => {
     expect(wholeRun.result).toEqual(await calculateProducedMulti(tagId, [whole]))
   })
 
+  it('sends the windows of a tag as one command that reads at most 4 documents a window plus its resets', async () => {
+    const points = costStream()
+    const tagId = await seedTag(buildStream(points))
+    const windows = Array.from({ length: 30 }, (_, i) => ({
+      from: new Date(points[i * 3_000].at + 500),
+      to: new Date(points[i * 3_000 + 2_900].at + 500),
+    }))
+    // The windows that hold one of the three resets, at samples 25,000, 50,000 and 75,000
+    const resets = windows.filter(w =>
+      [25_000, 50_000, 75_000].some(
+        r => w.from.getTime() < points[r].at && points[r].at <= w.to.getTime(),
+      ),
+    ).length
+
+    const { result, operations } = await profileOperations(AGGREGATE, () =>
+      calculateSeek(tagId, windows),
+    )
+
+    expect(operations).toHaveLength(1)
+    expect(docsExamined(operations)).toBeLessThanOrEqual(4 * windows.length + resets)
+    expect(keysExamined(operations)).toBeLessThanOrEqual(4 * windows.length + resets)
+    expect(result).toEqual(await calculateProducedMulti(tagId, windows))
+  })
+
   it('seeks the reset samples through the partial index occurredAt_1_reset', async () => {
     const points = costStream()
     const tagId = await seedTag(buildStream(points))
-    const name = `tag_samples_${tagId}`
     const whole = { from: new Date(T0 - SECOND), to: new Date(points[99_999].at) }
 
-    const { operations } = await profileOperations(name, () => calculateSeek(tagId, [whole]))
-    const resetQuery = operations.find(op => op.command?.filter?.reset === true)
-    expect(resetQuery).toBeDefined()
+    // Without the partial index the reset read would walk the 100,000 samples of the range
+    const { operations } = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [whole]))
+    expect(docsExamined(operations)).toBeLessThanOrEqual(7)
+    expect(keysExamined(operations)).toBeLessThanOrEqual(7)
 
+    // The same read with literal bounds, as the $lookup applies its let variables
     const explained = await getHistorianCollection(tagId)
-      .find(resetQuery?.command.filter)
+      .find({ reset: true, occurredAt: { $gt: whole.from, $lte: whole.to } })
       .sort({ occurredAt: 1 })
       .explain('queryPlanner')
     const plan = JSON.stringify(explained.queryPlanner.winningPlan)
@@ -280,19 +309,20 @@ describe('calculateProducedMulti cost', () => {
     expect(plan).toContain('occurredAt_1_reset')
   })
 
-  it('reads no baseline when the first sample of the window carries a prevValue', async () => {
+  it('reads the baseline in the same command, whether or not the first sample carries a prevValue', async () => {
     const points = costStream()
     const tagId = await seedTag(buildStream(points))
-    const name = `tag_samples_${tagId}`
     const inside = { from: new Date(points[500].at), to: new Date(points[560].at) }
     const atStart = { from: new Date(T0 - 10 * SECOND), to: new Date(points[60].at) }
 
-    const withPrev = await profileOperations(name, () => calculateSeek(tagId, [inside]))
-    const withoutPrev = await profileOperations(name, () => calculateSeek(tagId, [atStart]))
+    const withPrev = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [inside]))
+    const withoutPrev = await profileOperations(AGGREGATE, () => calculateSeek(tagId, [atStart]))
 
-    // first, last and resets; the fourth query is the baseline read
-    expect(withPrev.operations.filter(op => op.op === 'query')).toHaveLength(3)
-    expect(withoutPrev.operations.filter(op => op.op === 'query')).toHaveLength(4)
+    // first, last and the baseline; before the first sample there is no baseline to read
+    expect(withPrev.operations).toHaveLength(1)
+    expect(withoutPrev.operations).toHaveLength(1)
+    expect(docsExamined(withPrev.operations)).toBe(3)
+    expect(docsExamined(withoutPrev.operations)).toBe(2)
   })
 })
 

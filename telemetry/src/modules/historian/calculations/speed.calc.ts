@@ -1,3 +1,4 @@
+import mongoose from 'mongoose'
 import { getHistorianCollection } from '../../ingestion/historian.repository.js'
 
 export interface SpeedWindowInput {
@@ -54,6 +55,13 @@ const emptyWindow = (from: Date, to: Date): SpeedWindowResult => ({
  * - A window with no sample at or before `to` has no speed to report: its duration counts as 0.
  *
  * A sample on `from` opens the integral with its own value, one on `to` closes it.
+ *
+ * The seeks of all windows go to MongoDB in one aggregate per tag: `$documents` lists each
+ * distinct edge once (neighbouring windows share edges) and one `$lookup` takes the last sample at
+ * or before it through `let`. An `$expr` comparison of a field with a constant uses the index of
+ * the `from` collection, so each edge is one index seek (the tests check docsExamined). The
+ * pipeline has a fixed number of stages whatever the number of windows, so the 1,000-stage limit
+ * of a pipeline never applies.
  * A caller that wants the documents the queries returned passes `stats`, which gains their number.
  */
 export const calculateSpeedAvgMulti = async (
@@ -67,52 +75,56 @@ export const calculateSpeedAvgMulti = async (
 
   const collection = getHistorianCollection(tagId)
 
-  // Neighbouring windows share edges, so each time is looked up once
-  const lookups = new Map<number, Promise<SpeedPoint | null>>()
-  const lastAtOrBefore = (t: Date) => {
-    let lookup = lookups.get(t.getTime())
-    if (!lookup) {
-      lookup = collection
-        .findOne<SpeedPoint>(
-          { occurredAt: { $lte: t } },
-          {
-            sort: { occurredAt: -1 },
-            projection: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 },
-          },
-        )
-        .then(point => {
-          if (point && stats) stats.documentsRead++
-          return point
-        })
-      lookups.set(t.getTime(), lookup)
-    }
-    return lookup
+  const edges = [...new Set(windows.flatMap(({ from, to }) => [from.getTime(), to.getTime()]))]
+  const reads = await mongoose.connection
+    .db!.aggregate<{ t: Date; last: SpeedPoint[] }>([
+      { $documents: edges.map(t => ({ t: new Date(t) })) },
+      {
+        $lookup: {
+          from: collection.collectionName,
+          let: { t: '$t' },
+          pipeline: [
+            { $match: { $expr: { $lte: ['$occurredAt', '$$t'] } } },
+            { $sort: { occurredAt: -1 } },
+            { $limit: 1 },
+            { $project: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 } },
+          ],
+          as: 'last',
+        },
+      },
+    ])
+    .toArray()
+
+  const pointAt = new Map<number, SpeedPoint | null>()
+  for (const { t, last } of reads) {
+    pointAt.set(t.getTime(), last[0] ?? null)
+    if (stats) stats.documentsRead += last.length
   }
+  const lastAtOrBefore = (t: Date) => pointAt.get(t.getTime()) ?? null
 
   const areaAt = (point: SpeedPoint | null, t: Date) =>
     point ? point.cumArea + point.value * (t.getTime() - point.occurredAt.getTime()) : 0
 
-  const results = await Promise.all(
-    windows.map(async ({ from, to }): Promise<SpeedWindowResult> => {
-      const [atTo, atFrom] = await Promise.all([lastAtOrBefore(to), lastAtOrBefore(from)])
-      if (!atTo) return emptyWindow(from, to)
+  const results = windows.map(({ from, to }): SpeedWindowResult => {
+    const atTo = lastAtOrBefore(to)
+    const atFrom = lastAtOrBefore(from)
+    if (!atTo) return emptyWindow(from, to)
 
-      const valueArea = areaAt(atTo, to) - areaAt(atFrom, from)
-      const durationMs = to.getTime() - from.getTime()
-      const seqBeforeFrom = atFrom
-        ? atFrom.seq - (atFrom.occurredAt.getTime() === from.getTime() ? 1 : 0)
-        : 0
+    const valueArea = areaAt(atTo, to) - areaAt(atFrom, from)
+    const durationMs = to.getTime() - from.getTime()
+    const seqBeforeFrom = atFrom
+      ? atFrom.seq - (atFrom.occurredAt.getTime() === from.getTime() ? 1 : 0)
+      : 0
 
-      return {
-        from,
-        to,
-        durationMs,
-        valueArea,
-        timeWeightedAverage: durationMs > 0 ? valueArea / durationMs : 0,
-        sampleCount: atTo.seq - seqBeforeFrom,
-      }
-    }),
-  )
+    return {
+      from,
+      to,
+      durationMs,
+      valueArea,
+      timeWeightedAverage: durationMs > 0 ? valueArea / durationMs : 0,
+      sampleCount: atTo.seq - seqBeforeFrom,
+    }
+  })
 
   const totalDurationMs = results.reduce((s, r) => s + r.durationMs, 0)
   const totalValueArea = results.reduce((s, r) => s + r.valueArea, 0)
