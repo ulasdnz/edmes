@@ -420,7 +420,8 @@ Settled by the owner:
   - the chart offers Current shift, Today, 7 days and 30 days, each with a fixed step of about 24 to 30 points (3.2). Shift steps follow each work center's own calendar, whatever the shifts' lengths;
   - plant figures (the OEE card, the counts by state, the chart) cover the whole plant and need only `readPlantMetrics`, not the caller's work center assignments. Rows, open stops and the Live floor keep the caller's work centers and section permissions (start of section 3). This replaces the 2026-11-26 rule that opened the whole Overview to anyone holding one monitoring section permission;
   - refusing stops on virtual work centers is a separate, later task;
-  - several units: a unit picker that shows only when there is more than one unit, defaulting to the unit with the largest planned time, with every unit's totals in the chart header (3.2).
+  - several units: a unit picker that shows only when there is more than one unit, defaulting to the unit with the largest planned time, with every unit's totals in the chart header (3.2);
+  - production outside shifts counts (overtime must show), and so does its planned time, as the OEE calculation does today; OEE is not inflated by overtime.
 
 Proposed in this document, for the owner to confirm:
 
