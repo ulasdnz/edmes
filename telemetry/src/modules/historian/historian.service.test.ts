@@ -188,7 +188,7 @@ describe('historian.service.getLatest', () => {
     expect(findOneMock).toHaveBeenCalledWith(
       {},
       {
-        sort: { occurredAt: -1, _id: -1 },
+        sort: { occurredAt: -1 },
         projection: { _id: 0, value: 1, occurredAt: 1 },
       },
     )

@@ -356,7 +356,7 @@ export const getLatest = async (tagId: string) => {
   const sample = await collection.findOne<{ value: number; occurredAt: Date }>(
     {},
     {
-      sort: { occurredAt: -1, _id: -1 },
+      sort: { occurredAt: -1 },
       projection: { _id: 0, value: 1, occurredAt: 1 },
     },
   )

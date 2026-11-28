@@ -32,7 +32,7 @@ const mismatch = (item: SummaryBatchRequest, behavior: TagInfo['behavior']): str
 const readLatest = async (tagId: string, stats: { documentsRead: number }) => {
   const sample = await getHistorianCollection(tagId).findOne<{ value: number; occurredAt: Date }>(
     {},
-    { sort: { occurredAt: -1, _id: -1 }, projection: { _id: 0, value: 1, occurredAt: 1 } },
+    { sort: { occurredAt: -1 }, projection: { _id: 0, value: 1, occurredAt: 1 } },
   )
   if (!sample) return null
   stats.documentsRead++

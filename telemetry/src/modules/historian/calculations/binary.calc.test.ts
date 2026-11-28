@@ -457,7 +457,7 @@ describe('calculateStateDurations', () => {
 
       expect(findOneMock).toHaveBeenCalledWith(
         { occurredAt: { $lt: rangeStart } },
-        { sort: { occurredAt: -1, _id: -1 } },
+        { sort: { occurredAt: -1 } },
       )
       expect(findMock).toHaveBeenCalledWith({
         occurredAt: { $gte: rangeStart, $lt: rangeEnd },
