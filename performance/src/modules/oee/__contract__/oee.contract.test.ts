@@ -31,6 +31,8 @@ type StubHandlers = {
 }
 
 let handlers: StubHandlers = {}
+// Every request the telemetry stub received since the last resetHandlers
+let telemetryRequests = 0
 
 type BatchItem = {
   tagId: string
@@ -126,6 +128,10 @@ function makeStubServers() {
 
   const telemApp = express()
   telemApp.use(express.json())
+  telemApp.use((_req, _res, next) => {
+    telemetryRequests++
+    next()
+  })
   telemApp.post('/internal/v1/historian/:tagId/produced-summary', async (req, res) => {
     const fn = handlers.getProducedSummary
     if (fn) return res.json({ data: await fn(req.params.tagId, req.body) })
@@ -183,6 +189,7 @@ afterAll(async () => {
 
 function resetHandlers(override: StubHandlers = {}) {
   handlers = { ...override }
+  telemetryRequests = 0
 }
 
 // ── Shared test fixtures ───────────────────────────────────────────────────────
@@ -639,6 +646,34 @@ describe('Scenario 7: empty range — no job orders → no_context', () => {
     expect(result.productivity.status).toBe('no_context')
     expect(result.quality.status).toBe('no_context')
     expect(result.oee.status).toBe('no_context')
+  })
+
+  // With no job order there is nothing to measure, so telemetry is not asked at all
+  it('answers no_context for a speed-based work center without asking telemetry, also while it is down', async () => {
+    const down = () => {
+      throw new Error('service is down')
+    }
+    resetHandlers({
+      getWorkCenter: () => loomWc(),
+      getJobOrders: () => [],
+      getSummariesBatch: down,
+      getSpeedSummary: down,
+    })
+
+    const result = await calculate({
+      workCenterId: WC_ID,
+      from: FROM,
+      to: TO,
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(result).toMatchObject({
+      availability: { status: 'no_context' },
+      productivity: { status: 'no_context' },
+      quality: { status: 'no_context' },
+      oee: { status: 'no_context' },
+    })
+    expect(telemetryRequests).toBe(0)
   })
 })
 

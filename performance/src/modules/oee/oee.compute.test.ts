@@ -360,7 +360,7 @@ describe('computePass OEE summary', () => {
     )
   })
 
-  it('composition: plannedMs and runMs are the availability figures, jobs the productivity breakdown', () => {
+  it("composition: plannedMs and runMs are the availability figures, jobs the breakdown's ratios, capped per policy", () => {
     const f = shiftFacts({
       jobWindows: [job('jo-a', at('06:00'), at('08:00')), job('jo-1', at('08:00'), at('10:00'))],
       standards: { 'jo-a': [standard(50)], 'jo-1': [standard(40)] },
@@ -371,6 +371,7 @@ describe('computePass OEE summary', () => {
     const { composition } = computePass(ctx, r).summary
     const output = computeOee(ctx, { from: r.from, to: r.to })
 
+    // POLICY allows over 100%: the breakdown's ratios as they are
     expect(composition?.plannedMs).toBe(output.availability.oeeEligibleTimeMs)
     expect(composition?.runMs).toBe(output.availability.effectiveRunTimeMs)
     expect(composition?.jobs).toEqual(
@@ -381,6 +382,34 @@ describe('computePass OEE summary', () => {
       status: output.quality.status,
       ratio: output.quality.ratio,
     })
+  })
+
+  // 44 counts a minute against a 40/min standard, with no adjustment: the job runs at 1.10
+  const fastJob = (allowProductivityOver100: boolean) => {
+    const f = shiftFacts({
+      policy: { ...POLICY, allowProductivityOver100 },
+      quantityAdjustmentsByJobOrderId: {},
+    })
+    const r = request()
+    const ctx = measured(f, r, counter(44, at('08:00')))
+    return { composition: computePass(ctx, r).summary.composition, output: computeOee(ctx, r) }
+  }
+
+  it('composition: a job at 1.10 counts as 1.00 when the policy forbids over 100%', () => {
+    const { composition, output } = fastJob(false)
+
+    expect(output.productivity.jobOrders[0]?.ratio).toBeCloseTo(1.1, 12)
+    expect(composition?.jobs).toEqual([
+      { runMs: output.productivity.jobOrders[0]?.productionRunMs, ratio: 1 },
+    ])
+  })
+
+  it('composition: a job at 1.10 stays 1.10 when the policy allows over 100%', () => {
+    const { composition, output } = fastJob(true)
+
+    expect(composition?.jobs).toHaveLength(1)
+    expect(composition?.jobs[0]?.ratio).toBeCloseTo(1.1, 12)
+    expect(composition?.jobs[0]?.runMs).toBe(output.productivity.jobOrders[0]?.productionRunMs)
   })
 
   it('detail is the public OEE answer of the period', () => {
@@ -402,16 +431,26 @@ describe('computePass OEE summary', () => {
 
 describe('computePass constraints', () => {
   it('variant production gives the same production figures as full, and no OEE, composition, timeline or detail', () => {
-    const f = shiftFacts()
+    // The brief's three unplanned stops: full reads them for its OEE; production ignores them
+    const f = shiftFacts({
+      unplanned: [
+        unplanned('us-1', at('08:10'), at('08:20')),
+        unplanned('us-2', at('08:40'), at('08:55'), 'some-reason'),
+        unplanned('us-3', at('09:20'), at('09:50')),
+      ],
+    })
     const full = request()
     const production = request({ variant: 'production' })
     const fullResult = computePass(measured(f, full, steady), full)
-    const productionResult = computePass(
-      measured({ ...f, unplanned: [] }, production, steady),
-      production,
-    )
+    const productionResult = computePass(measured(f, production, steady), production)
 
+    expect(fullResult.summary.oee?.availability).toBeLessThan(1)
     expect(productionResult.summary.production).toEqual(fullResult.summary.production)
+    expect(productionResult.summary.production).toMatchObject({
+      produced: 9120,
+      plannedSeconds: 6600,
+    })
+    expect(productionResult.summary.production.good).toBeCloseTo(8960, 9)
     expect(productionResult.summary.oee).toBeNull()
     expect(productionResult.summary.composition).toBeNull()
     expect(productionResult.timeline).toBeNull()
@@ -569,20 +608,47 @@ describe('computePass buckets', () => {
   })
 
   it('a stop that spans an hour edge is classified on its whole length before it is cut', () => {
-    // A 3 min stop across 13:00 is a regular stop even though each piece is under the 2 min
-    // micro-stop threshold; a 90 s micro stop across 14:00 stays out of both hours
+    const threshold = POLICY.microStopThresholdMs
+    // A run-mode stop as the unplanned-stop service records it: a micro stop when its whole length
+    // is at most the policy's threshold
+    const runModeStop = (id: string, start: Date, lengthMs: number) =>
+      unplanned(
+        id,
+        start,
+        new Date(start.getTime() + lengthMs),
+        lengthMs <= threshold ? MICRO : null,
+      )
+    // Above the threshold as a whole, below it in each of its pieces on either side of 13:00
+    const longBefore = threshold / 2 + 15_000
+    const longAfter = threshold / 2 + 45_000
+    const long = runModeStop(
+      'us-long',
+      new Date(at('13:00').getTime() - longBefore),
+      longBefore + longAfter,
+    )
+    // Below the threshold as a whole, across 14:00
+    const short = runModeStop(
+      'us-short',
+      new Date(at('14:00').getTime() - 30_000),
+      threshold - 30_000,
+    )
+    expect(longBefore + longAfter).toBeGreaterThan(threshold)
+    expect(Math.max(longBefore, longAfter)).toBeLessThan(threshold)
+
     const f = facts({
       jobWindows: [job('jo-1', at('12:00'), at('15:00'))],
       standards: { 'jo-1': [standard(40)] },
-      unplanned: [
-        unplanned('us-1', new Date('2026-11-23T12:59:00.000Z'), at('13:02')),
-        unplanned('us-micro', new Date('2026-11-23T13:59:30.000Z'), at('14:01'), MICRO),
-      ],
+      unplanned: [long, short],
     })
     const r = request({ from: at('12:00'), to: at('15:00'), end: at('15:00'), step: 'hour' })
     const { buckets } = computePass(measured(f, r, counter(40)), r)
+    const availability = buckets?.map(b => b.oee?.availability) ?? []
 
-    expect(buckets?.map(b => b.oee?.availability)).toEqual([59 / 60, 58 / 60, 1])
+    // The long stop is downtime in both hours, piece by piece; the micro stop in neither
+    const hourMs = 3_600_000
+    expect(availability[0]).toBeCloseTo((hourMs - longBefore) / hourMs, 12)
+    expect(availability[1]).toBeCloseTo((hourMs - longAfter) / hourMs, 12)
+    expect(availability[2]).toBe(1)
   })
 
   it("step 'shift' with two occurrences gives two buckets, each labelled", () => {

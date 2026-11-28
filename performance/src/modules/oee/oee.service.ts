@@ -151,6 +151,6 @@ export async function calculateOee(input: OeeInput): Promise<OeeOutput> {
     step: null,
     variant: 'full',
   }
-  const contexts = await loadContexts([request])
+  const contexts = await loadContexts([request], { factorsOnly: true })
   return computeOee(contexts.get(request) as OeeContext, range)
 }

@@ -1,4 +1,8 @@
-import type { TimelinesBatchItem, UnitJobWindow } from '../../lib/internal-api/production.client.js'
+import type {
+  TimelinesBatchItem,
+  UnitJobWindow,
+  WorkCenterJobs,
+} from '../../lib/internal-api/production.client.js'
 import * as productionClient from '../../lib/internal-api/production.client.js'
 import type { SummaryRequest, SummaryWindow } from '../../lib/internal-api/telemetry.client.js'
 import * as telemetryClient from '../../lib/internal-api/telemetry.client.js'
@@ -12,7 +16,9 @@ import * as reasonService from '../reason/reason.service.js'
 import {
   measuredTag,
   type OeeContext,
+  oeeWindows,
   type PassRequest,
+  readsSpeed,
   type TelemetryFacts,
   telemetryWindows,
   type WindowFacts,
@@ -22,6 +28,12 @@ import * as oeeRepository from './oee.repository.js'
 
 // Telemetry answers at most this many windows of one tag in one call
 const WINDOWS_PER_ITEM = 500
+
+export interface LoadOptions {
+  // The contexts serve computeOee alone, as calculateOee does: telemetry is asked only for the
+  // windows the OEE of each period reads, and no running job is read
+  factorsOnly?: boolean
+}
 
 type Stages = Record<string, number>
 
@@ -115,9 +127,14 @@ async function loadTelemetry(tags: Map<string, TagWindows>): Promise<Map<string,
  * standards, scrap and adjustments, and every telemetry window of every request in one summaries
  * call (a further call only for a tag's windows beyond 500). Requests may name the same work
  * center with different periods; each context holds its own period. A missing or virtual work
- * center gets a context that computePass rejects as calculateOee always did.
+ * center gets a context that computePass rejects as calculateOee always did. Telemetry is asked
+ * only for windows a pass reads: a request without a job order in its period asks for none.
  */
-export async function loadContexts(requests: PassRequest[]): Promise<Map<PassRequest, OeeContext>> {
+export async function loadContexts(
+  requests: PassRequest[],
+  options: LoadOptions = {},
+): Promise<Map<PassRequest, OeeContext>> {
+  const { factorsOnly = false } = options
   const contexts = new Map<PassRequest, OeeContext>()
   if (requests.length === 0) return contexts
   const started = performance.now()
@@ -151,7 +168,9 @@ export async function loadContexts(requests: PassRequest[]): Promise<Map<PassReq
             unplanned: r.variant === 'full',
           })),
         ),
-        productionClient.findWorkCenterJobs(workCenterIds),
+        factorsOnly
+          ? ({} as Record<string, WorkCenterJobs>)
+          : productionClient.findWorkCenterJobs(workCenterIds),
       ]),
   )
 
@@ -247,7 +266,8 @@ export async function loadContexts(requests: PassRequest[]): Promise<Map<PassReq
     f.scrapEntriesByJobOrderId = records.scrapEntriesByJobOrderId
   }
 
-  // Telemetry: every window of every request, one item per tag
+  // Telemetry: every window a request's pass reads, one item per tag. For the OEE alone, only the
+  // windows its factors read over the period
   const tags = new Map<string, TagWindows>()
   requests.forEach((r, i) => {
     const f = facts[i] as WindowFacts
@@ -255,8 +275,9 @@ export async function loadContexts(requests: PassRequest[]): Promise<Map<PassReq
     if (!tag) return
     const known = tags.get(tag.tagId) ?? { kind: tag.kind, windows: new Map(), latest: false }
     tags.set(tag.tagId, known)
-    for (const w of telemetryWindows(f, r)) known.windows.set(windowKey(w), w)
-    if (tag.kind === 'speed') known.latest = true
+    const windows = factorsOnly ? oeeWindows(f, r) : telemetryWindows(f, r)
+    for (const w of windows) known.windows.set(windowKey(w), w)
+    if (!factorsOnly && readsSpeed(f, r)) known.latest = true
   })
   const scrapReasonIds = [
     ...new Set(

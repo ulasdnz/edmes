@@ -22,7 +22,7 @@ import type { IPerformanceRuntimePolicy } from '../policy/policy.model.js'
 import { type AvailabilityResult, calculateAvailability } from './availability.calc.js'
 import type { Diagnostic } from './diagnostics.js'
 import { type NormalizeOutput, normalize } from './interval-normalizer.js'
-import type { OeeRange, StopInterval } from './oee.types.js'
+import type { JobWindow, OeeRange, StopInterval } from './oee.types.js'
 import {
   actualOutputWindowsForJo,
   calculateProductivity,
@@ -335,7 +335,7 @@ const normalized = (f: WindowFacts, range: OeeRange): NormalizeOutput =>
   })
 
 // The windows of a job's time inside a range, split where its standard changes
-function grossWindows(f: WindowFacts, jobs: UnitJobWindow[], range: OeeRange): SummaryWindow[] {
+function grossWindows(f: WindowFacts, jobs: JobWindow[], range: OeeRange): SummaryWindow[] {
   return jobs.flatMap(jw => {
     const inside = clip(jw, { start: range.from, end: range.to })
     if (!inside) return []
@@ -346,14 +346,47 @@ function grossWindows(f: WindowFacts, jobs: UnitJobWindow[], range: OeeRange): S
   })
 }
 
+const measurable = (f: WindowFacts): boolean =>
+  f.workCenter !== null && f.workCenter.type !== 'virtual' && measuredTag(f.workCenter) !== null
+
 /**
- * Every telemetry window a pass reads: the whole period and each bucket, with the productivity
- * windows of the policy's output mode when the variant is `full`, and the running job's time since
- * its start. loadContexts asks telemetry exactly these; computePass reads them by windowKey.
+ * The telemetry windows computeOee reads over a range: the productivity windows of the policy's
+ * output mode and, in net_run_segments, the whole job windows its quality reads. None without a
+ * job order in the range.
+ */
+export function oeeWindows(f: WindowFacts, range: OeeRange): SummaryWindow[] {
+  if (!measurable(f)) return []
+  const n = normalized(f, range)
+  const windows = n.clippedJobWindows.flatMap(jw =>
+    splitAtStandards(
+      actualOutputWindowsForJo(jw, n.productionRunWindows, f.policy.actualOutputWindowMode),
+      f.standards[jw.jobOrderId] ?? [],
+    ),
+  )
+  if (f.policy.actualOutputWindowMode === 'net_run_segments') {
+    windows.push(...grossWindows(f, n.clippedJobWindows, range))
+  }
+  return windows
+}
+
+// The latest speed shows on the pass of a speed-measured work center with a job order in its period
+export function readsSpeed(f: WindowFacts, request: PassRequest): boolean {
+  const tag = f.workCenter && measuredTag(f.workCenter)
+  return (
+    tag?.kind === 'speed' &&
+    f.jobWindows.some(
+      w => w.start.getTime() < request.to.getTime() && w.end.getTime() > request.from.getTime(),
+    )
+  )
+}
+
+/**
+ * Every telemetry window a pass reads: the whole period and each bucket, with the OEE windows when
+ * the variant is `full`, and the running job's time since its start. loadContexts asks telemetry
+ * exactly these; computePass reads them by windowKey.
  */
 export function telemetryWindows(f: WindowFacts, request: PassRequest): SummaryWindow[] {
-  const { workCenter } = f
-  if (!workCenter || workCenter.type === 'virtual' || !measuredTag(workCenter)) return []
+  if (!measurable(f)) return []
 
   const windows = new Map<string, SummaryWindow>()
   const add = (list: SummaryWindow[]) => {
@@ -361,19 +394,9 @@ export function telemetryWindows(f: WindowFacts, request: PassRequest): SummaryW
   }
 
   const pass = { from: request.from, to: request.to }
-  const passJobs = normalized(f, pass).clippedJobWindows as UnitJobWindow[]
+  const passJobs = normalized(f, pass).clippedJobWindows
   for (const range of [pass, ...(bucketRanges(request) ?? [])]) {
-    if (request.variant === 'full') {
-      const n = normalized(f, range)
-      for (const jw of n.clippedJobWindows) {
-        add(
-          splitAtStandards(
-            actualOutputWindowsForJo(jw, n.productionRunWindows, f.policy.actualOutputWindowMode),
-            f.standards[jw.jobOrderId] ?? [],
-          ),
-        )
-      }
-    }
+    if (request.variant === 'full') add(oeeWindows(f, range))
     add(grossWindows(f, passJobs, range))
   }
 
@@ -573,11 +596,15 @@ function headlineOf(output: OeeOutput): OeeHeadline {
   }
 }
 
-function compositionOf(output: OeeOutput): OeeComposition {
+// Each job's ratio is capped at 1 when the policy forbids productivity over 100% (spec §3.3)
+function compositionOf(output: OeeOutput, policy: IPerformanceRuntimePolicy): OeeComposition {
   return {
     plannedMs: output.availability.oeeEligibleTimeMs,
     runMs: output.availability.effectiveRunTimeMs,
-    jobs: output.productivity.jobOrders.map(j => ({ runMs: j.productionRunMs, ratio: j.ratio })),
+    jobs: output.productivity.jobOrders.map(j => ({
+      runMs: j.productionRunMs,
+      ratio: !policy.allowProductivityOver100 && j.ratio > 1 ? 1 : j.ratio,
+    })),
     quality: { status: output.quality.status, ratio: output.quality.ratio },
   }
 }
@@ -791,8 +818,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
         ).plan
       : 0
     : null
-  const tag = measuredTag(workCenter)
-  const speed = tag?.kind === 'speed' ? ctx.telemetry.latest : null
+  const speed = readsSpeed(ctx, request) ? ctx.telemetry.latest : null
 
   const buckets =
     bucketRanges(request)?.map((bucket): PassBucket => {
@@ -803,7 +829,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
         to: bucket.to.toISOString(),
         label: bucket.label,
         oee: bucketOutput && headlineOf(bucketOutput),
-        composition: bucketOutput && compositionOf(bucketOutput),
+        composition: bucketOutput && compositionOf(bucketOutput, ctx.policy),
         production: {
           byUom: productionOf(ctx, workCenter, passJobs, plannedStops, bucket, closedEnd).byUom,
         },
@@ -813,7 +839,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
   return {
     summary: {
       oee: output && headlineOf(output),
-      composition: output && compositionOf(output),
+      composition: output && compositionOf(output, ctx.policy),
       production: { ...passFigures, jobProduced, planToEnd, speed },
       from: request.from.toISOString(),
       to: request.to.toISOString(),

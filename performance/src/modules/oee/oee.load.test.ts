@@ -356,6 +356,48 @@ describe('loadContexts', () => {
     )
   })
 
+  it('asks telemetry nothing for a pass without a job order in its period, not even the latest speed', async () => {
+    const [idle, counted] = [oid(), oid()]
+    floor.set(idle, { snapshot: speedBased(idle), jobs: [] })
+    floor.set(counted, { snapshot: countBased(counted), jobs: [] })
+
+    const requests = [shiftRequest(idle), shiftRequest(counted)]
+    const contexts = await loadContexts(requests)
+
+    expect(callsTo('/internal/v1/historian/summaries:batch')).toHaveLength(0)
+    expect(
+      computePass(contexts.get(requests[0] as PassRequest) as never, requests[0] as PassRequest)
+        .summary.production.speed,
+    ).toBeNull()
+  })
+
+  it('for the OEE alone asks only the windows the OEE of each period reads, and no running job', async () => {
+    const [counted, speed] = [oid(), oid()]
+    floor.set(counted, {
+      snapshot: countBased(counted),
+      jobs: [rawJob(counted, at('05:00'), null)],
+    })
+    floor.set(speed, { snapshot: speedBased(speed), jobs: [rawJob(speed, at('07:00'), null)] })
+
+    await loadContexts([shiftRequest(counted), shiftRequest(speed)], { factorsOnly: true })
+
+    expect(callsTo('/internal/v1/work-center-jobs:batch')).toHaveLength(0)
+    const items = callsTo('/internal/v1/historian/summaries:batch')[0]?.body
+      .items as SummaryItemWire[]
+    const windowsOf = (tagId: string) => {
+      const item = items.find(i => i.tagId === tagId)
+      return (item?.produced ?? item?.speed ?? []).map(w => `${w.from}/${w.to}`)
+    }
+    // execution_span: the job window inside the period, nothing per hour, nothing since the start
+    expect(windowsOf(`counter-${counted}`)).toEqual([
+      `${at('06:00').toISOString()}/${at('10:00').toISOString()}`,
+    ])
+    expect(windowsOf(`speed-${speed}`)).toEqual([
+      `${at('07:00').toISOString()}/${at('10:00').toISOString()}`,
+    ])
+    expect(items.some(i => i.latest)).toBe(false)
+  })
+
   it('sends the windows of a tag beyond 500 in a further call and attributes every result back', async () => {
     const wc = oid()
     floor.set(wc, { snapshot: countBased(wc), jobs: [rawJob(wc, at('06:00'), null)] })

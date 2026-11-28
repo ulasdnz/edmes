@@ -208,7 +208,8 @@ describe('calculateOee — stage orchestration', () => {
     expect(reasonService.getSystemReasonIdByCode).not.toHaveBeenCalled()
     expect(reasonService.findIds).toHaveBeenCalledOnce()
     expect(productionClient.findJobWindowsBatch).toHaveBeenCalledOnce()
-    expect(productionClient.findWorkCenterJobs).toHaveBeenCalledOnce()
+    // The OEE reads no running job
+    expect(productionClient.findWorkCenterJobs).not.toHaveBeenCalled()
     expect(oeeRepository.findStopsForOeeBatch).toHaveBeenCalledOnce()
     expect(vi.mocked(oeeRepository.findStopsForOeeBatch).mock.calls[0][0]).toEqual([
       { workCenterId: WC_ID, from: RANGE.from, to: RANGE.to, end: RANGE.to, unplanned: true },
