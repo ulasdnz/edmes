@@ -151,6 +151,22 @@ describe('findProductStandardTimelinesBatch', () => {
       ]),
     ).rejects.toMatchObject({ statusCode: 503, message: 'error.production_unreachable' })
   })
+
+  it('treats a 404 as production unreachable, not as no standards', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404 })
+
+    await expect(
+      productionClient.findProductStandardTimelinesBatch([
+        {
+          jobOrderId: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+          workCenterId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+          productId: 'cccccccccccccccccccccccc',
+          from: new Date(),
+          to: new Date(),
+        },
+      ]),
+    ).rejects.toMatchObject({ statusCode: 503, message: 'error.production_unreachable' })
+  })
 })
 
 describe('findJobOrderRecordsBatch', () => {
@@ -199,6 +215,17 @@ describe('findJobOrderRecordsBatch', () => {
           },
         ],
         include: ['quantity_adjustments'],
+      }),
+    ).rejects.toMatchObject({ statusCode: 503, message: 'error.production_unreachable' })
+  })
+
+  it('treats a 404 as production unreachable, not as no records', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404 })
+
+    await expect(
+      productionClient.findJobOrderRecordsBatch({
+        items: [{ jobOrderId: 'bbbbbbbbbbbbbbbbbbbbbbbb', from: new Date(), to: new Date() }],
+        include: ['quantity_adjustments', 'scrap_entries'],
       }),
     ).rejects.toMatchObject({ statusCode: 503, message: 'error.production_unreachable' })
   })

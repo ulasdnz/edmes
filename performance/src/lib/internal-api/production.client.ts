@@ -146,25 +146,30 @@ export async function findProductStandardTimelinesBatch(
   if (items.length === 0) return {}
 
   const answers = await Promise.all(
-    chunked(items, ITEMS_BATCH_LIMIT).map(chunk =>
-      request<{ items: TimelineResultItem[] }>('/internal/v1/product-standards/timelines:batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          items: chunk.map(i => ({
-            jobOrderId: i.jobOrderId,
-            workCenterId: i.workCenterId,
-            productId: i.productId,
-            from: i.from.toISOString(),
-            to: i.to.toISOString(),
-          })),
-        }),
-      }),
-    ),
+    chunked(items, ITEMS_BATCH_LIMIT).map(async chunk => {
+      const answer = await request<{ items: TimelineResultItem[] }>(
+        '/internal/v1/product-standards/timelines:batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: chunk.map(i => ({
+              jobOrderId: i.jobOrderId,
+              workCenterId: i.workCenterId,
+              productId: i.productId,
+              from: i.from.toISOString(),
+              to: i.to.toISOString(),
+            })),
+          }),
+        },
+      )
+      if (answer === null) throw unreachable()
+      return answer
+    }),
   )
 
   const map: Record<string, ProductStandardTimeline[]> = {}
   for (const result of answers) {
-    for (const entry of result?.items ?? []) map[entry.jobOrderId] = entry.standards
+    for (const entry of result.items) map[entry.jobOrderId] = entry.standards
   }
   return map
 }
@@ -183,24 +188,29 @@ export async function findJobOrderRecordsBatch({
   if (items.length === 0) return merged
 
   const answers = await Promise.all(
-    chunked(items, ITEMS_BATCH_LIMIT).map(chunk =>
-      request<JobOrderRecordsBatchResult>('/internal/v1/job-order-records:batch', {
-        method: 'POST',
-        body: JSON.stringify({
-          items: chunk.map(i => ({
-            jobOrderId: i.jobOrderId,
-            from: i.from.toISOString(),
-            to: i.to.toISOString(),
-          })),
-          include,
-        }),
-      }),
-    ),
+    chunked(items, ITEMS_BATCH_LIMIT).map(async chunk => {
+      const answer = await request<JobOrderRecordsBatchResult>(
+        '/internal/v1/job-order-records:batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: chunk.map(i => ({
+              jobOrderId: i.jobOrderId,
+              from: i.from.toISOString(),
+              to: i.to.toISOString(),
+            })),
+            include,
+          }),
+        },
+      )
+      if (answer === null) throw unreachable()
+      return answer
+    }),
   )
 
   for (const result of answers) {
-    Object.assign(merged.quantityAdjustmentsByJobOrderId, result?.quantityAdjustmentsByJobOrderId)
-    Object.assign(merged.scrapEntriesByJobOrderId, result?.scrapEntriesByJobOrderId)
+    Object.assign(merged.quantityAdjustmentsByJobOrderId, result.quantityAdjustmentsByJobOrderId)
+    Object.assign(merged.scrapEntriesByJobOrderId, result.scrapEntriesByJobOrderId)
   }
   return merged
 }
