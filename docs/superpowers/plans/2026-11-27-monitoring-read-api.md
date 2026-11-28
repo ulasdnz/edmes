@@ -368,7 +368,7 @@
     - `bucketsOf` for 06:30–10:42 → 06:30–07:00, then whole hours, then 10:00–10:42;
     - `bucketsOf(last7Days, 'day')` → 7 buckets;
     - `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start;
-    - `fixedBuckets` for a shift 06:00–14:00 at 10:42 → 20-minute steps, 13 buckets, the last 10:40–10:42; for 06:00–16:00 → 25-minute steps; a request at 10:43 keeps the first 12 buckets' times unchanged.
+    - `fixedBuckets` for a shift 06:00–14:00 at 10:42 → 20-minute steps, 15 buckets (14 whole ones from 06:00 to 10:40, then 10:40–10:42); for 06:00–16:00 → 25-minute steps; a request at 10:43 keeps the first 14 buckets' times unchanged.
   - `state.test.ts`:
     - the four states with their `since`;
     - planned and unplanned together → `planned_stop`;
