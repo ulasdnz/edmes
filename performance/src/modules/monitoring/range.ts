@@ -83,7 +83,7 @@ export function resolveRange(
 
 // The start of the plant clock hour `at` falls in. Offsets are whole minutes, so an hour is a
 // whole 3,600,000 ms from its start, also on a day the clock changes.
-const hourStart = (at: Date): Date => {
+export const hourStart = (at: Date): Date => {
   const local = new TZDate(at, config.PLANT_TIMEZONE)
   const intoHourMs =
     local.getMinutes() * 60_000 + local.getSeconds() * 1000 + local.getMilliseconds()

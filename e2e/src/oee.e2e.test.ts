@@ -67,7 +67,9 @@ describe('OEE across telemetry, work-center, production and performance', () => 
   // but nobody recorded it until the run was over and every stroke counted as 4 parts. A
   // supervisor who may backdate standards dates the 1 part standard back to that minute, with the
   // reason, and OEE follows: 40 + 10 + 10 = 60 parts instead of 120, half of them scrapped.
-  it('lets a supervisor correct a standard after the fact, with a reason', async () => {
+  // GET /oee keeps a pass over a past range for 60 s, so the correction shows within one pass
+  // lifetime.
+  it('lets a supervisor correct a standard after the fact, with a reason, shown within one pass lifetime', async () => {
     const { api } = await loginAsAdmin()
     const start = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 10 * 60_000)
     const minute = (n: number) => new Date(start.getTime() + n * 60_000)
@@ -84,12 +86,17 @@ describe('OEE across telemetry, work-center, production and performance', () => 
     await expect(createStandard(api, line, minute(1), 10, 1)).rejects.toThrow('answered 400')
     await createStandard(api, line, minute(1), 10, 1, 'Three die holes blocked from minute 1')
 
-    expect(await oeeOf(api, line.press._id, start, minute(3))).toMatchObject({
+    const corrected = await eventually(
+      () => oeeOf(api, line.press._id, start, minute(3)),
+      oee => (oee as { quality: { percentage: number } }).quality.percentage !== 75,
+      75_000,
+    )
+    expect(corrected).toMatchObject({
       productivity: { percentage: 100, status: 'ok' },
       quality: { percentage: 50, status: 'ok' },
       oee: { percentage: 50, status: 'ok' },
     })
-  })
+  }, 150_000)
 
   // A loom's ideal speed is 400 picks a minute, at which it weaves 2 m² of carpet a minute. For
   // ten minutes it runs at 300 picks a minute (15 m²) and 3 m² are scrapped.

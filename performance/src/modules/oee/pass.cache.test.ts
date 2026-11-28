@@ -1,0 +1,432 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest'
+
+// The passes are cached on a real Redis. Performance builds its clients from REDIS_URL when their
+// module loads, so Redis starts before the imports below run.
+const { redis } = await vi.hoisted(async () => {
+  const { startRedisTestContainer } = await import('@mes/testing')
+  const redis = await startRedisTestContainer()
+  process.env.REDIS_URL = redis.url
+  return { redis }
+})
+
+import { Redis } from 'ioredis'
+import { logger } from '../../lib/logger.js'
+import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
+import * as requestMetrics from '../../lib/request-metrics.js'
+import { withRequestMetrics } from '../../lib/request-metrics.js'
+import { resolveRange } from '../monitoring/range.js'
+import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
+import { countBased, type Floor, oid, rawJob, stubFloor } from './_test-floor.js'
+import type { PassRequest } from './oee.compute.js'
+import * as oeeLoad from './oee.load.js'
+import { getPasses, type PassOutcome, type PassPart, passTtlSeconds } from './pass.cache.js'
+
+const PARTS: PassPart[] = ['summary', 'timeline', 'buckets', 'detail']
+const at = (hhmm: string, day = '15') => new Date(`2026-01-${day}T${hhmm}:00.000Z`)
+
+// The current shift 06:00–14:00 measured to 10:00: a live period
+const shiftRequest = (workCenterId: string, over: Partial<PassRequest> = {}): PassRequest => ({
+  workCenterId,
+  from: at('06:00'),
+  to: at('10:00'),
+  end: at('14:00'),
+  step: 'hour',
+  variant: 'full',
+  ...over,
+})
+
+// A closed period: its `to` is its end, in the past
+const closedRequest = (workCenterId: string, over: Partial<PassRequest> = {}) =>
+  shiftRequest(workCenterId, { to: at('14:00'), end: at('14:00'), step: null, ...over })
+
+// The key a part of the pass is stored under, with the service's prefix
+const storedKey = (r: PassRequest, part: PassPart) =>
+  `performance:pass:v1:${r.workCenterId}:${r.variant}:${
+    r.step === null ? 'none' : typeof r.step === 'string' ? r.step : `s${r.step.seconds}`
+  }:${r.from.toISOString()}:${r.to.toISOString()}:${r.end.toISOString()}:${part}`
+
+const logged = (spy: MockInstance, event: string) =>
+  spy.mock.calls.filter(c => (c[1] as Record<string, unknown> | undefined)?.event === event)
+
+const outcomesOf = (requests: PassRequest[], answer: Map<PassRequest, PassOutcome>) =>
+  requests.map(r => answer.get(r))
+
+// A raw client sees the keys as Redis stores them, prefix included
+let raw: Redis
+let floor: Floor
+
+function seed(n: number): string[] {
+  const ids = Array.from({ length: n }, oid)
+  for (const id of ids) {
+    floor.workCenters.set(id, { snapshot: countBased(id), jobs: [rawJob(id, at('05:00'), null)] })
+  }
+  return ids
+}
+
+beforeAll(async () => {
+  await initRedis()
+  raw = new Redis(redis.url)
+})
+
+afterAll(async () => {
+  raw.disconnect()
+  await closeRedis()
+  await redis.stop()
+})
+
+beforeEach(async () => {
+  floor = stubFloor()
+  await redisClient.flushall()
+  await bootstrapSystemReasons()
+})
+
+afterEach(() => {
+  passTtlSeconds.live = 30
+  passTtlSeconds.closed = 60
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('getPasses', () => {
+  it('[HIGH] ten concurrent calls for the same 10 requests compute 10 passes in one load', async () => {
+    const ids = seed(10)
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+    const info = vi.spyOn(logger, 'info')
+
+    const answers = await Promise.all(
+      Array.from({ length: 10 }, () => {
+        const requests = ids.map(id => shiftRequest(id))
+        return withRequestMetrics(async () =>
+          outcomesOf(requests, await getPasses(requests, PARTS)),
+        )
+      }),
+    )
+
+    expect(loads).toHaveBeenCalledOnce()
+    expect(loads.mock.calls[0]?.[0]).toHaveLength(10)
+    expect(answers.reduce((sum, a) => sum + a.metrics.passes, 0)).toBe(10)
+    expect(logged(info, 'oee.loaded')).toHaveLength(1)
+    for (const { result } of answers) {
+      expect(result.every(o => o?.ok)).toBe(true)
+      expect(result).toEqual(answers[0]?.result)
+    }
+  })
+
+  it('reads every needed key with one MGET and writes the four parts of each pass with one pipeline', async () => {
+    const requests = seed(10).map(id => shiftRequest(id))
+    const mget = vi.spyOn(redisClient, 'mget')
+    const pipeline = vi.spyOn(redisClient, 'pipeline')
+    const counted = vi.spyOn(requestMetrics, 'countPass')
+
+    await getPasses(requests, PARTS)
+
+    expect(mget).toHaveBeenCalledOnce()
+    expect(mget.mock.calls[0]?.[0]).toEqual(
+      requests.flatMap(r => PARTS.map(p => storedKey(r, p).replace('performance:', ''))),
+    )
+    expect(pipeline).toHaveBeenCalledOnce()
+    expect(counted).toHaveBeenCalledWith(10)
+    // pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part} under the prefix
+    expect((await raw.keys('performance:pass:v1:*')).sort()).toEqual(
+      requests.flatMap(r => PARTS.map(p => storedKey(r, p))).sort(),
+    )
+  })
+
+  it('a second call within 30 s computes no pass and answers the same parts from Redis', async () => {
+    const ids = seed(10)
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+    const firstRequests = ids.map(id => shiftRequest(id))
+    const first = await withRequestMetrics(async () =>
+      outcomesOf(firstRequests, await getPasses(firstRequests, PARTS)),
+    )
+
+    const secondRequests = ids.map(id => shiftRequest(id))
+    const second = await withRequestMetrics(async () =>
+      outcomesOf(secondRequests, await getPasses(secondRequests, PARTS)),
+    )
+
+    expect(first.metrics.passes).toBe(10)
+    expect(second.metrics.passes).toBe(0)
+    expect(second.metrics.cacheHits).toBe(10)
+    expect(loads).toHaveBeenCalledOnce()
+    expect(second.result).toEqual(first.result)
+  })
+
+  it('computes the passes again once their lifetime is over', async () => {
+    passTtlSeconds.live = 1
+    const requests = seed(10).map(id => shiftRequest(id))
+    await getPasses(requests, PARTS)
+    const key = storedKey(requests[0] as PassRequest, 'summary')
+    expect(await raw.exists(key)).toBe(1)
+
+    await vi.waitFor(async () => expect(await raw.exists(key)).toBe(0), {
+      timeout: 5_000,
+      interval: 100,
+    })
+    const again = await withRequestMetrics(() => getPasses(requests, PARTS))
+
+    expect(again.metrics.passes).toBe(10)
+  })
+
+  it('[HIGH] B asking for 5–15 while A still loads 1–10 waits for 5–10 and loads only 11–15', async () => {
+    const ids = seed(15)
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+    const info = vi.spyOn(logger, 'info')
+    let release = () => {}
+    floor.gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+
+    const aRequests = ids.slice(0, 10).map(id => shiftRequest(id))
+    const a = withRequestMetrics(() => getPasses(aRequests, PARTS))
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(1))
+    const bRequests = ids.slice(4, 15).map(id => shiftRequest(id))
+    const b = withRequestMetrics(() => getPasses(bRequests, PARTS))
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(2))
+    floor.gate = null
+    release()
+    const [aAnswer, bAnswer] = await Promise.all([a, b])
+
+    expect(loads.mock.calls[0]?.[0].map(r => r.workCenterId)).toEqual(ids.slice(0, 10))
+    expect(loads.mock.calls[1]?.[0].map(r => r.workCenterId)).toEqual(ids.slice(10, 15))
+    expect(aAnswer.metrics.passes).toBe(10)
+    expect(bAnswer.metrics.passes).toBe(5)
+    expect(logged(info, 'oee.loaded')).toHaveLength(2)
+    // B's passes for 5–10 are the ones A computed
+    expect(outcomesOf(bRequests.slice(0, 6), bAnswer.result)).toEqual(
+      outcomesOf(aRequests.slice(4, 10), aAnswer.result),
+    )
+    expect([...bAnswer.result.values()].every(o => o.ok)).toBe(true)
+  })
+
+  it('asking only summary reads only the summary keys and answers only that part', async () => {
+    const requests = seed(3).map(id => shiftRequest(id))
+    await getPasses(requests, PARTS)
+    const mget = vi.spyOn(redisClient, 'mget')
+
+    const answer = await withRequestMetrics(() => getPasses(requests, ['summary']))
+
+    expect(mget).toHaveBeenCalledOnce()
+    expect(mget.mock.calls[0]?.[0]).toEqual(
+      requests.map(r => storedKey(r, 'summary').replace('performance:', '')),
+    )
+    expect(answer.metrics.passes).toBe(0)
+    for (const outcome of answer.result.values()) {
+      expect(outcome.ok && Object.keys(outcome.parts)).toEqual(['summary'])
+    }
+  })
+
+  it('computes again a pass whose asked parts are not all in Redis', async () => {
+    const requests = seed(3).map(id => shiftRequest(id))
+    await getPasses(requests, PARTS)
+    await raw.del(storedKey(requests[0] as PassRequest, 'detail'))
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+    const answer = await withRequestMetrics(() => getPasses(requests, ['summary', 'detail']))
+
+    expect(answer.metrics.passes).toBe(1)
+    expect(loads.mock.calls[0]?.[0]).toEqual([requests[0]])
+    expect([...answer.result.values()].every(o => o.ok && o.parts.detail)).toBe(true)
+  })
+
+  it('answers two requests naming the same pass from one computation', async () => {
+    const [id] = seed(1) as [string]
+    const [r1, r2] = [shiftRequest(id), shiftRequest(id)]
+
+    const answer = await withRequestMetrics(() => getPasses([r1, r2], PARTS))
+
+    expect(answer.metrics.passes).toBe(1)
+    expect(answer.result.get(r1)).toEqual(answer.result.get(r2))
+  })
+})
+
+describe('getPasses keys and lifetimes', () => {
+  it('keeps a pass over a live period 30 s', async () => {
+    const [id] = seed(1) as [string]
+    const request = shiftRequest(id)
+
+    await getPasses([request], PARTS)
+
+    for (const part of PARTS) {
+      const ttl = await raw.ttl(storedKey(request, part))
+      expect(ttl).toBeGreaterThan(25)
+      expect(ttl).toBeLessThanOrEqual(30)
+    }
+  })
+
+  it.each([
+    ['previous shift', closedRequest],
+    [
+      'yesterday',
+      (id: string) =>
+        shiftRequest(id, { from: at('00:00', '14'), to: at('00:00'), end: at('00:00') }),
+    ],
+    [
+      'a past from/to',
+      (id: string) => closedRequest(id, { from: at('07:00'), to: at('08:00'), end: at('08:00') }),
+    ],
+  ])('keeps a pass over a closed period (%s) 60 s', async (_name, build) => {
+    const [id] = seed(1) as [string]
+    const request = build(id)
+
+    await getPasses([request], PARTS)
+
+    for (const part of PARTS) {
+      const ttl = await raw.ttl(storedKey(request, part))
+      expect(ttl).toBeGreaterThan(55)
+      expect(ttl).toBeLessThanOrEqual(60)
+    }
+  })
+
+  it('gives two viewers in the same 30 s one key, and a viewer after the boundary another', async () => {
+    const [id] = seed(1) as [string]
+    const shifts = {
+      current: {
+        shiftId: 'f'.repeat(24),
+        name: 'Morning',
+        startedAt: at('06:00'),
+        endsAt: at('14:00'),
+      },
+      previous: null,
+    }
+    const requestAt = (now: string) => {
+      const range = resolveRange('currentShift', new Date(now), shifts)
+      if (!range) throw new Error('no range')
+      return shiftRequest(id, { from: range.from, to: range.to, end: range.end })
+    }
+
+    const first = await withRequestMetrics(() =>
+      getPasses([requestAt('2026-01-15T07:42:11.000Z')], PARTS),
+    )
+    const second = await withRequestMetrics(() =>
+      getPasses([requestAt('2026-01-15T07:42:29.000Z')], PARTS),
+    )
+    const third = await withRequestMetrics(() =>
+      getPasses([requestAt('2026-01-15T07:42:31.000Z')], PARTS),
+    )
+
+    expect([first.metrics.passes, second.metrics.passes, third.metrics.passes]).toEqual([1, 0, 1])
+  })
+
+  it('stores two passes with the same from, to and step but different ends under two keys (Ruling 21)', async () => {
+    const [id] = seed(1) as [string]
+    const shift = shiftRequest(id, { from: at('00:00'), end: at('08:00') })
+    const today = shiftRequest(id, { from: at('00:00'), end: at('00:00', '16') })
+
+    const answer = await withRequestMetrics(() => getPasses([shift, today], PARTS))
+
+    expect(answer.metrics.passes).toBe(2)
+    for (const part of PARTS) {
+      expect(await raw.exists(storedKey(shift, part))).toBe(1)
+      expect(await raw.exists(storedKey(today, part))).toBe(1)
+    }
+  })
+})
+
+describe('getPasses failures (Ruling 20)', () => {
+  it('answers a pass that cannot be computed with its error, caches nothing of it, and still answers the others', async () => {
+    const [known] = seed(1) as [string]
+    const unknown = oid()
+    const requests = [shiftRequest(known), shiftRequest(unknown)]
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+    const first = await withRequestMetrics(() => getPasses(requests, PARTS))
+    const failed = first.result.get(requests[1] as PassRequest)
+
+    expect(first.result.get(requests[0] as PassRequest)?.ok).toBe(true)
+    expect(failed?.ok).toBe(false)
+    expect(failed?.ok === false && failed.error).toMatchObject({
+      statusCode: 404,
+      message: 'error.not_found',
+    })
+    expect(first.metrics.passes).toBe(1)
+    expect(await raw.keys(`performance:pass:v1:${unknown}:*`)).toEqual([])
+
+    const second = await withRequestMetrics(() => getPasses(requests, PARTS))
+
+    expect(second.metrics.passes).toBe(0)
+    expect(loads).toHaveBeenCalledTimes(2)
+    expect(loads.mock.calls[1]?.[0].map(r => r.workCenterId)).toEqual([unknown])
+    expect(second.result.get(requests[1] as PassRequest)?.ok).toBe(false)
+  })
+
+  it('a failed telemetry call fails only the passes that read telemetry', async () => {
+    const [running] = seed(1) as [string]
+    const idle = oid()
+    floor.workCenters.set(idle, { snapshot: countBased(idle), jobs: [] })
+    floor.failing.set('/internal/v1/historian/summaries:batch', 503)
+    const requests = [shiftRequest(running), shiftRequest(idle)]
+
+    const answer = await withRequestMetrics(() => getPasses(requests, PARTS))
+    const [read, notRead] = outcomesOf(requests, answer.result)
+
+    expect(read?.ok === false && read.error).toMatchObject({
+      statusCode: 503,
+      message: 'error.telemetry_unreachable',
+    })
+    expect(notRead?.ok && notRead.parts.summary?.oee?.status).toBe('no_context')
+    expect(answer.metrics.passes).toBe(1)
+    expect(await raw.keys(`performance:pass:v1:${running}:*`)).toEqual([])
+    expect(await raw.keys(`performance:pass:v1:${idle}:*`)).toHaveLength(4)
+  })
+
+  it('a failed load fails its passes, its waiters get the same error, and nothing of it is served later', async () => {
+    const ids = seed(3)
+    floor.failing.set('/internal/v1/job-order-windows:batch', 503)
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+    const mget = vi.spyOn(redisClient, 'mget')
+    let release = () => {}
+    floor.gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+
+    const loading = ids.map(id => shiftRequest(id))
+    const a = getPasses(loading, PARTS)
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(1))
+    const waiting = ids.map(id => shiftRequest(id))
+    const b = getPasses(waiting, PARTS)
+    // Once B's MGET has answered, B waits on A's passes
+    await vi.waitFor(() =>
+      expect(mget.mock.settledResults.filter(r => r.type === 'fulfilled')).toHaveLength(2),
+    )
+    floor.gate = null
+    release()
+    const [aAnswer, bAnswer] = await Promise.all([a, b])
+
+    expect(loads).toHaveBeenCalledOnce()
+    loading.forEach((r, i) => {
+      const loaderOutcome = aAnswer.get(r)
+      const waiterOutcome = bAnswer.get(waiting[i] as PassRequest)
+      expect(loaderOutcome?.ok === false && loaderOutcome.error).toMatchObject({
+        statusCode: 503,
+        message: 'error.production_unreachable',
+      })
+      expect(waiterOutcome?.ok === false && waiterOutcome.error).toBe(
+        loaderOutcome?.ok === false && loaderOutcome.error,
+      )
+    })
+    expect(await raw.keys('performance:pass:v1:*')).toEqual([])
+
+    floor.failing.clear()
+    const again = await withRequestMetrics(() =>
+      getPasses(
+        ids.map(id => shiftRequest(id)),
+        PARTS,
+      ),
+    )
+
+    expect(loads).toHaveBeenCalledTimes(2)
+    expect(again.metrics.passes).toBe(3)
+    expect([...again.result.values()].every(o => o.ok)).toBe(true)
+  })
+})

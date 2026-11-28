@@ -1,0 +1,1471 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Performance Service API",
+    "version": "1.0.0",
+    "description": "Performance microservice — OEE, planned/unplanned stops, reasons and performance policy."
+  },
+  "servers": [
+    {
+      "url": "/api/v1",
+      "description": "Public / Protected API"
+    },
+    {
+      "url": "/internal/v1",
+      "description": "Internal (inter-service)"
+    }
+  ],
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "paths": {
+    "/oee": {
+      "get": {
+        "tags": [
+          "OEE"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "OEE of a work center over a named range or from/to (requires readOee)",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "workCenterId",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "currentShift",
+                "previousShift",
+                "today",
+                "yesterday"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each factor with its percentage, unrounded ratio and figures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "workCenterId": {
+                          "type": "string"
+                        },
+                        "range": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "from": {
+                                  "type": "string"
+                                },
+                                "to": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "to"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "availability": {
+                          "type": "object",
+                          "properties": {
+                            "percentage": {
+                              "type": "number"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "ok",
+                                "no_context",
+                                "not_calculable"
+                              ]
+                            },
+                            "diagnostics": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string",
+                                    "enum": [
+                                      "info",
+                                      "warning",
+                                      "error"
+                                    ]
+                                  },
+                                  "context": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "severity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "ratio": {
+                              "type": "number"
+                            },
+                            "figures": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "plannedMs": {
+                                      "type": "number"
+                                    },
+                                    "runMs": {
+                                      "type": "number"
+                                    },
+                                    "downtimeMs": {
+                                      "type": "number"
+                                    },
+                                    "excludedStopMs": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "plannedMs",
+                                    "runMs",
+                                    "downtimeMs",
+                                    "excludedStopMs"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "percentage",
+                            "status",
+                            "diagnostics",
+                            "ratio",
+                            "figures"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "productivity": {
+                          "type": "object",
+                          "properties": {
+                            "percentage": {
+                              "type": "number"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "ok",
+                                "no_context",
+                                "not_calculable"
+                              ]
+                            },
+                            "diagnostics": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string",
+                                    "enum": [
+                                      "info",
+                                      "warning",
+                                      "error"
+                                    ]
+                                  },
+                                  "context": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "severity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "ratio": {
+                              "type": "number"
+                            },
+                            "figures": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "actualOutput": {
+                                      "type": "number"
+                                    },
+                                    "idealOutput": {
+                                      "type": "number"
+                                    },
+                                    "jobs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "jobOrderId": {
+                                            "type": "string"
+                                          },
+                                          "runMs": {
+                                            "type": "number"
+                                          },
+                                          "ratio": {
+                                            "type": "number"
+                                          },
+                                          "actualOutput": {
+                                            "type": "number"
+                                          },
+                                          "idealOutput": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "jobOrderId",
+                                          "runMs",
+                                          "ratio",
+                                          "actualOutput",
+                                          "idealOutput"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "actualOutput",
+                                    "idealOutput",
+                                    "jobs"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "percentage",
+                            "status",
+                            "diagnostics",
+                            "ratio",
+                            "figures"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "quality": {
+                          "type": "object",
+                          "properties": {
+                            "percentage": {
+                              "type": "number"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "ok",
+                                "no_context",
+                                "not_calculable"
+                              ]
+                            },
+                            "diagnostics": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string",
+                                    "enum": [
+                                      "info",
+                                      "warning",
+                                      "error"
+                                    ]
+                                  },
+                                  "context": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "severity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "ratio": {
+                              "type": "number"
+                            },
+                            "figures": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "total": {
+                                      "type": "number"
+                                    },
+                                    "good": {
+                                      "type": "number"
+                                    },
+                                    "oeeScrap": {
+                                      "type": "number"
+                                    },
+                                    "excludedScrap": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "total",
+                                    "good",
+                                    "oeeScrap",
+                                    "excludedScrap"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "percentage",
+                            "status",
+                            "diagnostics",
+                            "ratio",
+                            "figures"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "oee": {
+                          "type": "object",
+                          "properties": {
+                            "percentage": {
+                              "type": "number"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "ok",
+                                "no_context",
+                                "not_calculable"
+                              ]
+                            },
+                            "diagnostics": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string",
+                                    "enum": [
+                                      "info",
+                                      "warning",
+                                      "error"
+                                    ]
+                                  },
+                                  "context": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "severity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "ratio": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "percentage",
+                            "status",
+                            "diagnostics",
+                            "ratio"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "diagnostics": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string"
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info",
+                                  "warning",
+                                  "error"
+                                ]
+                              },
+                              "context": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {}
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "workCenterId",
+                        "range",
+                        "availability",
+                        "productivity",
+                        "quality",
+                        "oee",
+                        "diagnostics"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameters, or both or neither range forms"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Work center not found or not visible"
+          },
+          "503": {
+            "description": "A service the OEE reads cannot answer"
+          }
+        }
+      }
+    },
+    "/oee/series": {
+      "get": {
+        "tags": [
+          "OEE"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "OEE of a work center over a range and each plant clock hour in it (requires readOee)",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "workCenterId",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "currentShift",
+                "today",
+                "yesterday"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The total and one result per hour, the last one partial",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "workCenterId": {
+                          "type": "string"
+                        },
+                        "step": {
+                          "type": "string",
+                          "const": "hour"
+                        },
+                        "total": {
+                          "type": "object",
+                          "properties": {
+                            "workCenterId": {
+                              "type": "string"
+                            },
+                            "range": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "from": {
+                                      "type": "string"
+                                    },
+                                    "to": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "from",
+                                    "to"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "availability": {
+                              "type": "object",
+                              "properties": {
+                                "percentage": {
+                                  "type": "number"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ok",
+                                    "no_context",
+                                    "not_calculable"
+                                  ]
+                                },
+                                "diagnostics": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": "string"
+                                      },
+                                      "severity": {
+                                        "type": "string",
+                                        "enum": [
+                                          "info",
+                                          "warning",
+                                          "error"
+                                        ]
+                                      },
+                                      "context": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                          "type": "string"
+                                        },
+                                        "additionalProperties": {}
+                                      }
+                                    },
+                                    "required": [
+                                      "code",
+                                      "severity"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "ratio": {
+                                  "type": "number"
+                                },
+                                "figures": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "plannedMs": {
+                                          "type": "number"
+                                        },
+                                        "runMs": {
+                                          "type": "number"
+                                        },
+                                        "downtimeMs": {
+                                          "type": "number"
+                                        },
+                                        "excludedStopMs": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "plannedMs",
+                                        "runMs",
+                                        "downtimeMs",
+                                        "excludedStopMs"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "percentage",
+                                "status",
+                                "diagnostics",
+                                "ratio",
+                                "figures"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "productivity": {
+                              "type": "object",
+                              "properties": {
+                                "percentage": {
+                                  "type": "number"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ok",
+                                    "no_context",
+                                    "not_calculable"
+                                  ]
+                                },
+                                "diagnostics": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": "string"
+                                      },
+                                      "severity": {
+                                        "type": "string",
+                                        "enum": [
+                                          "info",
+                                          "warning",
+                                          "error"
+                                        ]
+                                      },
+                                      "context": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                          "type": "string"
+                                        },
+                                        "additionalProperties": {}
+                                      }
+                                    },
+                                    "required": [
+                                      "code",
+                                      "severity"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "ratio": {
+                                  "type": "number"
+                                },
+                                "figures": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "actualOutput": {
+                                          "type": "number"
+                                        },
+                                        "idealOutput": {
+                                          "type": "number"
+                                        },
+                                        "jobs": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "properties": {
+                                              "jobOrderId": {
+                                                "type": "string"
+                                              },
+                                              "runMs": {
+                                                "type": "number"
+                                              },
+                                              "ratio": {
+                                                "type": "number"
+                                              },
+                                              "actualOutput": {
+                                                "type": "number"
+                                              },
+                                              "idealOutput": {
+                                                "type": "number"
+                                              }
+                                            },
+                                            "required": [
+                                              "jobOrderId",
+                                              "runMs",
+                                              "ratio",
+                                              "actualOutput",
+                                              "idealOutput"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        }
+                                      },
+                                      "required": [
+                                        "actualOutput",
+                                        "idealOutput",
+                                        "jobs"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "percentage",
+                                "status",
+                                "diagnostics",
+                                "ratio",
+                                "figures"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "quality": {
+                              "type": "object",
+                              "properties": {
+                                "percentage": {
+                                  "type": "number"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ok",
+                                    "no_context",
+                                    "not_calculable"
+                                  ]
+                                },
+                                "diagnostics": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": "string"
+                                      },
+                                      "severity": {
+                                        "type": "string",
+                                        "enum": [
+                                          "info",
+                                          "warning",
+                                          "error"
+                                        ]
+                                      },
+                                      "context": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                          "type": "string"
+                                        },
+                                        "additionalProperties": {}
+                                      }
+                                    },
+                                    "required": [
+                                      "code",
+                                      "severity"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "ratio": {
+                                  "type": "number"
+                                },
+                                "figures": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "total": {
+                                          "type": "number"
+                                        },
+                                        "good": {
+                                          "type": "number"
+                                        },
+                                        "oeeScrap": {
+                                          "type": "number"
+                                        },
+                                        "excludedScrap": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "total",
+                                        "good",
+                                        "oeeScrap",
+                                        "excludedScrap"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "percentage",
+                                "status",
+                                "diagnostics",
+                                "ratio",
+                                "figures"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "oee": {
+                              "type": "object",
+                              "properties": {
+                                "percentage": {
+                                  "type": "number"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ok",
+                                    "no_context",
+                                    "not_calculable"
+                                  ]
+                                },
+                                "diagnostics": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": "string"
+                                      },
+                                      "severity": {
+                                        "type": "string",
+                                        "enum": [
+                                          "info",
+                                          "warning",
+                                          "error"
+                                        ]
+                                      },
+                                      "context": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                          "type": "string"
+                                        },
+                                        "additionalProperties": {}
+                                      }
+                                    },
+                                    "required": [
+                                      "code",
+                                      "severity"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "ratio": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "percentage",
+                                "status",
+                                "diagnostics",
+                                "ratio"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "diagnostics": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string",
+                                    "enum": [
+                                      "info",
+                                      "warning",
+                                      "error"
+                                    ]
+                                  },
+                                  "context": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "severity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "workCenterId",
+                            "range",
+                            "availability",
+                            "productivity",
+                            "quality",
+                            "oee",
+                            "diagnostics"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "buckets": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "workCenterId": {
+                                "type": "string"
+                              },
+                              "range": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "from": {
+                                        "type": "string"
+                                      },
+                                      "to": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "from",
+                                      "to"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "availability": {
+                                "type": "object",
+                                "properties": {
+                                  "percentage": {
+                                    "type": "number"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ok",
+                                      "no_context",
+                                      "not_calculable"
+                                    ]
+                                  },
+                                  "diagnostics": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string"
+                                        },
+                                        "severity": {
+                                          "type": "string",
+                                          "enum": [
+                                            "info",
+                                            "warning",
+                                            "error"
+                                          ]
+                                        },
+                                        "context": {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "severity"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "ratio": {
+                                    "type": "number"
+                                  },
+                                  "figures": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "plannedMs": {
+                                            "type": "number"
+                                          },
+                                          "runMs": {
+                                            "type": "number"
+                                          },
+                                          "downtimeMs": {
+                                            "type": "number"
+                                          },
+                                          "excludedStopMs": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "plannedMs",
+                                          "runMs",
+                                          "downtimeMs",
+                                          "excludedStopMs"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "percentage",
+                                  "status",
+                                  "diagnostics",
+                                  "ratio",
+                                  "figures"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "productivity": {
+                                "type": "object",
+                                "properties": {
+                                  "percentage": {
+                                    "type": "number"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ok",
+                                      "no_context",
+                                      "not_calculable"
+                                    ]
+                                  },
+                                  "diagnostics": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string"
+                                        },
+                                        "severity": {
+                                          "type": "string",
+                                          "enum": [
+                                            "info",
+                                            "warning",
+                                            "error"
+                                          ]
+                                        },
+                                        "context": {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "severity"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "ratio": {
+                                    "type": "number"
+                                  },
+                                  "figures": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "actualOutput": {
+                                            "type": "number"
+                                          },
+                                          "idealOutput": {
+                                            "type": "number"
+                                          },
+                                          "jobs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "jobOrderId": {
+                                                  "type": "string"
+                                                },
+                                                "runMs": {
+                                                  "type": "number"
+                                                },
+                                                "ratio": {
+                                                  "type": "number"
+                                                },
+                                                "actualOutput": {
+                                                  "type": "number"
+                                                },
+                                                "idealOutput": {
+                                                  "type": "number"
+                                                }
+                                              },
+                                              "required": [
+                                                "jobOrderId",
+                                                "runMs",
+                                                "ratio",
+                                                "actualOutput",
+                                                "idealOutput"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "actualOutput",
+                                          "idealOutput",
+                                          "jobs"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "percentage",
+                                  "status",
+                                  "diagnostics",
+                                  "ratio",
+                                  "figures"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "quality": {
+                                "type": "object",
+                                "properties": {
+                                  "percentage": {
+                                    "type": "number"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ok",
+                                      "no_context",
+                                      "not_calculable"
+                                    ]
+                                  },
+                                  "diagnostics": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string"
+                                        },
+                                        "severity": {
+                                          "type": "string",
+                                          "enum": [
+                                            "info",
+                                            "warning",
+                                            "error"
+                                          ]
+                                        },
+                                        "context": {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "severity"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "ratio": {
+                                    "type": "number"
+                                  },
+                                  "figures": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "total": {
+                                            "type": "number"
+                                          },
+                                          "good": {
+                                            "type": "number"
+                                          },
+                                          "oeeScrap": {
+                                            "type": "number"
+                                          },
+                                          "excludedScrap": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "total",
+                                          "good",
+                                          "oeeScrap",
+                                          "excludedScrap"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "percentage",
+                                  "status",
+                                  "diagnostics",
+                                  "ratio",
+                                  "figures"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "oee": {
+                                "type": "object",
+                                "properties": {
+                                  "percentage": {
+                                    "type": "number"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ok",
+                                      "no_context",
+                                      "not_calculable"
+                                    ]
+                                  },
+                                  "diagnostics": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "code": {
+                                          "type": "string"
+                                        },
+                                        "severity": {
+                                          "type": "string",
+                                          "enum": [
+                                            "info",
+                                            "warning",
+                                            "error"
+                                          ]
+                                        },
+                                        "context": {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      },
+                                      "required": [
+                                        "code",
+                                        "severity"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "ratio": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "percentage",
+                                  "status",
+                                  "diagnostics",
+                                  "ratio"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "diagnostics": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "code": {
+                                      "type": "string"
+                                    },
+                                    "severity": {
+                                      "type": "string",
+                                      "enum": [
+                                        "info",
+                                        "warning",
+                                        "error"
+                                      ]
+                                    },
+                                    "context": {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  },
+                                  "required": [
+                                    "code",
+                                    "severity"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "from": {
+                                "type": "string"
+                              },
+                              "to": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "workCenterId",
+                              "range",
+                              "availability",
+                              "productivity",
+                              "quality",
+                              "oee",
+                              "diagnostics",
+                              "from",
+                              "to"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "workCenterId",
+                        "step",
+                        "total",
+                        "buckets"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameters"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Work center not found or not visible"
+          },
+          "503": {
+            "description": "A service the OEE reads cannot answer"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "JWT authentication token"
+      }
+    }
+  }
+}

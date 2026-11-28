@@ -1,19 +1,29 @@
 import { CustomError } from '@mes/core'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
+import * as shiftClient from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
+import { type MonitoringRange, resolveRange } from '../monitoring/range.js'
 import {
   computeOee,
+  noContextResponse,
   type OeeContext,
   type OeeOutput,
   type OeePublicResponse,
   type PassRequest,
-  resolveOeeStatus,
-  toPercentage,
-  toPublicResponse,
+  type PassResult,
 } from './oee.compute.js'
 import { loadContexts } from './oee.load.js'
 import type { OeeRange } from './oee.types.js'
-import { calculateVirtualOee } from './virtual-work-center.js'
+import { getPasses, type PassOutcome, type PassPart } from './pass.cache.js'
+import {
+  composedResponse,
+  composeNode,
+  factorsOf,
+  type OeeNode,
+  physicalIds,
+  resolveNode,
+  type VirtualNode,
+} from './virtual-work-center.js'
 
 export type { OeeOutput, OeePublicResponse }
 
@@ -22,122 +32,111 @@ export type OeeInput = {
   range: OeeRange
 }
 
-export type CalculateInput = {
-  workCenterId: string
-  from: Date
-  to: Date
+export type OeeRangeName = 'currentShift' | 'previousShift' | 'today' | 'yesterday'
+
+// The `full` passes of these ranges carry hourly buckets, so GET /oee, the series and the
+// monitoring sections share one key per work center; previousShift and from/to have none
+const HOURLY = new Set<OeeRangeName>(['currentShift', 'today', 'yesterday'])
+
+type Caller = {
   userId: string
   // The caller's visible work centers, from its auth context
   workCenterIds?: string[]
 }
 
-export async function calculate(input: CalculateInput): Promise<OeePublicResponse> {
-  const { workCenterId, from, to, userId, workCenterIds = [] } = input
-  const range: OeeRange = { from, to }
+export type CalculateInput = Caller & { workCenterId: string } & (
+    | { range: OeeRangeName; from?: undefined; to?: undefined }
+    | { from: Date; to: Date; range?: undefined }
+  )
 
+// Each physical work center's pass, or null when its period does not exist (no such shift)
+export type LeafPasses = Map<string, { period: MonitoringRange; parts: Partial<PassResult> } | null>
+
+// The period of each physical work center: each one's own shift for a shift range
+async function periodsOf(
+  ids: string[],
+  input: CalculateInput,
+  now: Date,
+): Promise<Map<string, MonitoringRange | null>> {
+  if (input.range === undefined) {
+    const period = { from: input.from, to: input.to, end: input.to, live: false }
+    return new Map(ids.map(id => [id, period]))
+  }
+  const { range } = input
+  const shifts =
+    range === 'currentShift' || range === 'previousShift'
+      ? await shiftClient.getShifts(ids, now)
+      : {}
+  return new Map(ids.map(id => [id, resolveRange(range, now, shifts[id] ?? null)]))
+}
+
+/**
+ * The work center the caller asked for, as a node of physical contributors, and the asked parts of
+ * each physical one's `full` pass over its period. A failed pass fails the read with its error.
+ */
+export async function readPasses(
+  input: CalculateInput,
+  parts: PassPart[],
+): Promise<{ node: OeeNode; passes: LeafPasses }> {
+  const { workCenterId, userId, workCenterIds = [] } = input
   if (userId !== SYSTEM_IDENTITY && !workCenterIds.includes(workCenterId)) {
     throw new CustomError(404, 'error.not_found')
   }
-
   const wc = await workCenterClient.getById(workCenterId)
   if (!wc) {
     throw new CustomError(404, 'error.not_found')
   }
 
-  if (wc.type === 'virtual') {
-    const virtualResult = await calculateVirtualOee(workCenterId, range, async (wcId, r) =>
-      calculateOeeInternal(wcId, r, SYSTEM_IDENTITY),
-    )
+  const node = await resolveNode(workCenterId, wc)
+  const ids = physicalIds(node)
+  const periods = await periodsOf(ids, input, new Date())
+  const step = input.range !== undefined && HOURLY.has(input.range) ? 'hour' : null
 
-    const aStatus = virtualResult.availability.status
-    const pStatus = virtualResult.productivity.status
-    const qStatus = virtualResult.quality.status
-    const oeeStatus = resolveOeeStatus(aStatus, pStatus, qStatus)
-
-    const oeeRatio =
-      oeeStatus === 'ok'
-        ? virtualResult.availability.ratio *
-          virtualResult.productivity.ratio *
-          virtualResult.quality.ratio
-        : 0
-
-    return {
-      workCenterId,
-      range: { from: from.toISOString(), to: to.toISOString() },
-      availability: {
-        percentage: toPercentage(virtualResult.availability.ratio),
-        status: aStatus,
-        diagnostics: virtualResult.availability.diagnostics,
-      },
-      productivity: {
-        percentage: toPercentage(virtualResult.productivity.ratio),
-        status: pStatus,
-        diagnostics: virtualResult.productivity.diagnostics,
-      },
-      quality: {
-        percentage: toPercentage(virtualResult.quality.ratio),
-        status: qStatus,
-        diagnostics: virtualResult.quality.diagnostics,
-      },
-      oee: {
-        percentage: toPercentage(oeeRatio),
-        status: oeeStatus,
-        diagnostics: [],
-      },
-      diagnostics: virtualResult.diagnostics,
-    }
+  const requests = new Map<string, PassRequest>()
+  for (const id of ids) {
+    const period = periods.get(id)
+    if (!period) continue
+    const { from, to, end } = period
+    requests.set(id, { workCenterId: id, from, to, end, step, variant: 'full' })
   }
+  const outcomes = await getPasses([...requests.values()], parts)
 
-  return toPublicResponse(workCenterId, range, await calculateOee({ workCenterId, range }))
+  const passes: LeafPasses = new Map()
+  for (const id of ids) {
+    const request = requests.get(id)
+    if (!request) {
+      passes.set(id, null)
+      continue
+    }
+    const outcome = outcomes.get(request) as PassOutcome
+    if (!outcome.ok) throw outcome.error
+    passes.set(id, { period: periods.get(id) as MonitoringRange, parts: outcome.parts })
+  }
+  return { node, passes }
 }
 
-async function calculateOeeInternal(
-  workCenterId: string,
-  range: OeeRange,
-  _userId: string,
-): Promise<OeeOutput> {
-  const wc = await workCenterClient.getById(workCenterId)
-  if (wc?.type === 'virtual') {
-    const virtualResult = await calculateVirtualOee(workCenterId, range, async (wcId, r) =>
-      calculateOeeInternal(wcId, r, SYSTEM_IDENTITY),
-    )
-    const aStatus = virtualResult.availability.status
-    const pStatus = virtualResult.productivity.status
-    const qStatus = virtualResult.quality.status
-    return {
-      availability: {
-        status: aStatus,
-        ratio: virtualResult.availability.ratio,
-        jobOrderTimeMs: 0,
-        oeeEligibleTimeMs: 0,
-        effectiveRunTimeMs: 0,
-        oeeAffectingStopMs: 0,
-        nonEffectiveStopMs: 0,
-      },
-      productivity: {
-        status: pStatus,
-        ratio: virtualResult.productivity.ratio,
-        actualOutput: 0,
-        effectiveTargetOutput: 0,
-        fullJobTargetOutput: 0,
-        quantityAdjustment: 0,
-        actualOutputWindowMode: 'execution_span',
-        aggregationMode: 'total_ratio',
-        jobOrders: [],
-      },
-      quality: {
-        status: qStatus,
-        ratio: virtualResult.quality.ratio,
-        good: 0,
-        total: 0,
-        oeeAffectingScrap: 0,
-        excludedScrap: 0,
-        totalScrap: 0,
-        diagnostics: [],
-      },
-    }
-  }
-  return calculateOee({ workCenterId, range })
+// From the earliest start to the latest end of the contributors' periods; null when none has one
+function spanOf(passes: LeafPasses): OeePublicResponse['range'] {
+  const periods = [...passes.values()].flatMap(pass => (pass ? [pass.period] : []))
+  if (periods.length === 0) return null
+  const from = Math.min(...periods.map(p => p.from.getTime()))
+  const to = Math.max(...periods.map(p => p.to.getTime()))
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
+}
+
+// A virtual work center's answer over its contributors' passes
+export function composedAnswer(node: VirtualNode, passes: LeafPasses): OeePublicResponse {
+  const composed = composeNode(node, id => {
+    const detail = passes.get(id)?.parts.detail
+    return factorsOf(detail ?? noContextResponse(id))
+  })
+  return composedResponse(node.workCenterId, spanOf(passes), composed)
+}
+
+export async function calculate(input: CalculateInput): Promise<OeePublicResponse> {
+  const { node, passes } = await readPasses(input, ['detail'])
+  if (node.virtual) return composedAnswer(node, passes)
+  return passes.get(node.workCenterId)?.parts.detail ?? noContextResponse(node.workCenterId)
 }
 
 // The OEE of one physical work center over the range: its context loaded, then computed

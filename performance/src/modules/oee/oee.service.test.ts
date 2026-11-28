@@ -1,16 +1,32 @@
 import { CustomError } from '@mes/core'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// calculate() reads its passes through the pass cache on a real Redis. Performance builds its
+// clients from REDIS_URL when their module loads, so Redis starts before the imports below run.
+const { redis } = await vi.hoisted(async () => {
+  const { startRedisTestContainer } = await import('@mes/testing')
+  const redis = await startRedisTestContainer()
+  process.env.REDIS_URL = redis.url
+  return { redis }
+})
+
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import * as productionClient from '../../lib/internal-api/production.client.js'
+import type { ShiftOccurrence } from '../../lib/internal-api/shift.client.js'
+import * as shiftClient from '../../lib/internal-api/shift.client.js'
 import * as telemetryClient from '../../lib/internal-api/telemetry.client.js'
 import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
+import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
+import { withRequestMetrics } from '../../lib/request-metrics.js'
 import type { IPerformanceRuntimePolicy } from '../policy/policy.model.js'
 import * as policyService from '../policy/policy.service.js'
 import * as reasonService from '../reason/reason.service.js'
 import * as oeeRepository from './oee.repository.js'
+import { getSeries } from './oee.series.js'
 import { calculate, calculateOee } from './oee.service.js'
 import type { JobWindow, OeeRange } from './oee.types.js'
+import * as passCache from './pass.cache.js'
 import * as productivityCalc from './productivity.calc.js'
 import * as qualityCalc from './quality.calc.js'
 
@@ -162,6 +178,19 @@ const isWholeJob = (w: Window) =>
   w.from.getTime() === BASE_JO.start.getTime() && w.to.getTime() === BASE_JO.end.getTime()
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
+
+beforeAll(async () => {
+  await initRedis()
+})
+
+afterAll(async () => {
+  await closeRedis()
+  await redis.stop()
+})
+
+beforeEach(async () => {
+  await redisClient.flushall()
+})
 
 beforeEach(() => {
   vi.spyOn(workCenterClient, 'getById').mockResolvedValue(BASE_WC)
@@ -641,5 +670,360 @@ describe('calculate — nested virtual quality propagation', () => {
     expect(result.availability.status).toBe('not_calculable')
     expect(result.productivity.status).toBe('not_calculable')
     expect(result.oee.status).toBe('not_calculable')
+  })
+})
+
+// ── Unrounded ratios and figures ──────────────────────────────────────────────
+
+const minutesOf = (w: Window) => (w.to.getTime() - w.from.getTime()) / 60_000
+
+describe('calculate — ratios and figures', () => {
+  // A job order of 4 h 24 min with a 22-minute breakdown: it ran 4 h 02 min of 4 h 24 min, at its
+  // ideal rate of 10 a minute
+  const FROM = new Date('2026-01-01T06:00:00.000Z')
+  const TO = new Date('2026-01-01T10:24:00.000Z')
+
+  beforeEach(() => {
+    jobWindows([{ ...BASE_JO, start: FROM, end: TO }])
+    stops({
+      planned: [],
+      unplanned: [
+        {
+          _id: 'stop1',
+          workCenterId: WC_ID,
+          reasonId: null,
+          source: 'unplanned',
+          start: new Date('2026-01-01T08:00:00.000Z'),
+          end: new Date('2026-01-01T08:22:00.000Z'),
+        },
+      ],
+      microStopReasonId: 'ffffffffffffffffffffffff',
+    })
+    telemetry({ produced: w => ({ value: 10 * minutesOf(w) }) })
+  })
+
+  it('an availability of 4 h 02 min of 4 h 24 min → ratio 0.9167, not the rounded 92, with plannedMs 15,840,000 and runMs 14,520,000', async () => {
+    const result = await calculate({
+      workCenterId: WC_ID,
+      from: FROM,
+      to: TO,
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(result.availability.percentage).toBe(92)
+    expect(result.availability.ratio).toBeCloseTo(0.9167, 4)
+    expect(result.availability.ratio).not.toBe(0.92)
+    expect(result.availability.figures).toEqual({
+      plannedMs: 15_840_000,
+      runMs: 14_520_000,
+      downtimeMs: 1_320_000,
+      excludedStopMs: 0,
+    })
+  })
+
+  it('every answer carries each factor unrounded ratio and its figures beside the existing fields, with no flag', async () => {
+    const result = await calculate({
+      workCenterId: WC_ID,
+      from: FROM,
+      to: TO,
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(result).toEqual({
+      workCenterId: WC_ID,
+      range: { from: FROM.toISOString(), to: TO.toISOString() },
+      availability: {
+        percentage: 92,
+        status: 'ok',
+        diagnostics: [],
+        ratio: 242 / 264,
+        figures: expect.any(Object),
+      },
+      productivity: {
+        percentage: 100,
+        status: 'ok',
+        diagnostics: [],
+        ratio: 1,
+        figures: {
+          actualOutput: 2640,
+          idealOutput: 2640,
+          jobs: [
+            {
+              jobOrderId: JO_ID,
+              runMs: 14_520_000,
+              ratio: 1,
+              actualOutput: 2640,
+              idealOutput: 2640,
+            },
+          ],
+        },
+      },
+      quality: {
+        percentage: 100,
+        status: 'ok',
+        diagnostics: [],
+        ratio: 1,
+        figures: { total: 2640, good: 2640, oeeScrap: 0, excludedScrap: 0 },
+      },
+      oee: { percentage: 92, status: 'ok', diagnostics: [], ratio: 242 / 264 },
+      diagnostics: [],
+    })
+  })
+})
+
+// ── Named ranges ──────────────────────────────────────────────────────────────
+
+const shift = (startedAt: string, endsAt: string, name = 'Morning'): ShiftOccurrence => ({
+  shiftId: 'ffffffffffffffffffffffff',
+  name,
+  startedAt: new Date(startedAt),
+  endsAt: new Date(endsAt),
+})
+
+const NOW = new Date('2026-01-01T10:42:11.000Z')
+const NOW_FLOORED = '2026-01-01T10:42:00.000Z'
+const noContext = { status: 'no_context' }
+
+describe('calculate — named ranges', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    telemetry({ produced: w => ({ value: 10 * minutesOf(w) }) })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('range=currentShift goes through getPasses with detail; a second identical request within 30 s computes no pass', async () => {
+    vi.spyOn(shiftClient, 'getShifts').mockResolvedValue({
+      [WC_ID]: {
+        current: shift('2026-01-01T06:00:00.000Z', '2026-01-01T14:00:00.000Z'),
+        previous: null,
+      },
+    })
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    const first = await withRequestMetrics(() =>
+      calculate({ workCenterId: WC_ID, range: 'currentShift', userId: SYSTEM_IDENTITY }),
+    )
+    vi.setSystemTime(new Date('2026-01-01T10:42:29.000Z'))
+    const second = await withRequestMetrics(() =>
+      calculate({ workCenterId: WC_ID, range: 'currentShift', userId: SYSTEM_IDENTITY }),
+    )
+
+    expect(passes).toHaveBeenCalledTimes(2)
+    expect(passes.mock.calls[0]).toEqual([
+      [
+        {
+          workCenterId: WC_ID,
+          from: new Date('2026-01-01T06:00:00.000Z'),
+          to: new Date(NOW_FLOORED),
+          end: new Date('2026-01-01T14:00:00.000Z'),
+          step: 'hour',
+          variant: 'full',
+        },
+      ],
+      ['detail'],
+    ])
+    expect(first.metrics.passes).toBe(1)
+    expect(second.metrics.passes).toBe(0)
+    expect(first.result).toMatchObject({
+      range: { from: '2026-01-01T06:00:00.000Z', to: NOW_FLOORED },
+      oee: { status: 'ok' },
+    })
+    expect(second.result).toEqual(first.result)
+  })
+
+  it('[HIGH] range=currentShift with no shift running now → range null and every status no_context', async () => {
+    vi.spyOn(shiftClient, 'getShifts').mockResolvedValue({
+      [WC_ID]: {
+        current: null,
+        previous: shift('2025-12-31T22:00:00.000Z', '2026-01-01T06:00:00.000Z'),
+      },
+    })
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    const result = await calculate({
+      workCenterId: WC_ID,
+      range: 'currentShift',
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(result).toMatchObject({
+      workCenterId: WC_ID,
+      range: null,
+      availability: noContext,
+      productivity: noContext,
+      quality: noContext,
+      oee: noContext,
+    })
+    expect(passes.mock.calls[0]?.[0]).toEqual([])
+  })
+
+  it('range=previousShift for a work center whose calendars hold no earlier shift → the same no_context answer', async () => {
+    vi.spyOn(shiftClient, 'getShifts').mockResolvedValue({
+      [WC_ID]: {
+        current: shift('2026-01-01T06:00:00.000Z', '2026-01-01T14:00:00.000Z'),
+        previous: null,
+      },
+    })
+
+    const result = await calculate({
+      workCenterId: WC_ID,
+      range: 'previousShift',
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(result).toMatchObject({
+      range: null,
+      availability: noContext,
+      productivity: noContext,
+      quality: noContext,
+      oee: noContext,
+    })
+  })
+
+  it('[HIGH] the series for currentShift with no shift running now → a no_context total and no buckets', async () => {
+    vi.spyOn(shiftClient, 'getShifts').mockResolvedValue({
+      [WC_ID]: { current: null, previous: null },
+    })
+
+    const series = await getSeries({
+      workCenterId: WC_ID,
+      range: 'currentShift',
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(series).toEqual({
+      workCenterId: WC_ID,
+      step: 'hour',
+      total: expect.objectContaining({
+        range: null,
+        availability: expect.objectContaining(noContext),
+        productivity: expect.objectContaining(noContext),
+        quality: expect.objectContaining(noContext),
+        oee: expect.objectContaining(noContext),
+      }),
+      buckets: [],
+    })
+  })
+
+  describe('a virtual work center', () => {
+    const WC_LINE = 'dddddddddddddddddddddddd'
+    const WC_A = 'aaaaaaaaaaaaaaaaaaaaaaa1'
+    const WC_B = 'aaaaaaaaaaaaaaaaaaaaaaa2'
+    const average = {
+      rule: 'average',
+      contributors: [
+        { workCenterId: WC_A, weight: null },
+        { workCenterId: WC_B, weight: null },
+      ],
+    }
+
+    beforeEach(() => {
+      vi.mocked(workCenterClient.getById).mockImplementation(async (id: string) =>
+        id === WC_LINE
+          ? {
+              ...BASE_WC,
+              _id: WC_LINE,
+              type: 'virtual',
+              metricComposition: {
+                availability: average,
+                productivity: average,
+                quality: average,
+              },
+            }
+          : { ...BASE_WC, _id: id },
+      )
+    })
+
+    it('with currentShift calculates each contributor over its own current shift (Decision 14)', async () => {
+      vi.spyOn(shiftClient, 'getShifts').mockResolvedValue({
+        [WC_A]: {
+          current: shift('2026-01-01T06:00:00.000Z', '2026-01-01T14:00:00.000Z'),
+          previous: null,
+        },
+        [WC_B]: {
+          current: shift('2026-01-01T07:00:00.000Z', '2026-01-01T19:00:00.000Z', 'Day'),
+          previous: null,
+        },
+      })
+      const passes = vi.spyOn(passCache, 'getPasses')
+
+      const result = await calculate({
+        workCenterId: WC_LINE,
+        range: 'currentShift',
+        userId: SYSTEM_IDENTITY,
+      })
+
+      expect(passes).toHaveBeenCalledOnce()
+      expect(passes.mock.calls[0]?.[0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            workCenterId: WC_A,
+            from: new Date('2026-01-01T06:00:00.000Z'),
+            to: new Date(NOW_FLOORED),
+            step: 'hour',
+          }),
+          expect.objectContaining({
+            workCenterId: WC_B,
+            from: new Date('2026-01-01T07:00:00.000Z'),
+            to: new Date(NOW_FLOORED),
+            step: 'hour',
+          }),
+        ]),
+      )
+      expect(result).toMatchObject({
+        workCenterId: WC_LINE,
+        range: { from: '2026-01-01T06:00:00.000Z', to: NOW_FLOORED },
+        availability: { status: 'ok', figures: null },
+      })
+    })
+
+    it('with previousShift calculates each contributor over its own previous shift (Decision 14)', async () => {
+      vi.spyOn(shiftClient, 'getShifts').mockResolvedValue({
+        [WC_A]: {
+          current: shift('2026-01-01T06:00:00.000Z', '2026-01-01T14:00:00.000Z'),
+          previous: shift('2025-12-31T22:00:00.000Z', '2026-01-01T06:00:00.000Z', 'Night'),
+        },
+        [WC_B]: {
+          current: shift('2026-01-01T07:00:00.000Z', '2026-01-01T19:00:00.000Z', 'Day'),
+          previous: shift('2025-12-31T19:00:00.000Z', '2026-01-01T07:00:00.000Z', 'Night'),
+        },
+      })
+      const passes = vi.spyOn(passCache, 'getPasses')
+
+      const result = await calculate({
+        workCenterId: WC_LINE,
+        range: 'previousShift',
+        userId: SYSTEM_IDENTITY,
+      })
+
+      expect(passes.mock.calls[0]?.[0]).toEqual(
+        expect.arrayContaining([
+          {
+            workCenterId: WC_A,
+            from: new Date('2025-12-31T22:00:00.000Z'),
+            to: new Date('2026-01-01T06:00:00.000Z'),
+            end: new Date('2026-01-01T06:00:00.000Z'),
+            step: null,
+            variant: 'full',
+          },
+          {
+            workCenterId: WC_B,
+            from: new Date('2025-12-31T19:00:00.000Z'),
+            to: new Date('2026-01-01T07:00:00.000Z'),
+            end: new Date('2026-01-01T07:00:00.000Z'),
+            step: null,
+            variant: 'full',
+          },
+        ]),
+      )
+      expect(result.range).toEqual({
+        from: '2025-12-31T19:00:00.000Z',
+        to: '2026-01-01T07:00:00.000Z',
+      })
+    })
   })
 })

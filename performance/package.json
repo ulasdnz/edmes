@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/app.js",
     "dev": "tsx watch --env-file-if-exists=.env src/app.ts",
+    "openapi:emit": "tsx src/scripts/emit-openapi.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",

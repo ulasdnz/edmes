@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "generate": "openapi-typescript openapi/user.json -o src/generated/user.d.ts && openapi-typescript openapi/work-center.json -o src/generated/work-center.d.ts && openapi-typescript openapi/production.json -o src/generated/production.d.ts",
+    "generate": "openapi-typescript openapi/user.json -o src/generated/user.d.ts && openapi-typescript openapi/work-center.json -o src/generated/work-center.d.ts && openapi-typescript openapi/production.json -o src/generated/production.d.ts && openapi-typescript openapi/performance.json -o src/generated/performance.d.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

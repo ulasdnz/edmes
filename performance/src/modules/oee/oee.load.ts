@@ -128,7 +128,8 @@ async function loadTelemetry(tags: Map<string, TagWindows>): Promise<Map<string,
  * call (a further call only for a tag's windows beyond 500). Requests may name the same work
  * center with different periods; each context holds its own period. A missing or virtual work
  * center gets a context that computePass rejects as calculateOee always did. Telemetry is asked
- * only for windows a pass reads: a request without a job order in its period asks for none.
+ * only for windows a pass reads: a request without a job order in its period asks for none. A
+ * failed telemetry call fails only the passes that read it; any other failed read rejects the load.
  */
 export async function loadContexts(
   requests: PassRequest[],
@@ -288,8 +289,21 @@ export async function loadContexts(
     ),
   ]
 
+  // A failed summaries call fails only the passes that read telemetry: each tag's reads throw its
+  // error, and a pass that reads no window computes as usual
   const [telemetry, knownReasonIds] = await stage(stages, 'telemetry', () =>
-    Promise.all([loadTelemetry(tags), reasonService.findExistingIds(scrapReasonIds)]),
+    Promise.all([
+      loadTelemetry(tags).catch(
+        (failure: unknown) =>
+          new Map<string, TelemetryFacts>(
+            [...tags.keys()].map(tagId => [
+              tagId,
+              { measured: new Map(), error: null, latest: null, failure },
+            ]),
+          ),
+      ),
+      reasonService.findExistingIds(scrapReasonIds),
+    ]),
   )
 
   requests.forEach((r, i) => {

@@ -371,6 +371,35 @@ describe('loadContexts', () => {
     ).toBeNull()
   })
 
+  it('a failed summaries call fails only the passes that read telemetry', async () => {
+    const [running, idle] = [oid(), oid()]
+    floor.set(running, {
+      snapshot: countBased(running),
+      jobs: [rawJob(running, at('05:00'), null)],
+    })
+    floor.set(idle, { snapshot: countBased(idle), jobs: [] })
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/internal/v1/historian/summaries:batch'
+        ? { ok: false, status: 503, json: async () => ({}) }
+        : fetchStub(url, init),
+    )
+    const requests = [shiftRequest(running), shiftRequest(idle)]
+
+    const contexts = await loadContexts(requests)
+
+    const [reads, readsNothing] = requests as [PassRequest, PassRequest]
+    let thrown: unknown = null
+    try {
+      computePass(contexts.get(reads) as never, reads)
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toMatchObject({ statusCode: 503, message: 'error.telemetry_unreachable' })
+    expect(computePass(contexts.get(readsNothing) as never, readsNothing).summary.oee?.status).toBe(
+      'no_context',
+    )
+  })
+
   it('for the OEE alone asks only the windows the OEE of each period reads, and no running job', async () => {
     const [counted, speed] = [oid(), oid()]
     floor.set(counted, {

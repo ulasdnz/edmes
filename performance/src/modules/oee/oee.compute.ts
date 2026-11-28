@@ -59,6 +59,8 @@ export interface TelemetryFacts {
   // The tag cannot give what was asked, such as produced counts of a tag that is not a counter
   error: string | null
   latest: { value: number; occurredAt: string } | null
+  // The summaries call that should have answered the tag failed: every read of the tag throws it
+  failure?: unknown
 }
 
 // Everything one pass reads, loaded beforehand by loadContexts
@@ -89,21 +91,52 @@ export type WindowFacts = Omit<OeeContext, 'telemetry' | 'knownReasonIds'>
 
 type FactorStatus = 'ok' | 'no_context' | 'not_calculable'
 
-type OeeFactorResponse = {
+export interface AvailabilityFigures {
+  plannedMs: number
+  runMs: number
+  downtimeMs: number
+  excludedStopMs: number
+}
+
+export interface ProductivityFigures {
+  actualOutput: number
+  idealOutput: number
+  jobs: Array<{
+    jobOrderId: string
+    runMs: number
+    ratio: number
+    actualOutput: number
+    idealOutput: number
+  }>
+}
+
+export interface QualityFigures {
+  total: number
+  good: number
+  oeeScrap: number
+  excludedScrap: number
+}
+
+// Beside the rounded percentage, the unrounded ratio and the figures it comes from. A virtual work
+// center composed by average or by weight has no figures.
+type OeeFactorResponse<Figures> = {
   percentage: number
   status: FactorStatus
   diagnostics: Diagnostic[]
+  ratio: number
+  figures: Figures | null
 }
 
 type OeeStatus = 'ok' | 'no_context' | 'not_calculable'
 
 export type OeePublicResponse = {
   workCenterId: string
-  range: { from: string; to: string }
-  availability: OeeFactorResponse
-  productivity: OeeFactorResponse
-  quality: OeeFactorResponse
-  oee: OeeFactorResponse & { status: OeeStatus }
+  // Null when the named shift does not exist
+  range: { from: string; to: string } | null
+  availability: OeeFactorResponse<AvailabilityFigures>
+  productivity: OeeFactorResponse<ProductivityFigures>
+  quality: OeeFactorResponse<QualityFigures>
+  oee: { percentage: number; status: OeeStatus; diagnostics: Diagnostic[]; ratio: number }
   diagnostics: Diagnostic[]
 }
 
@@ -174,6 +207,8 @@ export interface PassBucket {
   oee: OeeHeadline | null
   composition: OeeComposition | null
   production: Pick<ProductionFigures, 'byUom'>
+  // The public OEE answer of the bucket alone
+  detail: OeePublicResponse | null
 }
 
 export interface TimelineSegment {
@@ -222,31 +257,79 @@ export function toPublicResponse(
       ? result.availability.ratio * result.productivity.ratio * result.quality.ratio
       : 0
 
+  const { availability, productivity, quality } = result
   return {
     workCenterId,
     range: { from: range.from.toISOString(), to: range.to.toISOString() },
     availability: {
-      percentage: toPercentage(result.availability.ratio),
+      percentage: toPercentage(availability.ratio),
       status: aStatus,
       diagnostics: [],
+      ratio: availability.ratio,
+      figures: {
+        plannedMs: availability.oeeEligibleTimeMs,
+        runMs: availability.effectiveRunTimeMs,
+        downtimeMs: availability.oeeAffectingStopMs,
+        excludedStopMs: availability.nonEffectiveStopMs,
+      },
     },
     productivity: {
-      percentage: toPercentage(result.productivity.ratio),
+      percentage: toPercentage(productivity.ratio),
       status: pStatus,
-      diagnostics: result.productivity.jobOrders
+      diagnostics: productivity.jobOrders
         .filter(jo => jo.notCalculable)
         .map(() => ({ code: 'no_production_total' as const, severity: 'warning' as const })),
+      ratio: productivity.ratio,
+      figures: {
+        actualOutput: productivity.actualOutput,
+        idealOutput: productivity.effectiveTargetOutput,
+        jobs: productivity.jobOrders.map(jo => ({
+          jobOrderId: jo.jobOrderId,
+          runMs: jo.productionRunMs,
+          ratio: jo.ratio,
+          actualOutput: jo.actualOutput,
+          idealOutput: jo.effectiveTargetOutput,
+        })),
+      },
     },
     quality: {
-      percentage: toPercentage(result.quality.ratio),
+      percentage: toPercentage(quality.ratio),
       status: qStatus,
-      diagnostics: result.quality.diagnostics,
+      diagnostics: quality.diagnostics,
+      ratio: quality.ratio,
+      figures: {
+        total: quality.total,
+        good: quality.good,
+        oeeScrap: quality.oeeAffectingScrap,
+        excludedScrap: quality.excludedScrap,
+      },
     },
     oee: {
       percentage: toPercentage(oeeRatio),
       status: oeeStatus,
       diagnostics: [],
+      ratio: oeeRatio,
     },
+    diagnostics: [],
+  }
+}
+
+// The answer for a named shift that does not exist: no range, nothing ran
+export function noContextResponse(workCenterId: string): OeePublicResponse {
+  const factor = <Figures>(figures: Figures) => ({
+    percentage: 0,
+    status: 'no_context' as const,
+    diagnostics: [],
+    ratio: 0,
+    figures,
+  })
+  return {
+    workCenterId,
+    range: null,
+    availability: factor({ plannedMs: 0, runMs: 0, downtimeMs: 0, excludedStopMs: 0 }),
+    productivity: factor({ actualOutput: 0, idealOutput: 0, jobs: [] }),
+    quality: factor({ total: 0, good: 0, oeeScrap: 0, excludedScrap: 0 }),
+    oee: { percentage: 0, status: 'no_context', diagnostics: [], ratio: 0 },
     diagnostics: [],
   }
 }
@@ -271,6 +354,7 @@ function lookup(
   telemetry: TelemetryFacts,
   windows: SummaryWindow[],
 ): Array<ProducedSummaryWindow | SpeedSummaryWindow> | null {
+  if (telemetry.failure !== undefined) throw telemetry.failure
   // The tag cannot answer what the pass needs: the pass fails as an unanswered telemetry call does
   if (telemetry.error) throw unreachable(telemetry.error)
   if (!telemetry.measured) return null
@@ -833,6 +917,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
         production: {
           byUom: productionOf(ctx, workCenter, passJobs, plannedStops, bucket, closedEnd).byUom,
         },
+        detail: bucketOutput && toPublicResponse(request.workCenterId, bucket, bucketOutput),
       }
     }) ?? null
 
