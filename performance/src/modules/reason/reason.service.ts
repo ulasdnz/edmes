@@ -1,6 +1,7 @@
 import { CustomError } from '@mes/core'
 import mongoose, { Types } from 'mongoose'
 import { emitReasonCreated, emitReasonDeleted, emitReasonUpdated } from '../../jobs/events.js'
+import { dropReasonNames } from '../monitoring/reason-names.cache.js'
 import { type IReason, Reason, type ReasonUsage } from './reason.model.js'
 import type { CreateReasonInput, PatchReasonInput, ReasonListInput } from './reason.validators.js'
 
@@ -22,6 +23,7 @@ export async function create(data: CreateReasonInput, userId: string): Promise<I
       ...data,
       createdBy: new Types.ObjectId(userId),
     })
+    await dropReasonNames()
     emitReasonCreated(doc._id.toString())
     return doc
   } catch (err) {
@@ -97,6 +99,7 @@ export async function update(id: string, data: PatchReasonInput, userId: string)
       { returnDocument: 'after', runValidators: true },
     )
     if (!doc) throw new CustomError(404, 'error.not_found')
+    await dropReasonNames()
     emitReasonUpdated(id)
     return doc
   } catch (err) {
@@ -154,12 +157,14 @@ export async function remove(id: string, userId: string): Promise<IReason> {
       { returnDocument: 'after', runValidators: true },
     )
     if (!soft) throw new CustomError(404, 'error.not_found')
+    await dropReasonNames()
     emitReasonUpdated(id)
     return soft
   }
 
   const doc = await Reason.findOneAndDelete({ _id: id })
   if (!doc) throw new CustomError(404, 'error.not_found')
+  await dropReasonNames()
   emitReasonDeleted(id)
   return doc
 }

@@ -24,6 +24,7 @@ export default defineConfig({
       INTERNAL_API_WORK_CENTER: 'http://localhost:3001',
       INTERNAL_API_PRODUCTION: 'http://localhost:3002',
       INTERNAL_API_TELEMETRY: 'http://localhost:3001',
+      PLANT_TIMEZONE: 'Europe/Istanbul',
     },
   },
 })

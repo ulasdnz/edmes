@@ -334,6 +334,7 @@ services:
       - INTERNAL_API_WORK_CENTER=${INTERNAL_API_WORK_CENTER:-http://work-center:3001}
       - INTERNAL_API_PRODUCTION=${INTERNAL_API_PRODUCTION:-http://production:3002}
       - INTERNAL_API_TELEMETRY=${INTERNAL_API_TELEMETRY:-http://telemetry:3001}
+      - PLANT_TIMEZONE=${PLANT_TIMEZONE:-Europe/Istanbul}
     depends_on:
       mongodb:
         condition: service_healthy

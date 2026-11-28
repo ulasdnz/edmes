@@ -35,6 +35,7 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
+    "@date-fns/tz": "^1.4.1",
     "@mes/auth": "workspace:*",
     "@mes/cache": "workspace:*",
     "@mes/core": "workspace:*",
