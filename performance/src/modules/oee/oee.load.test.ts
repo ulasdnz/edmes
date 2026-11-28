@@ -543,6 +543,22 @@ describe('loadContexts', () => {
     expect(recordIds.sort()).toEqual([ended._id, running._id].sort())
   })
 
+  it('[Ruling 24] a zero-length period at a shift first instant asks no job window, which production would refuse, and still reads the running job since its start', async () => {
+    const wc = oid()
+    floor.set(wc, { snapshot: countBased(wc), jobs: [rawJob(wc, at('08:00'), null)] })
+    const request = shiftRequest(wc, { from: at('10:00'), to: at('10:00'), end: at('18:00') })
+
+    const contexts = await loadContexts([request])
+    const { production } = computePass(contexts.get(request) as never, request).summary
+
+    expect(callsTo('/internal/v1/job-order-windows:batch')).toEqual([])
+    // Two hours of the job before the period, none in it
+    expect(production.jobProduced).toBe(COUNTS_PER_MINUTE * 120)
+    expect(production.produced).toBe(0)
+    // The running job's standard over the rest of the shift
+    expect(production.planToEnd).toBe(COUNTS_PER_MINUTE * 480)
+  })
+
   it('a job order whose unit production cannot find logs one warn line and stays in the totals', async () => {
     const wc = oid()
     floor.set(wc, { snapshot: countBased(wc), jobs: [rawJob(wc, at('06:00'), null, null)] })

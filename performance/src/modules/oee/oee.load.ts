@@ -142,9 +142,11 @@ export async function loadContexts(
   const stages: Stages = {}
   const workCenterIds = [...new Set(requests.map(r => r.workCenterId))]
 
-  // Job windows: one item per work center over all its requests' periods, cut back per request
+  // Job windows: one item per work center over all its requests' periods, cut back per request. A
+  // period with no length, a shift's first instant, holds no job time, and production refuses it.
   const windowItems = new Map<string, { workCenterId: string; from: Date; to: Date }>()
   for (const r of requests) {
+    if (r.to.getTime() <= r.from.getTime()) continue
     widen(windowItems, r.workCenterId, { workCenterId: r.workCenterId, from: r.from, to: r.to })
   }
 
@@ -216,7 +218,8 @@ export async function loadContexts(
   }
 
   // Standards and records: one item per job order over every range asked for it. A running job's
-  // standards also cover its time since its start and the rest of the period.
+  // standards also cover its time since its start and the rest of the period, whether or not it
+  // has job time in the period.
   const standardItems = new Map<string, TimelinesBatchItem>()
   const recordItems = new Map<string, { jobOrderId: string; from: Date; to: Date }>()
   requests.forEach((r, i) => {
@@ -234,12 +237,11 @@ export async function loadContexts(
       })
       widen(recordItems, jobOrderId, { jobOrderId, from: inside.start, to: inside.end })
     }
-    const running =
-      f.runningJob && f.jobWindows.find(w => w.jobOrderId === f.runningJob?.jobOrderId)
+    const running = f.runningJob && jobs[r.workCenterId]?.running
     if (f.runningJob && running) {
       widen(standardItems, running.jobOrderId, {
         jobOrderId: running.jobOrderId,
-        workCenterId: running.workCenterId,
+        workCenterId: r.workCenterId,
         productId: running.productId,
         from: f.runningJob.startTime,
         to: r.end.getTime() > r.to.getTime() ? r.end : r.to,

@@ -111,6 +111,9 @@ export const occurrence = (
 
 const minutesOf = (w: SummaryWire) => (Date.parse(w.to) - Date.parse(w.from)) / MIN
 
+// An answer the route refuses with 400, as its validator does
+const REFUSED = Symbol('refused')
+
 const overlaps = (job: RawJob, from: string, to: string) =>
   Date.parse(job.startTime) < Date.parse(to) &&
   (job.endTime === null || Date.parse(job.endTime) > Date.parse(from))
@@ -130,15 +133,19 @@ function answer(floor: Floor, path: string, body: Record<string, unknown>): unkn
           floor.workCenters.get(id)?.shifts ?? { current: null, previous: null },
         ]),
       )
-    case '/internal/v1/job-order-windows:batch':
+    case '/internal/v1/job-order-windows:batch': {
+      const items = body.items as Array<{ workCenterId: string; from: string; to: string }>
+      // Production's validator refuses an item whose `to` is not after its `from`
+      if (items.some(i => Date.parse(i.to) <= Date.parse(i.from))) return REFUSED
       return Object.fromEntries(
-        (body.items as Array<{ workCenterId: string; from: string; to: string }>).map(i => [
+        items.map(i => [
           i.workCenterId,
           (floor.workCenters.get(i.workCenterId)?.jobs ?? []).filter(j =>
             overlaps(j, i.from, i.to),
           ),
         ]),
       )
+    }
     case '/internal/v1/work-centers/active-physical':
       return [...floor.workCenters]
         .filter(([, wc]) => wc.snapshot.type === 'physical' && wc.snapshot.status === 'active')
@@ -248,6 +255,9 @@ export function stubFloor(): Floor {
     const status = floor.failing.get(path)
     if (status) return { ok: false, status, json: async () => ({ error: { code: 'down' } }) }
     const data = answer(floor, path, body)
+    if (data === REFUSED) {
+      return { ok: false, status: 400, json: async () => ({ error: { code: 'validation' } }) }
+    }
     if (data === null) return { ok: false, status: 404, json: async () => ({}) }
     return { ok: true, status: 200, json: async () => ({ data }) }
   })

@@ -1065,6 +1065,32 @@ describe('GET /monitoring/work-centers: edge cases', () => {
     ])
   })
 
+  it('[Ruling 24] 10 s into a shift, a job running since 2 h before it → jobProduced is its production since its start and pace is computed; oee has no context yet and the other rows keep theirs', async () => {
+    now(local('10:40:10'))
+    const late = occurrence(local('10:40'), local('18:40'), 'Late', oid())
+    const wc = workCenter({
+      shift: late,
+      jobStart: local('08:40'),
+      running: { dueAt: iso(local('18:00')) },
+    })
+    const other = workCenter()
+
+    const res = await get(caller({ workCenterIds: [wc, other] }), { include: 'production,oee' })
+
+    expect(res.status).toBe(200)
+    expect(rowOf(res.body, wc).errors).toEqual([])
+    // 120 minutes at 30 a minute; the 16,400 left at that rate finish at 19:47, after 18:00
+    expect(rowOf(res.body, wc).production).toMatchObject({
+      produced: 0,
+      plannedSeconds: 0,
+      jobProduced: IDEAL_PER_MINUTE * 120,
+      pace: 'behind',
+      asOf: iso(local('10:40')),
+    })
+    expect(rowOf(res.body, wc).oee).toMatchObject({ status: 'no_context' })
+    expect(rowOf(res.body, other)).toMatchObject({ errors: [], oee: { status: 'ok' } })
+  })
+
   it('a current shift with no previous shift (calendars start today) → oeePrevious is null with no error entry', async () => {
     const wc = workCenter({ previous: null })
 
