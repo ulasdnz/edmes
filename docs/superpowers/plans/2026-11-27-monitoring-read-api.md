@@ -466,6 +466,7 @@
     4. Write all four parts of each computed pass with one pipeline: 30 s when live, 60 s when closed.
     5. Call `countPass` with the number computed.
   - `GET /oee` takes `range=currentShift|previousShift|today|yesterday` or `from`/`to`; exactly one form, otherwise 400 `error.invalid_range`.
+  - When the named shift does not exist, `GET /oee` and the series answer 200 with `range: null` and every status `no_context`; the series has `buckets: []` (spec §3.4).
   - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` → `{ data: { workCenterId, step: 'hour', total: OeePublicResponse, buckets: Array<OeePublicResponse & { from, to }> } }`.
   - `OeePublicResponse` gains, beside its current fields, each factor's unrounded `ratio` and its `figures` as spec §3.4 lists them:
     - availability `{ plannedMs, runMs, downtimeMs, excludedStopMs }`;
@@ -563,10 +564,13 @@
       - `last7Days`: `shift`, with occurrences from Task 6's `getShiftOccurrences`;
       - `last30Days`: `day`.
     - Buckets of different work centers are added by start (by start and label for `shift`), separately for each unit. There is no unit-free series (spec §3.2).
+    - No work center with a shift now → 200 with `range: null`, `step: null`, `series: []`. Plan to now 0 → `forecastAtEnd: null`. A failed dependency → 503 `monitoring.section_unavailable`.
   - `GET /api/v1/monitoring/plant`, exactly as spec §3.3, over the plant scope:
     - `oee` composes the `composition` of the work centers' current-shift passes (`summary`) and previous-shift passes (`summary`) with the time rule of the Global Constraints. It has no hourly part (owner, 2026-11-28);
     - `states` counts with `deriveState` from one batched stop read and one batched job read, plus `overrunPlannedStops`;
-    - `shifts` groups the current shifts.
+    - `shifts` groups the current shifts;
+    - `oee.previous` composes the same work centers as `oee.current`, each over its own previous shift;
+    - each part is isolated: a failed dependency makes that part `null` with `{ part, code: 'monitoring.section_unavailable' }` in `errors`, and the answer stays 200.
   - Both endpoints need `readPlantMetrics` and nothing else; without it they answer 403 `auth.insufficient_permissions`.
 
 - [ ] **Step 1: Write the failing tests.**

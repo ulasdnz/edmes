@@ -214,7 +214,11 @@ Totals and forecast:
 - `planAtEnd` and `forecastAtEnd` are given for `currentShift` only; for the other ranges they are `null`.
   - `planAtEnd` = the plan to now, plus, for each running job order, its standard rate × its planned time from now to its work center's shift end, minus the planned stops already on record in that time.
   - `forecastAtEnd` = `planAtEnd × good ÷ plan`. The canvas's own numbers follow this rule: 10,620 / 11,280 × 19,200 = 18,076.6.
+  - While the plan to now is 0 (the shift has just started, or all job time so far is in planned stops), `forecastAtEnd` is `null`: there is no pace to carry forward yet.
 - The API returns numbers only; there is no "behind" status in it.
+- When no work center has a shift running now, `range=currentShift` answers 200 with `range: null`, `step: null` and `series: []`.
+- Planned time is job time minus planned stops, the same planned time the OEE calculation uses. It is not limited to shifts: a job order left running through a night without a shift adds plan, as it already lowers availability.
+- The chart is one part. When a dependency it needs does not answer, it answers 503 `monitoring.section_unavailable`.
 
 Cost: the chart is built from production passes (section 4.3). They load job windows, standards, planned stops, scrap entries and adjustments, and make one telemetry call with a counter reading at each bucket edge. They never load unplanned stops and compute no OEE factor.
 
@@ -226,7 +230,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
 
 - The answer is `{ data: { oee: { current, previous, workCenterCount }, states, shifts } }`:
   - `oee.current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
-  - `oee.previous`: the same over each work center's previous shift, or `null`;
+  - `oee.previous`: the same work centers as `oee.current`, each over its own previous shift, or `null`. A work center with no shift now stays out of both, so the comparison covers the same set;
   - `oee.workCenterCount`: how many work centers were composed;
   - when no work center has a current shift, `oee.current.status` is `no_context`;
   - `states`: `{ running, unplanned_stop, planned_stop, idle, total, overrunPlannedStops }`, counted with 4.5's rule from the same batched reads as 3.1's `state` and `stops`. `overrunPlannedStops` counts the active planned stops past their `plannedEndAt` at `asOf`;
@@ -239,11 +243,13 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
 - **Edge cases:**
   - A work center without a job order in its shift has no planned time and adds nothing to any sum. It does not pull the plant down. When no work center has a job order, `current.status` is `no_context`, never 0%.
   - Several job orders in one shift each enter with their own run time and ratio, clipped to the shift.
-  - A job order that ran but produced nothing yet lowers availability (a real loss) and adds no weight to productivity or quality.
+  - A job order with job time but no run time (the machine stopped all along) lowers availability (a real loss) and adds no weight to productivity or quality.
+  - A job order with run time but no output enters productivity with ratio 0 and its run time: the machine ran and made nothing, a speed loss.
   - Work centers on different shifts each count inside their own shift; their times add up.
   - A machine that ran for 2 minutes weighs 2 minutes, not as much as one that ran 4 hours. That is why the plant OEE is not the average of the rows.
 - The composition reads the work centers' passes that 3.1 already calculates, and calculates nothing else.
 - The biggest loss is the lowest factor; the client picks it.
+- The three parts are isolated like 3.1's sections: a part whose dependency does not answer is `null`, with `{ part, code: 'monitoring.section_unavailable' }` in `errors`, and the answer is still 200.
 - Permission: `readPlantMetrics`.
 - The canvas card's "Not available yet / Create virtual work center" state no longer applies. The card shows `no_context` instead.
 
@@ -252,6 +258,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
 - `GET /oee` keeps its contract. It accepts `range` = `currentShift`, `previousShift`, `today` or `yesterday` in place of `from`/`to`; exactly one of the two forms is valid.
 - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` returns the total and one result per plant-local hour (at most 24, 25 on a day the clocks go back), the last one partial. The OEE analysis screen uses it.
 - Both take physical and virtual work centers. A virtual work center's `currentShift` and `previousShift` are each contributor's own (Decision 14).
+- When the named shift does not exist (no shift running now, or no earlier shift in the calendars), both answer 200 with `range: null` and every status `no_context`; the series has empty `buckets`. That is the OEE analysis board's "No context" state, not a client error.
 - Both return each factor's unrounded `ratio` and its figures, beside today's fields:
   - availability: `{ plannedMs, runMs, downtimeMs, excludedStopMs }`;
   - productivity: `{ actualOutput, idealOutput, jobs: [{ jobOrderId, runMs, ratio, actualOutput, idealOutput }] }`;
