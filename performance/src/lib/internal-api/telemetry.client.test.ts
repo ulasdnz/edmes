@@ -228,6 +228,26 @@ describe('summariesBatch', () => {
     })
   })
 
+  it('fails the call when the batch route answers 404, instead of reading it as no tags', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 404, json: async () => ({}) })
+
+    await expect(summariesBatch(requests(3))).rejects.toMatchObject({
+      statusCode: 503,
+      message: 'error.telemetry_unreachable',
+      cause: 'HTTP 404',
+    })
+  })
+
+  it('fails the whole call when one chunk answers 404', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: {} }) })
+      .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) })
+
+    await expect(summariesBatch(requests(250))).rejects.toMatchObject({
+      message: 'error.telemetry_unreachable',
+    })
+  })
+
   it('answers an empty record without a call for no items', async () => {
     expect(await summariesBatch([])).toEqual({})
     expect(fetchMock).not.toHaveBeenCalled()

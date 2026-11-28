@@ -1,4 +1,4 @@
-import { request } from './telemetry-request.client.js'
+import { request, unreachable } from './telemetry-request.client.js'
 
 export interface SummaryWindow {
   from: Date
@@ -111,21 +111,31 @@ export async function summariesBatch(
   }
 
   const answers = await Promise.all(
-    chunks.map(chunk =>
-      request<Record<string, SummaryItem | null>>('/internal/v1/historian/summaries:batch', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          items: chunk.map(item => ({
-            ...item,
-            produced: item.produced?.map(toWire),
-            speed: item.speed?.map(toWire),
-          })),
-        }),
-      }),
-    ),
+    chunks.map(async chunk => {
+      const answer = await request<Record<string, SummaryItem | null>>(
+        '/internal/v1/historian/summaries:batch',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            items: chunk.map(item => ({
+              ...item,
+              produced: item.produced?.map(toWire),
+              speed: item.speed?.map(toWire),
+            })),
+          }),
+        },
+      )
+      // `request` answers null for a 404. The route always answers 200 with one entry per tag, so a
+      // 404 means telemetry has no such route: a failure, not an empty answer
+      if (answer === null) throw unreachable('HTTP 404')
+      return answer
+    }),
   )
-  return Object.assign({}, ...answers)
+
+  const merged: Record<string, SummaryItem | null> = {}
+  for (const answer of answers) Object.assign(merged, answer)
+  return merged
 }
 
 const toWire = (w: SummaryWindow) => ({ from: w.from.toISOString(), to: w.to.toISOString() })

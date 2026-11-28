@@ -69,7 +69,7 @@ async function errorCode(res: Response): Promise<string | undefined> {
 
 // The error's cause says why telemetry could not answer: the HTTP status, the fetch error or the
 // timeout
-function unreachable(cause: string): CustomError {
+export function unreachable(cause: string): CustomError {
   const err = new CustomError(503, 'error.telemetry_unreachable')
   err.cause = cause
   return err
