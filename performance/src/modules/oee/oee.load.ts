@@ -19,6 +19,7 @@ import {
   oeeWindows,
   type PassRequest,
   readsSpeed,
+  TAG_KIND_MISMATCH,
   type TelemetryFacts,
   telemetryWindows,
   type WindowFacts,
@@ -308,9 +309,14 @@ export async function loadContexts(
     ]),
   )
 
+  // A tag that cannot give what its work center's mode needs fails that work center's passes until
+  // its binding is changed: one line per work center and load says which tag
+  const mismatched = new Map<string, { tagId: string; cause: string }>()
   requests.forEach((r, i) => {
     const f = facts[i] as WindowFacts
     const tag = f.workCenter && measuredTag(f.workCenter)
+    const error = tag ? telemetry.get(tag.tagId)?.error : null
+    if (tag && error) mismatched.set(r.workCenterId, { tagId: tag.tagId, cause: error })
     contexts.set(r, {
       ...f,
       knownReasonIds,
@@ -321,6 +327,15 @@ export async function loadContexts(
       },
     })
   })
+  for (const [workCenterId, { tagId, cause }] of mismatched) {
+    logger.warn('The tag bound to a work center cannot measure its productivity mode', {
+      event: 'oee.tag_kind_mismatch',
+      workCenterId,
+      tagId,
+      code: TAG_KIND_MISMATCH,
+      cause,
+    })
+  }
 
   logger.info('OEE contexts loaded', {
     event: 'oee.loaded',

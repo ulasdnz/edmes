@@ -17,7 +17,14 @@ import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.clie
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { logger } from '../../lib/logger.js'
 import { timeSection } from '../../lib/request-metrics.js'
-import type { PassRequest, PassResult, PassStep, PassSummary } from '../oee/oee.compute.js'
+import {
+  isTagKindMismatch,
+  type PassRequest,
+  type PassResult,
+  type PassStep,
+  type PassSummary,
+  TAG_KIND_MISMATCH,
+} from '../oee/oee.compute.js'
 import { getPasses, type PassOutcome, type PassPart } from '../oee/pass.cache.js'
 import { type MonitoringRange, resolveRange } from './range.js'
 import { deriveState } from './state.js'
@@ -222,8 +229,8 @@ export function groupShifts(ids: string[], shifts: Record<string, WorkCenterShif
  *    buckets, the key GET /oee and the series use) and one for the previous (`full`, no buckets,
  *    `summary` only);
  * 4. a section whose read failed is null with monitoring.section_unavailable on every row, and a
- *    pass that failed makes only its work center's period sections null; each failed section logs
- *    one warn.
+ *    pass that failed makes only its work center's period sections null, with
+ *    error.tag_kind_mismatch when its tag cannot measure its mode; each failed section logs one warn.
  */
 export async function readWorkCenters(input: {
   user: AuthUser
@@ -301,7 +308,8 @@ export async function readWorkCenters(input: {
     ),
   }
 
-  // A period section of one work center: no current shift is no context, a failed pass unavailable
+  // A period section of one work center: no current shift is no context, a failed pass unavailable,
+  // or the mismatch of its tag so that whoever reads it sees the binding is wrong
   const periodCell = (
     passes: Map<string, PassOutcome>,
     id: string,
@@ -309,7 +317,10 @@ export async function readWorkCenters(input: {
   ): Cell => {
     const outcome = passes.get(id)
     if (!outcome) return { error: NO_CONTEXT }
-    if (!outcome.ok) return { error: UNAVAILABLE, failure: { cause: outcome.error } }
+    if (!outcome.ok) {
+      const error = isTagKindMismatch(outcome.error) ? TAG_KIND_MISMATCH : UNAVAILABLE
+      return { error, failure: { cause: outcome.error } }
+    }
     return { value: view(outcome.parts) }
   }
 

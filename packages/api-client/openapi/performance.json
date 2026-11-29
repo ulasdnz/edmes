@@ -515,6 +515,9 @@
           "404": {
             "description": "Work center not found or not visible"
           },
+          "409": {
+            "description": "error.tag_kind_mismatch: the tag bound to a work center cannot measure its productivity mode"
+          },
           "503": {
             "description": "A service the OEE reads cannot answer"
           }
@@ -1451,6 +1454,9 @@
           "404": {
             "description": "Work center not found or not visible"
           },
+          "409": {
+            "description": "error.tag_kind_mismatch: the tag bound to a work center cannot measure its productivity mode"
+          },
           "503": {
             "description": "A service the OEE reads cannot answer"
           }
@@ -2068,7 +2074,8 @@
                                   "enum": [
                                     "monitoring.section_unavailable",
                                     "auth.insufficient_permissions",
-                                    "monitoring.no_context"
+                                    "monitoring.no_context",
+                                    "error.tag_kind_mismatch"
                                   ]
                                 },
                                 "message": {

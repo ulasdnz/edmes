@@ -494,7 +494,7 @@ describe('computePass constraints', () => {
     expect(after.oee?.quality).toBe(before.oee?.quality)
   })
 
-  it('a counter-only error on the tag fails the pass that needs its windows, as telemetry unreachable', () => {
+  it('a counter-only error on the tag fails the pass that needs its windows with error.tag_kind_mismatch, its cause telemetry code', () => {
     const r = request()
     const failing: OeeContext = {
       ...shiftFacts(),
@@ -503,7 +503,11 @@ describe('computePass constraints', () => {
     const idle: OeeContext = { ...failing, jobWindows: [], runningJob: null }
 
     expect(() => computePass(failing, r)).toThrow(
-      expect.objectContaining({ statusCode: 503, message: 'error.telemetry_unreachable' }),
+      expect.objectContaining({
+        statusCode: 409,
+        message: 'error.tag_kind_mismatch',
+        cause: 'historian.counter_only',
+      }),
     )
     expect(computePass(idle, r).summary.production.produced).toBe(0)
   })

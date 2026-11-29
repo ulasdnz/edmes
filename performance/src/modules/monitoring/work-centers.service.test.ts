@@ -42,6 +42,7 @@ import {
   stubFloor,
 } from '../oee/_test-floor.js'
 import * as oeeLoad from '../oee/oee.load.js'
+import oeeRoutes from '../oee/oee.routes.js'
 import { getSeries } from '../oee/oee.series.js'
 import { calculate } from '../oee/oee.service.js'
 import * as passCache from '../oee/pass.cache.js'
@@ -1099,8 +1100,9 @@ describe('GET /monitoring/work-centers: edge cases', () => {
     expect(rowOf(res.body, wc)).toMatchObject({ oeePrevious: null, errors: [] })
   })
 
-  it('a pass failing for one work center among many → only its period sections null with monitoring.section_unavailable, the other rows keep theirs, one warn line per section naming it (Ruling 20)', async () => {
+  it('a count-based work center bound to a speed tag among many → only its period sections null with error.tag_kind_mismatch, the other rows keep theirs, one warn line per section naming it (Ruling 20) and one per load naming the work center and the tag', async () => {
     const [a, broken, c] = [workCenter(), workCenter(), workCenter()]
+    // Telemetry's answer when produced counts are asked of a tag that is not a counter
     floor.tagErrors.set(counterOf(broken), 'historian.counter_only')
     const warn = vi.spyOn(logger, 'warn')
 
@@ -1115,11 +1117,15 @@ describe('GET /monitoring/work-centers: edge cases', () => {
       oee: null,
       timeline: null,
     })
-    expect(rowOf(res.body, broken).errors.map(e => [e.section, e.code])).toEqual([
-      ['production', 'monitoring.section_unavailable'],
-      ['oee', 'monitoring.section_unavailable'],
-      ['timeline', 'monitoring.section_unavailable'],
-    ])
+    const message = translation('en').error?.tag_kind_mismatch
+    expect(message).toEqual(expect.any(String))
+    expect(rowOf(res.body, broken).errors).toEqual(
+      ['production', 'oee', 'timeline'].map(section => ({
+        section,
+        code: 'error.tag_kind_mismatch',
+        message,
+      })),
+    )
     for (const id of [a, c]) {
       expect(rowOf(res.body, id).errors).toEqual([])
       expect(rowOf(res.body, id).oee).toMatchObject({ status: 'ok' })
@@ -1127,6 +1133,36 @@ describe('GET /monitoring/work-centers: edge cases', () => {
     const failed = logged(warn, 'monitoring.section_failed')
     expect(failed.map(f => f?.section)).toEqual(['production', 'oee', 'timeline'])
     for (const line of failed) expect(line).toMatchObject({ workCenterIds: [broken] })
+    expect(logged(warn, 'oee.tag_kind_mismatch')).toEqual([
+      {
+        event: 'oee.tag_kind_mismatch',
+        workCenterId: broken,
+        tagId: counterOf(broken),
+        code: 'error.tag_kind_mismatch',
+        cause: 'historian.counter_only',
+      },
+    ])
+  })
+
+  it('GET /oee for a count-based work center bound to a speed tag → 409 error.tag_kind_mismatch, not telemetry unreachable', async () => {
+    const broken = workCenter()
+    floor.tagErrors.set(counterOf(broken), 'historian.counter_only')
+    const app = express()
+    app.use(i18n)
+    app.use((req, _res, next) => {
+      req.user = caller({ permissions: ['readOee'], workCenterIds: [broken] })
+      next()
+    })
+    app.use(oeeRoutes)
+    app.use(errorHandler)
+
+    const res = await request(app).get(`/oee?workCenterId=${broken}&range=currentShift`)
+
+    expect(res.status).toBe(409)
+    expect(res.body.error).toEqual({
+      code: 'error.tag_kind_mismatch',
+      message: translation('en').error?.tag_kind_mismatch,
+    })
   })
 
   it('the shifts read failing → shift and the period sections null with monitoring.section_unavailable on every row, state and job present, meta.shifts null', async () => {
@@ -1190,6 +1226,7 @@ describe('GET /monitoring/work-centers: edge cases', () => {
       const text = translation(language)
       expect(text.monitoring?.section_unavailable).toEqual(expect.any(String))
       expect(text.monitoring?.no_context).toEqual(expect.any(String))
+      expect(text.error?.tag_kind_mismatch).toEqual(expect.any(String))
 
       floor = stubFloor()
       const wc = workCenter({ shift: null })

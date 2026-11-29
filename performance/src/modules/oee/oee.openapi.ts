@@ -91,6 +91,10 @@ export const oeePaths: ZodOpenApiPathsObject = {
         '400': { description: 'Invalid query parameters, or both or neither range forms' },
         '403': { description: 'Forbidden' },
         '404': { description: 'Work center not found or not visible' },
+        '409': {
+          description:
+            'error.tag_kind_mismatch: the tag bound to a work center cannot measure its productivity mode',
+        },
         '503': { description: 'A service the OEE reads cannot answer' },
       },
     },
@@ -110,6 +114,10 @@ export const oeePaths: ZodOpenApiPathsObject = {
         '400': { description: 'Invalid query parameters' },
         '403': { description: 'Forbidden' },
         '404': { description: 'Work center not found or not visible' },
+        '409': {
+          description:
+            'error.tag_kind_mismatch: the tag bound to a work center cannot measure its productivity mode',
+        },
         '503': { description: 'A service the OEE reads cannot answer' },
       },
     },

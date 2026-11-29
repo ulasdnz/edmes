@@ -111,7 +111,8 @@ const rowSchema = z.object({
     .nullable()
     .optional(),
   signal: z.enum(['receiving', 'not_receiving']).nullable().optional(),
-  // One entry per asked section that is null because it failed, is not allowed, or has no shift
+  // One entry per asked section that is null because it failed, is not allowed, or has no shift.
+  // error.tag_kind_mismatch: the work center's tag cannot measure its productivity mode
   errors: z.array(
     z.object({
       section: z.enum(SECTIONS),
@@ -119,6 +120,7 @@ const rowSchema = z.object({
         'monitoring.section_unavailable',
         'auth.insufficient_permissions',
         'monitoring.no_context',
+        'error.tag_kind_mismatch',
       ]),
       message: z.string(),
     }),

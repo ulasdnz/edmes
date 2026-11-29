@@ -132,7 +132,8 @@ Error codes of a section:
 
 - `monitoring.section_unavailable`: a dependency did not answer;
 - `auth.insufficient_permissions`: the caller lacks the section's permission;
-- `monitoring.no_context`: the work center has no current shift, for the sections with a period.
+- `monitoring.no_context`: the work center has no current shift, for the sections with a period;
+- `error.tag_kind_mismatch`: the tag bound for the work center's productivity mode is of another kind (a count-based work center bound to a speed tag, or the reverse), for the sections with a period. It is a fault of the binding that lasts until the binding is changed, not an outage, so it has its own code; the performance service logs it once per load (`oee.tag_kind_mismatch`, with `workCenterId` and `tagId`).
 
 | Section | Needs |
 |---|---|
@@ -259,6 +260,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
 - `GET /oee/series?workCenterId&range=currentShift|today|yesterday` returns the total and one result per plant-local hour (at most 24, 25 on a day the clocks go back), the last one partial. The OEE analysis screen uses it.
 - Both take physical and virtual work centers. A virtual work center's `currentShift` and `previousShift` are each contributor's own (Decision 14).
 - When the named shift does not exist (no shift running now, or no earlier shift in the calendars), both answer 200 with `range: null` and every status `no_context`; the series has empty `buckets`. That is the OEE analysis board's "No context" state, not a client error.
+- When the tag bound for a work center's productivity mode is of another kind and the period holds a job order, both answer 409 `error.tag_kind_mismatch`, not 503: the binding must be fixed, retrying does not help.
 - Both return each factor's unrounded `ratio` and its figures, beside today's fields:
   - availability: `{ plannedMs, runMs, downtimeMs, excludedStopMs }`;
   - productivity: `{ actualOutput, idealOutput, jobs: [{ jobOrderId, runMs, ratio, actualOutput, idealOutput }] }`;

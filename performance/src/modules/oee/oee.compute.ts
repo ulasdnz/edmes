@@ -13,7 +13,6 @@ import type {
   SpeedSummaryWindow,
   SummaryWindow,
 } from '../../lib/internal-api/telemetry.client.js'
-import { unreachable } from '../../lib/internal-api/telemetry-request.client.js'
 import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.client.js'
 import { clip, type Interval, mergeIntervals, subtractOne } from '../../utils/intervals.js'
 import { bucketsOf, fixedBuckets, shiftBuckets } from '../monitoring/range.js'
@@ -353,13 +352,27 @@ export function measuredTag(
   return { tagId, kind: workCenter.productivityMode === 'count_based' ? 'produced' : 'speed' }
 }
 
+export const TAG_KIND_MISMATCH = 'error.tag_kind_mismatch'
+
+// The tag bound for the work center's productivity mode is of another kind, such as a speed tag on a
+// count-based work center. A fault of the binding that lasts until it is changed, not an outage; the
+// cause is telemetry's code, such as historian.counter_only.
+export function tagKindMismatch(code: string): CustomError {
+  const err = new CustomError(409, TAG_KIND_MISMATCH)
+  err.cause = code
+  return err
+}
+
+export const isTagKindMismatch = (error: unknown): boolean =>
+  error instanceof CustomError && error.message === TAG_KIND_MISMATCH
+
 function lookup(
   telemetry: TelemetryFacts,
   windows: SummaryWindow[],
 ): Array<ProducedSummaryWindow | SpeedSummaryWindow> | null {
   if (telemetry.failure !== undefined) throw telemetry.failure
-  // The tag cannot answer what the pass needs: the pass fails as an unanswered telemetry call does
-  if (telemetry.error) throw unreachable(telemetry.error)
+  // Telemetry answers an item error only when the tag cannot give what was asked of it
+  if (telemetry.error) throw tagKindMismatch(telemetry.error)
   if (!telemetry.measured) return null
   const measured = telemetry.measured
   return windows.map(w => {

@@ -572,7 +572,7 @@ describe('loadContexts', () => {
     expect(production.byUom['']?.good).toBe(COUNTS_PER_MINUTE * 240)
   })
 
-  it('a counter-only answer for one tag fails only the pass that reads it', async () => {
+  it('a counter-only answer for one tag fails only the passes that read it with error.tag_kind_mismatch, logged once per load with the work center and the tag', async () => {
     const [bad, good] = [oid(), oid()]
     floor.set(bad, { snapshot: countBased(bad), jobs: [rawJob(bad, at('06:00'), null)] })
     floor.set(good, { snapshot: countBased(good), jobs: [rawJob(good, at('06:00'), null)] })
@@ -580,16 +580,32 @@ describe('loadContexts', () => {
       item.tagId === `counter-${bad}`
         ? { error: { code: 'historian.counter_only' } }
         : steadyTelemetry(item)
+    const warn: MockInstance = vi.spyOn(logger, 'warn')
 
-    const [badRequest, goodRequest] = [shiftRequest(bad), shiftRequest(good)]
-    const contexts = await loadContexts([badRequest, goodRequest])
+    const [badRequest, earlierBad, goodRequest] = [
+      shiftRequest(bad),
+      shiftRequest(bad, { to: at('09:00') }),
+      shiftRequest(good),
+    ]
+    const contexts = await loadContexts([badRequest, earlierBad, goodRequest])
 
-    expect(() => computePass(contexts.get(badRequest) as never, badRequest)).toThrow(
-      expect.objectContaining({ statusCode: 503, message: 'error.telemetry_unreachable' }),
-    )
+    for (const r of [badRequest, earlierBad]) {
+      expect(() => computePass(contexts.get(r) as never, r)).toThrow(
+        expect.objectContaining({ statusCode: 409, message: 'error.tag_kind_mismatch' }),
+      )
+    }
     expect(
       computePass(contexts.get(goodRequest) as never, goodRequest).summary.production.produced,
     ).toBe(COUNTS_PER_MINUTE * 240)
+    expect(logged(warn, 'oee.tag_kind_mismatch')).toEqual([
+      {
+        event: 'oee.tag_kind_mismatch',
+        workCenterId: bad,
+        tagId: `counter-${bad}`,
+        code: 'error.tag_kind_mismatch',
+        cause: 'historian.counter_only',
+      },
+    ])
   })
 })
 

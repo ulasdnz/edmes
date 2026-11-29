@@ -151,6 +151,13 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description error.tag_kind_mismatch: the tag bound to a work center cannot measure its productivity mode */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description A service the OEE reads cannot answer */
                 503: {
                     headers: {
@@ -414,6 +421,13 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description error.tag_kind_mismatch: the tag bound to a work center cannot measure its productivity mode */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description A service the OEE reads cannot answer */
                 503: {
                     headers: {
@@ -562,7 +576,7 @@ export interface paths {
                                     /** @enum {string} */
                                     section: "state" | "shift" | "job" | "production" | "stops" | "operators" | "oee" | "oeePrevious" | "timeline" | "signal";
                                     /** @enum {string} */
-                                    code: "monitoring.section_unavailable" | "auth.insufficient_permissions" | "monitoring.no_context";
+                                    code: "monitoring.section_unavailable" | "auth.insufficient_permissions" | "monitoring.no_context" | "error.tag_kind_mismatch";
                                     message: string;
                                 }[];
                             }[];

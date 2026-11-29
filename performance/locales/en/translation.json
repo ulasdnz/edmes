@@ -28,6 +28,7 @@
     "telemetry_unreachable": "The telemetry service cannot be reached right now. Please try again shortly.",
     "user_unreachable": "The user service cannot be reached right now. Please try again shortly.",
     "work_center_unreachable": "The work center service cannot be reached right now. Please try again shortly.",
+    "tag_kind_mismatch": "The tag bound to this work center cannot measure its productivity mode: a count-based work center needs a counter tag, a speed-based one a speed tag. Correct the work center's tag binding.",
     "debounce_not_below_micro_stop": "The run-mode debounce must be shorter than the micro stop threshold. Set the threshold to 0 to turn micro stops off.",
     "debounce_not_below_micro_stop_on_work_centers": "This debounce reaches the micro stop threshold of work centers that set their own threshold: {{workCenters}}. Change those work centers first."
   },
