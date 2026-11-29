@@ -10,7 +10,12 @@ import {
 import type { PredecessorEntry } from '../../ingestion/predecessor-cache.js'
 import { buildSample, nextPredecessor } from '../../ingestion/sample-builder.js'
 import { calculateProducedMulti } from './__oracle__/counter.oracle.js'
-import { calculateProduced, calculateProducedMulti as calculateSeek } from './counter.calc.js'
+import {
+  calculateProduced,
+  calculateProducedMulti as calculateSeek,
+  placeWindowReads,
+  type WindowReads,
+} from './counter.calc.js'
 
 setupMongoDatabase()
 
@@ -343,6 +348,45 @@ describe('initializeHistorianCollection', () => {
     const index = indexes.find(i => i.name === 'occurredAt_1_reset')
     expect(index?.key).toEqual({ occurredAt: 1 })
     expect(index?.partialFilterExpression).toEqual({ reset: true })
+  })
+})
+
+describe('placeWindowReads', () => {
+  // Window i holds one sample that adds (i + 1) x 10 to the counter
+  const windows = [0, 1, 2].map(i => ({
+    from: new Date(T0 + i * 60 * SECOND),
+    to: new Date(T0 + (i + 1) * 60 * SECOND),
+  }))
+  const readOf = (i: number): WindowReads => {
+    const doc = {
+      _id: `sample_${i}`,
+      occurredAt: new Date(T0 + (i * 60 + 30) * SECOND),
+      value: 100 * i + (i + 1) * 10,
+      prevValue: 100 * i,
+      prevTs: new Date(T0 + i * 60 * SECOND),
+      prev2Value: null,
+      reset: false,
+    }
+    return { i, first: [doc], last: [doc], resets: [], baseline: [] }
+  }
+
+  it('gives each window its own reads whatever order the aggregate returns them in', () => {
+    const results = placeWindowReads(windows, [readOf(2), readOf(0), readOf(1)])
+
+    expect(results.map(r => r.value)).toEqual([10, 20, 30])
+    results.forEach((r, i) => {
+      expect(r.from).toEqual(windows[i].from)
+      expect(r.to).toEqual(windows[i].to)
+    })
+  })
+
+  it('leaves the other windows in place when one window has no reads', () => {
+    const results = placeWindowReads(windows, [readOf(2), readOf(0)])
+
+    expect(results).toHaveLength(3)
+    expect(results.map(r => r.value)).toEqual([10, 0, 30])
+    expect(results[1].qualityFlags).toEqual(['samples_missing'])
+    expect(results.map(r => r.from)).toEqual(windows.map(w => w.from))
   })
 })
 

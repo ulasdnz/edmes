@@ -70,6 +70,40 @@ const computeWindow = (
   return { from, to, value: normalDelta + peakSum, qualityFlags: flags }
 }
 
+export interface WindowReads {
+  i: number
+  first: CounterDoc[]
+  last: CounterDoc[]
+  resets: CounterDoc[]
+  baseline: CounterDoc[]
+}
+
+// MongoDB does not document that the aggregate returns the windows in the order `$documents` lists
+// them, so each window's reads go to the index `i` they carry. A window without reads, which the
+// pipeline never gives, counts as one without samples and moves no other window.
+export const placeWindowReads = (
+  windows: ProducedWindowInput[],
+  reads: WindowReads[],
+  stats?: { documentsRead: number },
+): ProducedWindowResult[] => {
+  const results = windows.map(({ from, to }) => computeWindow(from, to, null, null, [], null))
+  for (const { i, first, last, resets, baseline } of reads) {
+    if (stats) {
+      stats.documentsRead += first.length + last.length + resets.length + baseline.length
+    }
+    const { from, to } = windows[i]
+    results[i] = computeWindow(
+      from,
+      to,
+      first[0] ?? null,
+      last[0] ?? null,
+      resets,
+      baseline[0] ?? null,
+    )
+  }
+  return results
+}
+
 /**
  * Computes counter-based produced quantities for several windows of one tag.
  *
@@ -114,13 +148,7 @@ export const calculateProducedMulti = async (
     },
   }
 
-  const reads = await aggregateHistorian<{
-    i: number
-    first: CounterDoc[]
-    last: CounterDoc[]
-    resets: CounterDoc[]
-    baseline: CounterDoc[]
-  }>([
+  const reads = await aggregateHistorian<WindowReads>([
     { $documents: windows.map(({ from, to }, i) => ({ i, from, to })) },
     readOf('first', [inWindow, { $sort: { occurredAt: 1 } }, { $limit: 1 }]),
     readOf('last', [inWindow, { $sort: { occurredAt: -1 } }, { $limit: 1 }]),
@@ -155,15 +183,7 @@ export const calculateProducedMulti = async (
     },
   ])
 
-  const results = reads.map(({ i, first, last, resets, baseline }) => {
-    if (stats) {
-      stats.documentsRead += first.length + last.length + resets.length + baseline.length
-    }
-    const { from, to } = windows[i]
-    const firstDoc = first[0] ?? null
-    return computeWindow(from, to, firstDoc, last[0] ?? null, resets, baseline[0] ?? null)
-  })
-
+  const results = placeWindowReads(windows, reads, stats)
   const total = results.reduce((sum, r) => sum + r.value, 0)
   return { windows: results, total }
 }
