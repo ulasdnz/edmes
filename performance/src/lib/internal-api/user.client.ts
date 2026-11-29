@@ -4,6 +4,7 @@ import { config } from '../../config/index.js'
 import { cacheDel, cacheGet, cacheSet } from '../cache.js'
 import { logger } from '../logger.js'
 import { countCache, countDownstreamCall } from '../request-metrics.js'
+import { deadlineSignal } from './deadlines.js'
 import { chunked } from './work-center-request.client.js'
 
 // The most users one call of the user batch route accepts
@@ -28,6 +29,7 @@ async function requestUserNames(ids: string[]): Promise<Record<string, UserName 
   try {
     const res = await fetch(`${config.INTERNAL_API_USER}${path}`, {
       method: 'POST',
+      signal: deadlineSignal('user'),
       body: JSON.stringify({ ids }),
       headers: {
         'x-trace-id': getTraceId() ?? '',

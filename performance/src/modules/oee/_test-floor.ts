@@ -62,6 +62,9 @@ export interface Floor {
   countsPerMinute: Map<string, number>
   // Paths answered with this HTTP status instead of their data
   failing: Map<string, number>
+  // Paths that accept the request and never answer: only the request's own signal ends it, as with
+  // a real fetch
+  hanging: Set<string>
   // While set, every answer waits for it
   gate: Promise<void> | null
   // The scrap entries and quantity adjustments of each job order; none when not listed
@@ -255,6 +258,7 @@ export function stubFloor(): Floor {
     calls: [],
     countsPerMinute: new Map(),
     failing: new Map(),
+    hanging: new Set(),
     gate: null,
     records: new Map(),
     speeds: new Map(),
@@ -267,6 +271,12 @@ export function stubFloor(): Floor {
     const path = new URL(url).pathname
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
     floor.calls.push({ path, body })
+    if (floor.hanging.has(path)) {
+      const signal = init?.signal
+      return new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
     if (floor.gate) await floor.gate
     const status = floor.failing.get(path)
     if (status) return { ok: false, status, json: async () => ({ error: { code: 'down' } }) }

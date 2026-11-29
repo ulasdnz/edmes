@@ -28,6 +28,7 @@ import request from 'supertest'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import { initI18n } from '../../core/loaders/i18n.js'
 import { errorHandler } from '../../core/middleware/error-handler.js'
+import { callDeadlineMs } from '../../lib/internal-api/deadlines.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { withRequestMetrics } from '../../lib/request-metrics.js'
@@ -1314,6 +1315,57 @@ describe('GET /monitoring/work-centers: edge cases', () => {
       ])
     }
   })
+})
+
+// ── A downstream that never answers ─────────────────────────────────────────
+
+describe('GET /monitoring/work-centers: a downstream that never answers', () => {
+  const measured = { ...callDeadlineMs }
+  // Short deadlines, so a hung call ends in a test's time
+  const DEADLINE_MS = 300
+
+  afterEach(() => {
+    Object.assign(callDeadlineMs, measured)
+  })
+
+  it.each([
+    ['telemetry', '/internal/v1/historian/summaries:batch', 'signal'],
+    ['production', '/internal/v1/work-center-jobs:batch', 'job'],
+    ['work-center', '/internal/v1/operators/active:batch', 'operators'],
+    ['user', '/internal/v1/users/names:batch', 'operators'],
+  ] as const)(
+    '%s accepting %s and never answering → %s fails at its deadline with monitoring.section_unavailable, the other sections answer',
+    async (target, path, section) => {
+      const operatorId = oid()
+      floor.users.set(operatorId, { name: 'Burak', surname: 'Çelik' })
+      const wc = workCenter({ operators: [{ operatorId, checkedInAt: local('06:02') }] })
+      floor.devices.set(runTagOf(wc), 'online')
+      floor.devices.set(counterOf(wc), 'online')
+      // Only this service's deadline is shortened: its client must apply its own
+      callDeadlineMs[target] = DEADLINE_MS
+      floor.hanging.add(path)
+
+      const started = performance.now()
+      const res = await get(caller({ workCenterIds: [wc] }), {
+        include: 'stops,job,operators,signal',
+      })
+      const tookMs = performance.now() - started
+
+      expect(res.status).toBe(200)
+      expect(tookMs).toBeGreaterThanOrEqual(DEADLINE_MS - 50)
+      expect(tookMs).toBeLessThan(DEADLINE_MS + 3000)
+      const row = rowOf(res.body, wc)
+      expect(row.errors.map(e => [e.section, e.code])).toEqual([
+        [section, 'monitoring.section_unavailable'],
+      ])
+      expect(row[section]).toBeNull()
+      for (const other of ['stops', 'job', 'operators', 'signal'].filter(s => s !== section)) {
+        expect(row[other], other).not.toBeNull()
+      }
+      expect(callsTo(path)).toHaveLength(1)
+    },
+    15_000,
+  )
 })
 
 // ── Cost ────────────────────────────────────────────────────────────────────

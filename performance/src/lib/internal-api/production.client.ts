@@ -4,6 +4,7 @@ import { config } from '../../config/index.js'
 import type { JobWindow } from '../../modules/oee/oee.types.js'
 import { logger } from '../logger.js'
 import { countDownstreamCall } from '../request-metrics.js'
+import { deadlineSignal } from './deadlines.js'
 
 export interface ProductStandardTimeline {
   _id: string
@@ -52,6 +53,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T | null> {
   try {
     const res = await fetch(`${config.INTERNAL_API_PRODUCTION}${path}`, {
       ...init,
+      signal: deadlineSignal('production', init?.signal),
       headers: {
         ...(init?.headers ?? {}),
         'x-trace-id': getTraceId() ?? '',

@@ -3,6 +3,7 @@ import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import { logger } from '../logger.js'
 import { countDownstreamCall } from '../request-metrics.js'
+import { deadlineSignal } from './deadlines.js'
 
 // The most work centers one call of a work-center batch route accepts
 export const WORK_CENTER_BATCH_LIMIT = 200
@@ -48,6 +49,7 @@ export async function requestWorkCenter<T>(
   try {
     const res = await fetch(`${config.INTERNAL_API_WORK_CENTER}${path}`, {
       ...init,
+      signal: deadlineSignal('work-center', init?.signal),
       headers: {
         ...(init?.headers ?? {}),
         'x-trace-id': getTraceId() ?? '',
