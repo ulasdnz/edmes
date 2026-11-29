@@ -378,8 +378,10 @@ How it stays current:
   - the downstream calls;
   - the cache hits and misses;
   - the passes computed;
-  - each section's duration.
-- Each load logs `event: 'oee.loaded'` with its stage durations and the number of work centers.
+  - each section's duration;
+  - the longest the event loop was held while it ran (`eventLoopDelayMaxMs`) and each service's slowest call (`downstreamMaxMs`).
+- Each load (each chunk of a long range) logs `event: 'oee.loaded'` with its stage durations, the number of work centers, its weight in work center-days and the heap before and after it.
+- Each call to another service ends at a deadline sized from the measured slowest call (`performance/src/lib/internal-api/deadlines.ts`); a timeout counts as that service unreachable.
 - Telemetry's batch route logs `event: 'historian.summary_batch'` with the number of tags, the number of windows and the documents it read.
 
 ## 8. Acceptance: measured, not assumed
@@ -401,15 +403,17 @@ The plan must then show, on the same data:
 
 Duration budgets are set from the recorded numbers, not invented here.
 
-Measured on 2026-11-29 (`docs/performance/monitoring-baseline.md`, "After", which gives the rule: twice the slowest of four runs on the baseline's machine):
+The budgets, measured on 2026-11-29 under the compose limits (0.5 CPU and 512 MB a service) over 30 days of history for a plant of 460 work centers (`docs/performance/monitoring-baseline.md`, "After, under compose limits", which gives the rule: twice the slowest of four runs, two significant figures):
 
 | Measure | Before | Budget |
 |---|---|---|
-| The Live floor's request, 10 / 50 / 400 tiles, cold | 347 / 1,261 / 12,358 ms (per-tile requests) | 280 / 810 / 3,200 ms |
-| The same, warm | — | 66 / 90 / 230 ms |
-| One `GET /oee` over a past `from`/`to` | 67 to 114 ms | 230 ms |
+| The Live floor's request, 10 / 50 / 400 tiles, cold | 347 / 1,261 / 12,358 ms (per-tile requests, without limits) | 820 / 3,200 / 19,000 ms |
+| The same, warm | — | 600 / 150 / 1,100 ms |
+| One `GET /oee` over a past `from`/`to`, the first request | 67 to 114 ms (without limits) | 600 ms |
 
-The Overview's four requests had no Before figure and have no budget; their cold load at 400 work centers took 1.3 to 2.6 s.
+The Overview's four requests and the production chart's ranges have no Before figure and no budget. Under the limits, at 400 work centers in a plant of 460: the Overview's cold load took 11.0 to 21.2 s and its warm one 0.45 to 0.67 s; `last7Days` cold 12.7 to 21.4 s; `last30Days` cold 52.6 to 90.0 s, longer than a live pass's 30 s, so it is computed again at every refresh.
+
+Measured without limits (Node processes, thin seed), the earlier budgets were 280 / 810 / 3,200 ms cold and 66 / 90 / 230 ms warm for the Live floor, and 230 ms for `GET /oee`; the Overview's cold load took 1.3 to 2.6 s. They are replaced by the table above.
 
 ## 9. Decisions and open questions
 

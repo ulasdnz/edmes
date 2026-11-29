@@ -145,7 +145,11 @@ at its 0.5-core limit, stored half as many samples a second, and the plant kept 
 samples were counted. Nothing was lost, but the drain times are not a result for the code; the run should be repeated
 on mains power.
 
-## After
+## After, measured without limits
+
+**Measured without limits:** the services ran as plain Node processes with up to a full core each and no memory
+limit, over the thin seed below (one job order per work center). The numbers under compose limits over 30 days of
+history are in [After, under compose limits](#after-under-compose-limits); they replace these budgets.
 
 Measured on the same machine on 29 November 2026, with the same seed: `e2e/src/monitoring/monitoring.e2e.test.ts`
 (`pnpm --filter e2e-tests exec vitest run monitoring/monitoring`) seeds 10, 50 and 400 work centers with `seedFloor`
@@ -270,9 +274,11 @@ The current shift's `buckets` hold one hour each and had 5 so far. At the shift'
 as Task 10 measured (9,132 B of JSON for 8 buckets), so these passes stay near 11 MB for 460 work centers. Redis runs
 with `--maxmemory 1gb`.
 
-### Duration budgets
+### Duration budgets, measured without limits (replaced)
 
-Four runs measured the same requests, each with a plant of 460 work centers at the 400 step:
+These budgets were set without limits and are replaced by those of
+[After, under compose limits](#after-under-compose-limits). Four runs measured the same requests, each with a plant
+of 460 work centers at the 400 step:
 - run 2 and run 5 of `monitoring/monitoring`;
 - the run of the three monitoring files (`vitest run monitoring`);
 - the full `pnpm test:e2e`.
@@ -295,3 +301,162 @@ per-tile cost breaks it. Only measures with a Before figure get one.
   that a floor shares its passes.
 - The Overview has no Before figure, so it gets no budget. Its cold load at 400 work centers took 1,264 ms, 2,413 ms,
   2,553 ms and 1,787 ms in the four runs; the warm load took 93 ms to 215 ms.
+
+## After, under compose limits
+
+Measured on 29 November 2026 on the same machine, on AC power, with
+`pnpm --filter e2e-tests exec vitest run --config vitest.measure.config.ts monitoring/monitoring`
+(`e2e/src/monitoring/monitoring.measure.test.ts`). User, work-center, production, telemetry and performance ran as
+containers built from their Dockerfiles under their `docker-compose.yml` limits (0.5 CPU and 512 MB each), over the
+plant and history below. Each request carries a trace id; its duration, calls, passes, the longest the event loop was
+held (`eventLoopDelayMaxMs`) and each service's slowest call (`downstreamMaxMs`) come from its own `monitoring.read` or
+`oee.read` line. The raw numbers are in `e2e/logs/<run>/monitoring-measure.json`.
+
+- **Code:** chunked loads (585ac4d). The per-call deadlines added after these runs (bc5ba18) change no duration unless
+  they fire; a check run on that code (C1) answered every request without a section error.
+- **Conditions:** the worktree sits in a OneDrive folder, and OneDrive's sync used about one core throughout; Teams
+  used a third of one. Run A1 was about twice as slow as the other three in everything, seeding through the API
+  included, so the spread between runs is mostly the machine's. The budgets follow the rule, so A1 sets them.
+- **First** is the first request after seeding, which fills the five-minute caches; **cold** follows a dropped pass
+  cache at the start of a 30-second window; **warm** repeats it within the window. A `last30Days` cold load takes longer
+  than a live pass's 30 s lifetime, so its "warm" request computes everything again.
+
+### The plant and its history
+
+`e2e/src/support/seed-history.ts`, a plant of 460 physical work centers (one in five speed-based) over 30 days, plus
+one day for the first day's previous shift:
+
+| What | Per work center | Plant, 30 days |
+|---|---|---|
+| Shifts | three of 8 hours, every day | 3 shift definitions |
+| Job orders | two a shift after a 10-minute changeover, two products | 83,720 |
+| Planned breaks | one of 30 minutes a shift | 41,906 (with the active stops now) |
+| Unplanned stops | 3 minutes in every 30 of job time, the load model of `docs/operations/mqtt-broker-capacity.md`; a third without a reason, a third with an OEE reason, a third with a non-OEE one | 582,406 |
+| Scrap entries | two a job order, one OEE reason and one non-OEE | 166,520 |
+| Adjustments | one an ended job order | 83,260 |
+| Counter or speed samples | a reading a minute over the job windows, stored when it changed, as ingestion does; the counter is zeroed in every job order | 15.9 M |
+| Operators | one checked in for every four machines | 115 |
+
+Shifts, work centers, tags, standards, operators and check-ins go through the public API (24 to 50 s); the history is
+written into the services' databases with every field their schemas give (98 to 133 s), and the seed checks
+telemetry's own count for one job order against the counter it wrote. Density does not change the documents a window
+summary reads (2 a window plus 1 a reset, by index seeks); it changes the index size (1 Hz is 60 times the entries) and
+whether old leaf pages are cached, so cold-disk reads of 30-day-old windows are not measured here.
+
+### Durations
+
+Four runs, A1 to A4 (`.superpowers/.../runs/final-fix-item7-runA*`), plant 460:
+
+| Request | Phase | A1 | A2 | A3 | A4 | Slowest | Longest event-loop hold |
+|---|---|---|---|---|---|---|---|
+| Live floor, 10 tiles | first | 229 ms | 353 ms | 279 ms | 244 ms | 353 ms | 41 ms |
+| | cold | 406 ms | 147 ms | 144 ms | 144 ms | 406 ms | 55 ms |
+| | warm | 298 ms | 14 ms | 11 ms | 53 ms | 298 ms | 110 ms |
+| Live floor, 50 tiles | first | 1,494 ms | 790 ms | 2,390 ms | 774 ms | 2,390 ms | 201 ms |
+| | cold | 1,560 ms | 385 ms | 597 ms | 502 ms | 1,560 ms | 59 ms |
+| | warm | 19 ms | 14 ms | 73 ms | 14 ms | 73 ms | 0 ms |
+| Live floor, 400 tiles | first | 12,304 ms | 4,967 ms | 10,355 ms | 5,075 ms | 12,304 ms | 1,103 ms |
+| | cold | 9,437 ms | 4,175 ms | 4,192 ms | 4,115 ms | 9,437 ms | 1,293 ms |
+| | warm | 507 ms | 288 ms | 185 ms | 378 ms | 507 ms | 107 ms |
+| Overview, its four requests at 400 | first | 16,864 ms | 8,672 ms | 8,394 ms | 8,489 ms | 16,864 ms | 1,191 ms |
+| | cold | 21,178 ms | 11,082 ms | 11,488 ms | 11,011 ms | 21,178 ms | 1,319 ms |
+| | warm | 673 ms | 513 ms | 524 ms | 452 ms | 673 ms | 289 ms |
+| `production?range=currentShift` | cold | 7,284 ms | 3,768 ms | 3,799 ms | 3,708 ms | 7,284 ms | 238 ms |
+| | warm | 85 ms | 24 ms | 99 ms | 96 ms | 99 ms | 0 ms |
+| `production?range=today` | cold | 11,753 ms | 5,073 ms | 5,018 ms | 5,016 ms | 11,753 ms | 1,126 ms |
+| | warm | 194 ms | 94 ms | 22 ms | 83 ms | 194 ms | 0 ms |
+| `production?range=last7Days` | first | 30,393 ms | 14,081 ms | 13,706 ms | 13,308 ms | 30,393 ms | 3,301 ms |
+| | cold | 21,417 ms | 12,688 ms | 13,003 ms | 13,599 ms | 21,417 ms | 1,311 ms |
+| | warm | 591 ms | 272 ms | 389 ms | 394 ms | 591 ms | 19 ms |
+| `production?range=last30Days` | first | 106,719 ms | 53,212 ms | 54,537 ms | 52,602 ms | 106,719 ms | 4,844 ms |
+| | cold | 90,017 ms | 53,497 ms | 53,999 ms | 52,618 ms | 90,017 ms | 2,827 ms |
+| | "warm" (computed again) | 101,765 ms | 52,512 ms | 52,578 ms | 52,392 ms | 101,765 ms | 4,438 ms |
+| GET /oee over the past day (3 shifts), physical | first | 296 ms | 57 ms | 31 ms | 48 ms | 296 ms | 37 ms |
+| | cold | 169 ms | 115 ms | 24 ms | 27 ms | 169 ms | 83 ms |
+| GET /oee over the past day, virtual (3 contributors) | first | 83 ms | 38 ms | 38 ms | 40 ms | 83 ms | 48 ms |
+| | cold | 99 ms | 32 ms | 32 ms | 31 ms | 99 ms | 16 ms |
+
+The Overview's cold rows request (the 8 most urgent) waits for the plant request's 920 in-flight passes, so its
+duration is the plant's: 9.2 to 18.6 s. The records stage (production's job order records and standards) is the
+largest part of every long load; telemetry's summaries come next.
+
+### Downstream calls, cold
+
+| Request | Production | Telemetry | Work-center |
+|---|---|---|---|
+| Live floor, 10 and 50 tiles | 5 | 1 | 1 |
+| Live floor, 400 tiles | 10 | 2 | 2 |
+| `production?range=currentShift` | 10 | 3 | 0 to 1 |
+| `production?range=today` | 18 | 3 | 0 to 2 |
+| `production?range=last7Days` | 84 | 3 | 3 to 4 |
+| `production?range=last30Days` (four chunks) | 342 | 4 | 0 to 1 |
+
+The calls at 10 and 50 are equal; beyond, only batch chunks are added. The long ranges' calls follow their job orders
+(production's batch routes take 500 job orders a call), not their work centers.
+
+### Memory, and the chunked loads
+
+- One unchunked `last30Days` load over 230 work centers (6,843.5 work center-days) raised the performance heap from
+  48 MB to 185 MB, 0.0200 MB a work center-day (`final-fix-chunk-heap230`); at 460 such a load ran the service out of
+  its heap (run 1). Node gives a process in the 512 MB container a 268.0 MB heap.
+- A load is now cut into chunks of at most 3,800 work center-days (spec section 5), so `last30Days` at 460 is four
+  loads of about 3,780 and one of about 2,350; `today` and `last7Days` stay one load. A chunk that started from a clean
+  heap took it from 45 MB to 122 to 124 MB; the highest heap seen at a chunk's end, garbage not yet collected included,
+  was 140 to 143 MB.
+- Performance peak RSS 273 to 289 MB, cgroup peak 216 to 233 MB, of 512 MB.
+- Production held the four chunks' calls; in an unchunked 230-work-center run it was once killed by its cgroup
+  (exit 137) while performance sent it 168 batch calls at once.
+- Redis after the Overview's cold load: 11.6 to 12.0 MB for the cached passes (JSON 9.3 to 9.5 MB).
+
+### Event-loop holds, and a yield between passes
+
+The load yields between chunks. A yield between every two passes as well was measured in five more runs (B1 to B5,
+`final-fix-item8-runB*`; B3's first try was cut by the machine going to sleep and is not counted):
+
+| Run | Live floor 400, cold | Overview cold | `last7Days` cold | `last30Days` cold | Longest hold, any request |
+|---|---|---|---|---|---|
+| A1 | 9,437 ms / held 1,293 ms | 21,178 / 1,319 | 21,417 / 1,223 | 90,017 / 2,827 | 4,844 ms |
+| A2 | 4,175 / 605 | 11,082 / 937 | 12,688 / 1,311 | 53,497 / 1,548 | 1,650 |
+| A3 | 4,192 / 368 | 11,488 / 795 | 13,003 / 990 | 53,999 / 1,774 | 1,774 |
+| A4 | 4,115 / 541 | 11,011 / 867 | 13,599 / 1,029 | 52,618 / 1,745 | 1,745 |
+| B1 | 9,394 / 696 | 29,801 / 1,364 | 22,300 / 1,980 | 118,702 / 2,682 | 2,710 |
+| B2 | 11,829 / 665 | 24,436 / 807 | 28,331 / 2,267 | 59,958 / 1,071 | 2,282 |
+| B3 | 6,854 / 393 | 18,245 / 809 | 13,753 / 508 | 66,141 / 1,180 | 1,623 |
+| B4 | 4,444 / 220 | 11,739 / 314 | 13,835 / 543 | 55,249 / 989 | 1,052 |
+| B5 | 4,483 / 305 | 12,983 / 483 | 14,900 / 965 | 71,293 / 1,231 | 1,231 |
+
+In the comparable runs the yield cut the holds by a third to a half, but every B run took longer than the fast A runs:
+the Live floor at 400, cold, took 4,444 and 4,483 ms in B's fastest runs against 4,115 to 4,192 ms in all three fast A
+runs, and `last30Days` 55 to 71 s against 52.6 to 54.0 s. That is a measurable increase, so the yield between passes
+was not kept; the yield between chunks was. The holds left are not only the passes' computation: the load builds every
+request's telemetry windows in one loop, and parses and writes multi-megabyte batch answers and cache parts.
+
+### Slowest calls, and the deadlines
+
+| Service | Slowest call, A1 / A2 / A3 / A4 | Deadline (twice the slowest, two figures) |
+|---|---|---|
+| production | 15,260 / 7,371 / 7,248 / 6,937 ms | 31,000 ms |
+| telemetry | 10,307 / 4,097 / 4,493 / 4,100 ms | 21,000 ms |
+| work-center | 1,192 / 390 / 1,005 / 297 ms | 2,400 ms |
+| user | 13 / 87 / 83 / 94 ms | 190 ms |
+
+The B runs' slowest calls (production 15,722 ms, telemetry 9,098 ms, work-center 1,810 ms, user 101 ms) all fall within
+these deadlines.
+
+### Duration budgets
+
+A budget is twice the slowest of the four runs, rounded up to two significant figures, for the measures with a Before
+figure:
+
+| Measure | Before (per-tile requests) | Slowest of A1 to A4 | Budget |
+|---|---|---|---|
+| Live floor, 10 tiles, cold | 347 ms | 406 ms | 820 ms |
+| Live floor, 10 tiles, warm | | 298 ms | 600 ms |
+| Live floor, 50 tiles, cold | 1,261 ms | 1,560 ms | 3,200 ms |
+| Live floor, 50 tiles, warm | | 73 ms | 150 ms |
+| Live floor, 400 tiles, cold | 12,358 ms | 9,437 ms | 19,000 ms |
+| Live floor, 400 tiles, warm | | 507 ms | 1,100 ms |
+| One GET /oee over a past `from`/`to` (the first request) | 67 to 114 ms | 296 ms | 600 ms |
+
+The Before figures were measured without limits on the thin seed, so they compare with the earlier "After" tables,
+not with these. The Overview and the chart's ranges have no Before figure and get no budget; their numbers are above.
