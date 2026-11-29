@@ -78,4 +78,37 @@ describe('withRequestMetrics', () => {
       expect(currentMetrics()?.passes).toBe(3)
     })
   })
+
+  it('keeps the slowest call of each target, from its count to its done', async () => {
+    const { metrics } = await withRequestMetrics(async () => {
+      const fast = countDownstreamCall('production')
+      await sleep(5)
+      fast()
+      const slow = countDownstreamCall('production')
+      await sleep(60)
+      slow()
+      const other = countDownstreamCall('telemetry')
+      await sleep(20)
+      other()
+    })
+
+    expect(metrics.downstreamMaxMs.production).toBeGreaterThanOrEqual(55)
+    expect(metrics.downstreamMaxMs.production).toBeLessThan(1000)
+    expect(metrics.downstreamMaxMs.telemetry).toBeGreaterThanOrEqual(15)
+    expect(metrics.downstreamMaxMs.telemetry).toBeLessThan(metrics.downstreamMaxMs.production)
+  })
+
+  it('records the longest the event loop was held while the run lasted', async () => {
+    const { metrics } = await withRequestMetrics(async () => {
+      await sleep(30)
+      // Holds the loop for 300 ms, as a synchronous computation does
+      const until = performance.now() + 300
+      while (performance.now() < until) {}
+      await sleep(30)
+    })
+    const idle = await withRequestMetrics(() => sleep(100))
+
+    expect(metrics.eventLoopDelayMaxMs).toBeGreaterThanOrEqual(250)
+    expect(idle.metrics.eventLoopDelayMaxMs).toBeLessThan(250)
+  })
 })

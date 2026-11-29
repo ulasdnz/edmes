@@ -24,8 +24,8 @@ interface UserName {
 // other non-2xx answer, an answer without data or a failed fetch
 async function requestUserNames(ids: string[]): Promise<Record<string, UserName | null>> {
   const path = '/internal/v1/users/names:batch'
+  const done = countDownstreamCall('user')
   try {
-    countDownstreamCall('user')
     const res = await fetch(`${config.INTERNAL_API_USER}${path}`, {
       method: 'POST',
       body: JSON.stringify({ ids }),
@@ -55,6 +55,8 @@ async function requestUserNames(ids: string[]): Promise<Record<string, UserName 
       error: err instanceof Error ? err.message : err,
     })
     throw unreachable()
+  } finally {
+    done()
   }
 }
 

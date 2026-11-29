@@ -48,8 +48,8 @@ export interface JobOrderRecordsBatchResult {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T | null> {
+  const done = countDownstreamCall('production')
   try {
-    countDownstreamCall('production')
     const res = await fetch(`${config.INTERNAL_API_PRODUCTION}${path}`, {
       ...init,
       headers: {
@@ -80,6 +80,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T | null> {
       error: err instanceof Error ? err.message : err,
     })
     throw new CustomError(503, 'error.production_unreachable')
+  } finally {
+    done()
   }
 }
 

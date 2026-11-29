@@ -23,8 +23,8 @@ export async function request<T>(
   init?: RequestInit,
   { failureLogLevel = 'warn' }: RequestOptions = {},
 ): Promise<T | null> {
+  const done = countDownstreamCall('telemetry')
   try {
-    countDownstreamCall('telemetry')
     const res = await fetch(`${config.INTERNAL_API_TELEMETRY}${path}`, {
       ...init,
       headers: {
@@ -59,6 +59,8 @@ export async function request<T>(
       error: err instanceof Error ? err.message : err,
     })
     throw unreachable(describeFetchError(err))
+  } finally {
+    done()
   }
 }
 

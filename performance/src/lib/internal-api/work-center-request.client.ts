@@ -44,8 +44,8 @@ export async function requestWorkCenter<T>(
   init?: RequestInit,
   { nullOnNotFound = false, logContext }: RequestOptions = {},
 ): Promise<T | null> {
+  const done = countDownstreamCall('work-center')
   try {
-    countDownstreamCall('work-center')
     const res = await fetch(`${config.INTERNAL_API_WORK_CENTER}${path}`, {
       ...init,
       headers: {
@@ -80,5 +80,7 @@ export async function requestWorkCenter<T>(
       error: err instanceof Error ? err.message : err,
     })
     throw unreachable()
+  } finally {
+    done()
   }
 }
