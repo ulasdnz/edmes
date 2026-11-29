@@ -3,5 +3,10 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["src", "vitest.config.ts", "vitest.capacity.config.ts"]
+  "include": [
+    "src",
+    "vitest.config.ts",
+    "vitest.capacity.config.ts",
+    "vitest.measure.config.ts"
+  ]
 }

@@ -335,6 +335,9 @@ importers:
       '@types/node':
         specifier: ^26.6.5
         version: 26.6.5
+      mongodb:
+        specifier: 7.7.0
+        version: 7.7.0(socks@2.8.10)
       mqtt:
         specifier: ^5.12.1
         version: 5.15.1

@@ -48,6 +48,9 @@ export type Read = LogLine & {
   workCenters: number
   durationMs: number
   downstreamCalls: Calls
+  // The slowest call to each service, and the longest the event loop was held, while it ran
+  downstreamMaxMs: Calls
+  eventLoopDelayMaxMs: number
   cacheHits: number
   cacheMisses: number
   passes: number
@@ -193,6 +196,8 @@ export function summary({ clientMs, line }: { clientMs: number; line: Read }, pa
     workCenters: line.workCenters,
     passes: line.passes,
     downstreamCalls: line.downstreamCalls,
+    downstreamMaxMs: line.downstreamMaxMs,
+    eventLoopDelayMaxMs: line.eventLoopDelayMaxMs,
     cacheHits: line.cacheHits,
     cacheMisses: line.cacheMisses,
   }

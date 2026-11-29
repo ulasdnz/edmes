@@ -13,6 +13,7 @@
   "devDependencies": {
     "@mes/testing": "workspace:*",
     "@types/node": "^26.6.5",
+    "mongodb": "7.7.0",
     "mqtt": "^5.12.1",
     "testcontainers": "^11.14.0",
     "typescript": "^5.9.3",

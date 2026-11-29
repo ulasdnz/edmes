@@ -46,6 +46,9 @@ declare module 'vitest' {
     admin: { email: string; password: string }
     logDir: string
     control: string
+    // MongoDB from the host; each service's database is e2e-<service>. Only a measurement's seed
+    // writes there directly, for history the public API cannot backdate in reasonable time.
+    mongoUrl: string
     containerIds: { broker: string; redis: string } & Partial<Record<ServiceName, string>>
     // The capacity measurement's config sets these. Without a queue ceiling the broker measures
     // what the queue needs; with its limits and the services in containers, the run measures the
@@ -504,6 +507,10 @@ export default async function setup(project: TestProject) {
   project.provide('admin', ADMIN)
   project.provide('logDir', runDir)
   project.provide('control', `http://127.0.0.1:${(control.address() as AddressInfo).port}`)
+  project.provide(
+    'mongoUrl',
+    `mongodb://${mongo.getHost()}:${mongo.getMappedPort(27017)}/?directConnection=true`,
+  )
   project.provide('containerIds', {
     broker: startedBroker.getId(),
     redis: redis.getId(),

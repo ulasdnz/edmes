@@ -161,7 +161,7 @@ export type SeededFloor = {
 }
 
 // The hour and minute on the plant's clock
-function plantClock(instant: Date) {
+export function plantClock(instant: Date) {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: PLANT_TIMEZONE,
     hour: '2-digit',
@@ -173,7 +173,7 @@ function plantClock(instant: Date) {
 }
 
 // Runs the tasks a few at a time, in order
-async function inChunks<T, R>(
+export async function inChunks<T, R>(
   items: T[],
   size: number,
   task: (item: T, index: number) => Promise<R>,
