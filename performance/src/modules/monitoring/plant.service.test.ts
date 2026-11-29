@@ -510,6 +510,33 @@ describe('GET /monitoring/plant: edge cases', () => {
     expect(logged(warn, 'monitoring.section_failed')).toHaveLength(1)
   })
 
+  it('a TypeError thrown in a part → one error.unexpected line at error level with its stack; the answer is unchanged: that part null with monitoring.section_unavailable', async () => {
+    job(workCenter(), local('06:00'), null)
+    vi.spyOn(stopsRepository, 'findMonitoringStops').mockRejectedValue(
+      new TypeError('stops is not iterable'),
+    )
+    const warn: MockInstance = vi.spyOn(logger, 'warn')
+    const error: MockInstance = vi.spyOn(logger, 'error')
+
+    const data = await plant()
+
+    expect(data.states).toBeNull()
+    expect(data.oee?.workCenterCount).toBe(1)
+    expect(data.shifts).toHaveLength(1)
+    expect(data.errors.map(e => [e.part, e.code])).toEqual([
+      ['states', 'monitoring.section_unavailable'],
+    ])
+    expect(logged(error, 'error.unexpected')).toEqual([
+      expect.objectContaining({
+        endpoint: 'plant',
+        part: 'states',
+        error: 'stops is not iterable',
+        stack: expect.stringContaining('TypeError: stops is not iterable'),
+      }),
+    ])
+    expect(logged(warn, 'monitoring.section_failed')).toEqual([])
+  })
+
   it('[HIGH] production stops answering → 200 with states null and oee null with their errors, shifts present', async () => {
     job(workCenter(), local('06:00'), null)
     for (const path of [

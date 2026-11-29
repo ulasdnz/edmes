@@ -22,6 +22,7 @@ const { redis } = await vi.hoisted(async () => {
 
 import type { RequestHandler } from 'express'
 import { initI18n } from '../../core/loaders/i18n.js'
+import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
@@ -715,6 +716,30 @@ describe('GET /monitoring/production: edge cases', () => {
 
     expect(res.status).toBe(503)
     expect(res.body.error.code).toBe('monitoring.section_unavailable')
+  })
+
+  it('a TypeError thrown while building the chart → one error.unexpected line at error level with its stack; the answer is unchanged: 503 monitoring.section_unavailable', async () => {
+    running()
+    vi.spyOn(workCenterClient, 'getActivePhysicalIds').mockRejectedValue(
+      new TypeError('ids is not iterable'),
+    )
+    const warn: MockInstance = vi.spyOn(logger, 'warn')
+    const error: MockInstance = vi.spyOn(logger, 'error')
+
+    const res = await get('today')
+
+    expect(res.status).toBe(503)
+    expect(res.body.error.code).toBe('monitoring.section_unavailable')
+    expect(logged(error, 'error.unexpected')).toEqual([
+      expect.objectContaining({
+        endpoint: 'production',
+        section: 'production',
+        range: 'today',
+        error: 'ids is not iterable',
+        stack: expect.stringContaining('TypeError: ids is not iterable'),
+      }),
+    ])
+    expect(logged(warn, 'monitoring.section_failed')).toEqual([])
   })
 })
 

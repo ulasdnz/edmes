@@ -41,6 +41,7 @@ import {
   rawJob,
   stubFloor,
 } from '../oee/_test-floor.js'
+import * as oeeCompute from '../oee/oee.compute.js'
 import * as oeeLoad from '../oee/oee.load.js'
 import oeeRoutes from '../oee/oee.routes.js'
 import { getSeries } from '../oee/oee.series.js'
@@ -50,6 +51,7 @@ import { PlannedStop } from '../planned-stop/planned-stop.model.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { Reason } from '../reason/reason.model.js'
 import { UnplannedStop } from '../unplanned-stop/unplanned-stop.model.js'
+import * as stopsRepository from './stops.repository.js'
 import monitoringRoutes from './work-centers.routes.js'
 import { paceOf } from './work-centers.service.js'
 
@@ -1163,6 +1165,66 @@ describe('GET /monitoring/work-centers: edge cases', () => {
       code: 'error.tag_kind_mismatch',
       message: translation('en').error?.tag_kind_mismatch,
     })
+  })
+
+  it('a TypeError thrown in a section read → one error.unexpected line at error level with its stack; the answer is unchanged: that section null with monitoring.section_unavailable', async () => {
+    const wc = workCenter()
+    vi.spyOn(stopsRepository, 'findMonitoringStops').mockRejectedValue(
+      new TypeError('stops is not iterable'),
+    )
+    const warn = vi.spyOn(logger, 'warn')
+    const error = vi.spyOn(logger, 'error')
+
+    const res = await get(caller({ workCenterIds: [wc] }), { include: 'job,stops' })
+
+    expect(res.status).toBe(200)
+    expect(rowOf(res.body, wc)).toMatchObject({
+      job: { startTime: iso(local('06:00')) },
+      stops: null,
+    })
+    expect(rowOf(res.body, wc).errors.map(e => [e.section, e.code])).toEqual([
+      ['stops', 'monitoring.section_unavailable'],
+    ])
+    expect(logged(error, 'error.unexpected')).toEqual([
+      expect.objectContaining({
+        section: 'stops',
+        error: 'stops is not iterable',
+        stack: expect.stringContaining('TypeError: stops is not iterable'),
+      }),
+    ])
+    expect(logged(warn, 'monitoring.section_failed')).toEqual([])
+  })
+
+  it("a TypeError thrown computing one work center's pass → its period sections null with monitoring.section_unavailable as before, the others answered, one error.unexpected line per section with the stack naming it", async () => {
+    const [a, broken] = [workCenter(), workCenter()]
+    const compute = oeeCompute.computePass
+    vi.spyOn(oeeCompute, 'computePass').mockImplementation((ctx, r) => {
+      if (r.workCenterId === broken) {
+        throw new TypeError("Cannot read properties of undefined (reading 'ratio')")
+      }
+      return compute(ctx, r)
+    })
+    const warn = vi.spyOn(logger, 'warn')
+    const error = vi.spyOn(logger, 'error')
+
+    const res = await get(caller({ workCenterIds: [a, broken] }), { include: 'oee,timeline' })
+
+    expect(res.status).toBe(200)
+    expect(rowOf(res.body, broken).errors.map(e => [e.section, e.code])).toEqual([
+      ['oee', 'monitoring.section_unavailable'],
+      ['timeline', 'monitoring.section_unavailable'],
+    ])
+    expect(rowOf(res.body, a)).toMatchObject({ errors: [], oee: { status: 'ok' } })
+    const lines = logged(error, 'error.unexpected')
+    expect(lines.map(l => l?.section)).toEqual(['oee', 'timeline'])
+    for (const line of lines) {
+      expect(line).toMatchObject({
+        workCenterIds: [broken],
+        error: "Cannot read properties of undefined (reading 'ratio')",
+        stack: expect.stringContaining('TypeError'),
+      })
+    }
+    expect(logged(warn, 'monitoring.section_failed')).toEqual([])
   })
 
   it('the shifts read failing → shift and the period sections null with monitoring.section_unavailable on every row, state and job present, meta.shifts null', async () => {

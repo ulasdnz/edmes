@@ -1,7 +1,6 @@
 import { CustomError } from '@mes/core'
 import { getShiftOccurrences, getShifts } from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
-import { logger } from '../../lib/logger.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type {
   PassBucket,
@@ -11,6 +10,7 @@ import type {
   UnitFigures,
 } from '../oee/oee.compute.js'
 import { getPasses } from '../oee/pass.cache.js'
+import { logFailure } from './failure-log.js'
 import type { ProductionRange } from './production.validators.js'
 import {
   type Bucket,
@@ -69,8 +69,6 @@ interface ChartPlan {
   requests: PassRequest[]
   buckets: LabelledBucket[] | null
 }
-
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
  * The passes each range reads:
@@ -290,13 +288,11 @@ export async function readProduction(
       }
     })
   } catch (error) {
-    logger.warn('Monitoring section failed', {
-      event: 'monitoring.section_failed',
-      endpoint: 'production',
-      section: 'production',
-      range: name,
-      error: errorMessage(error),
-    })
+    logFailure(
+      'Monitoring section failed',
+      { endpoint: 'production', section: 'production', range: name },
+      error,
+    )
     throw new CustomError(503, UNAVAILABLE)
   }
 }

@@ -4,10 +4,10 @@ import {
 } from '../../lib/internal-api/production.client.js'
 import { getShifts } from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
-import { logger } from '../../lib/logger.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type { PassRequest, PassSummary } from '../oee/oee.compute.js'
 import { getPasses, type PassOutcome } from '../oee/pass.cache.js'
+import { logFailure } from './failure-log.js'
 import { floorToHalfMinute, type MonitoringRange, resolveRange } from './range.js'
 import { deriveState, type StateValue } from './state.js'
 import { findMonitoringStops } from './stops.repository.js'
@@ -44,8 +44,6 @@ export interface PlantAnswer {
   shifts: MetaShift[] | null
   errors: Array<{ part: Part; code: string }>
 }
-
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 // A read several parts share, started by the first that needs it. The empty handler keeps a
 // failure that no part awaits yet from being an unhandled rejection; each part still gets it.
@@ -258,12 +256,7 @@ export async function readPlant(): Promise<{
     const failure = result.status === 'rejected' ? result.reason : result.value.failure
     if (result.status === 'fulfilled' && failure === undefined) return
     errors.push({ part, code: UNAVAILABLE })
-    logger.warn('Monitoring part failed', {
-      event: 'monitoring.section_failed',
-      endpoint: 'plant',
-      part,
-      error: errorMessage(failure),
-    })
+    logFailure('Monitoring part failed', { endpoint: 'plant', part }, failure)
   })
 
   const ids = await readIds().catch(() => null)

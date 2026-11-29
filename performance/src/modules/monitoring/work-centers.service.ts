@@ -1,4 +1,5 @@
 import { type AuthUser, hasPermission } from '@mes/auth'
+import { CustomError } from '@mes/core'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import { getActiveOperators } from '../../lib/internal-api/operators.client.js'
 import {
@@ -15,7 +16,6 @@ import { type SummaryItem, summariesBatch } from '../../lib/internal-api/telemet
 import { getUserNames } from '../../lib/internal-api/user.client.js'
 import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
-import { logger } from '../../lib/logger.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import {
   isTagKindMismatch,
@@ -26,6 +26,7 @@ import {
   TAG_KIND_MISMATCH,
 } from '../oee/oee.compute.js'
 import { getPasses, type PassOutcome, type PassPart } from '../oee/pass.cache.js'
+import { logFailure } from './failure-log.js'
 import { type MonitoringRange, resolveRange } from './range.js'
 import { deriveState } from './state.js'
 import { findMonitoringStops, type MonitoringStops } from './stops.repository.js'
@@ -80,8 +81,6 @@ export interface WorkCentersAnswer {
 // What a section answers for one work center: a value (null when there is nothing to show), or an
 // error code. A failure carries its cause, logged once per section.
 type Cell = { value: unknown } | { error: string; failure?: { cause: unknown } }
-
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const isoOrNull = (d: Date | null) => d?.toISOString() ?? null
 
@@ -425,11 +424,7 @@ export async function readWorkCenters(input: {
         .shifts()
         .then(shifts => groupShifts(ids, shifts))
         .catch(error => {
-          logger.warn('Monitoring section failed', {
-            event: 'monitoring.section_failed',
-            section: 'meta.shifts',
-            error: errorMessage(error),
-          })
+          logFailure('Monitoring section failed', { section: 'meta.shifts' }, error)
           return null
         })
     : undefined
@@ -444,15 +439,12 @@ export async function readWorkCenters(input: {
       cellsOf.set(section, result.value)
       return
     }
-    logger.warn('Monitoring section failed', {
-      event: 'monitoring.section_failed',
-      section,
-      error: errorMessage(result.reason),
-    })
+    logFailure('Monitoring section failed', { section }, result.reason)
     cellsOf.set(section, () => ({ error: UNAVAILABLE }))
   })
 
-  const failed = new Map<Section, { workCenterIds: string[]; cause: unknown }>()
+  // By section, the known failures apart from the programming errors, so neither hides the other
+  const failed = new Map<string, { section: Section; workCenterIds: string[]; cause: unknown }>()
   const data = ids.map(id => {
     const snapshot = snapshots[id] as WorkCenterSnapshot
     // The keys in the order of spec §3.1: the work center, the sections, then the errors
@@ -471,22 +463,19 @@ export async function readWorkCenters(input: {
       row[section] = null
       errors.push({ section, code: cell.error })
       if (cell.failure) {
-        const known = failed.get(section) ?? { workCenterIds: [], cause: cell.failure.cause }
+        const { cause } = cell.failure
+        const key = `${section}:${cause instanceof CustomError}`
+        const known = failed.get(key) ?? { section, workCenterIds: [], cause }
         known.workCenterIds.push(id)
-        failed.set(section, known)
+        failed.set(key, known)
       }
     }
     row.errors = errors
     return row as WorkCenterRow
   })
 
-  for (const [section, { workCenterIds, cause }] of failed) {
-    logger.warn('Monitoring section failed', {
-      event: 'monitoring.section_failed',
-      section,
-      error: errorMessage(cause),
-      workCenterIds,
-    })
+  for (const { section, workCenterIds, cause } of failed.values()) {
+    logFailure('Monitoring section failed', { section, workCenterIds }, cause)
   }
 
   if (metaShifts) meta.shifts = await metaShifts
