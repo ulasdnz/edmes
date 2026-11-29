@@ -2161,6 +2161,534 @@
           }
         }
       }
+    },
+    "/monitoring/production": {
+      "get": {
+        "tags": [
+          "Monitoring"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Good output against plan for every active physical work center, step by step",
+        "description": "Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "currentShift",
+                "today",
+                "last7Days",
+                "last30Days"
+              ],
+              "description": "The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence, last30Days by plant day."
+            },
+            "required": true,
+            "description": "The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence, last30Days by plant day."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The chart over the range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "range": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "enum": [
+                                    "currentShift",
+                                    "today",
+                                    "last7Days",
+                                    "last30Days"
+                                  ]
+                                },
+                                "from": {
+                                  "type": "string"
+                                },
+                                "to": {
+                                  "type": "string"
+                                },
+                                "end": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "from",
+                                "to",
+                                "end"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "step": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "time"
+                                    },
+                                    "seconds": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "seconds"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "day"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "shift"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "series": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "uom": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "buckets": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "from": {
+                                      "type": "string"
+                                    },
+                                    "to": {
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "good": {
+                                      "type": "number"
+                                    },
+                                    "plan": {
+                                      "type": "number"
+                                    },
+                                    "scrap": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "from",
+                                    "to",
+                                    "label",
+                                    "good",
+                                    "plan",
+                                    "scrap"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "totals": {
+                                "type": "object",
+                                "properties": {
+                                  "good": {
+                                    "type": "number"
+                                  },
+                                  "plan": {
+                                    "type": "number"
+                                  },
+                                  "scrap": {
+                                    "type": "number"
+                                  },
+                                  "planMinutes": {
+                                    "type": "number"
+                                  },
+                                  "planAtEnd": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "forecastAtEnd": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "good",
+                                  "plan",
+                                  "scrap",
+                                  "planMinutes",
+                                  "planAtEnd",
+                                  "forecastAtEnd"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "uom",
+                              "buckets",
+                              "totals"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "asOf": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "range",
+                        "step",
+                        "series",
+                        "asOf"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "range missing or unknown"
+          },
+          "403": {
+            "description": "The caller lacks readPlantMetrics"
+          },
+          "503": {
+            "description": "A dependency did not answer: monitoring.section_unavailable"
+          }
+        }
+      }
+    },
+    "/monitoring/plant": {
+      "get": {
+        "tags": [
+          "Monitoring"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Plant OEE, work centers by state and the current shifts",
+        "description": "Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200.",
+        "responses": {
+          "200": {
+            "description": "The three parts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "oee": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "current": {
+                                  "type": "object",
+                                  "properties": {
+                                    "status": {
+                                      "type": "string",
+                                      "enum": [
+                                        "ok",
+                                        "no_context"
+                                      ]
+                                    },
+                                    "oee": {
+                                      "type": "number"
+                                    },
+                                    "availability": {
+                                      "type": "number"
+                                    },
+                                    "productivity": {
+                                      "type": "number"
+                                    },
+                                    "quality": {
+                                      "type": "number"
+                                    },
+                                    "asOf": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "status",
+                                    "oee",
+                                    "availability",
+                                    "productivity",
+                                    "quality",
+                                    "asOf"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "previous": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "status": {
+                                          "type": "string",
+                                          "enum": [
+                                            "ok",
+                                            "no_context"
+                                          ]
+                                        },
+                                        "oee": {
+                                          "type": "number"
+                                        },
+                                        "availability": {
+                                          "type": "number"
+                                        },
+                                        "productivity": {
+                                          "type": "number"
+                                        },
+                                        "quality": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "status",
+                                        "oee",
+                                        "availability",
+                                        "productivity",
+                                        "quality"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "workCenterCount": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "current",
+                                "previous",
+                                "workCenterCount"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "states": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "running": {
+                                  "type": "number"
+                                },
+                                "unplanned_stop": {
+                                  "type": "number"
+                                },
+                                "planned_stop": {
+                                  "type": "number"
+                                },
+                                "idle": {
+                                  "type": "number"
+                                },
+                                "total": {
+                                  "type": "number"
+                                },
+                                "overrunPlannedStops": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "running",
+                                "unplanned_stop",
+                                "planned_stop",
+                                "idle",
+                                "total",
+                                "overrunPlannedStops"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "shifts": {
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "shiftId": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "startedAt": {
+                                    "type": "string"
+                                  },
+                                  "endsAt": {
+                                    "type": "string"
+                                  },
+                                  "workCenterCount": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "shiftId",
+                                  "name",
+                                  "startedAt",
+                                  "endsAt",
+                                  "workCenterCount"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "part": {
+                                "type": "string",
+                                "enum": [
+                                  "oee",
+                                  "states",
+                                  "shifts"
+                                ]
+                              },
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "monitoring.section_unavailable"
+                                ]
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "part",
+                              "code",
+                              "message"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "oee",
+                        "states",
+                        "shifts",
+                        "errors"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "serverTime": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "serverTime"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks readPlantMetrics"
+          }
+        }
+      }
     }
   },
   "components": {

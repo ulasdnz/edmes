@@ -27,7 +27,7 @@ const FLOOR_MS = 30_000
 const HOUR_MS = 3_600_000
 
 // Two requests within the same 30 s see the same `to`, so a cached answer is the same answer
-const floorToHalfMinute = (at: Date): Date =>
+export const floorToHalfMinute = (at: Date): Date =>
   new Date(Math.floor(at.getTime() / FLOOR_MS) * FLOOR_MS)
 
 // Plant midnight of the day `dayOffset` days from the day `at` falls in

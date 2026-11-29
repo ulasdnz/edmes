@@ -21,9 +21,12 @@ export type PassOutcome = { ok: true; parts: Partial<PassResult> } | { ok: false
 // a closed one. Tests shorten them.
 export const passTtlSeconds = { live: 30, closed: 60 }
 
+// A shift step's buckets come from the request's occurrences, which are not in the key: its one
+// caller, the production chart, reads them for the work center, `from` and `to` the key holds
 const stepKey = (step: PassStep): string => {
   if (step === null) return 'none'
-  return typeof step === 'string' ? step : `s${step.seconds}`
+  if (typeof step === 'string') return step
+  return step.origin ? `s${step.seconds}@${step.origin.toISOString()}` : `s${step.seconds}`
 }
 
 // `end` is part of the pass: the plan to the end differs between two periods with the same from

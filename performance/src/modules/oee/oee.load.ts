@@ -202,7 +202,7 @@ export async function loadContexts(
       scrapEntriesByJobOrderId: {},
       runningJob:
         computable && running && running.startTime.getTime() < r.to.getTime()
-          ? { jobOrderId: running.jobOrderId, startTime: running.startTime }
+          ? { jobOrderId: running.jobOrderId, startTime: running.startTime, uom: running.uom }
           : null,
     }
   })

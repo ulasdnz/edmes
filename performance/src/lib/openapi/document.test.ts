@@ -4,7 +4,7 @@ import { openApiDocument } from './document.js'
 type Schema = {
   properties?: Record<string, Schema>
   anyOf?: Schema[]
-  type?: string
+  type?: string | string[]
   items?: Schema
   required?: string[]
 }
@@ -72,6 +72,27 @@ describe('performance service openapi document', () => {
     expect(row?.required).toEqual(['workCenterId', 'code', 'name', 'errors'])
     for (const section of sections) {
       expect(row?.properties?.[section]?.anyOf, section).toContainEqual({ type: 'null' })
+    }
+  })
+
+  it('documents GET /monitoring/production with its required range and a nullable range, step and asOf', () => {
+    const doc = openApiDocument as Doc
+    expect(
+      doc.paths['/monitoring/production']?.get.parameters?.map(p => [p.name, p.required]),
+    ).toEqual([['range', true]])
+    const data = dataOf('/monitoring/production')
+    expect(Object.keys(data?.properties ?? {})).toEqual(['range', 'step', 'series', 'asOf'])
+    for (const field of ['range', 'step']) {
+      expect(data?.properties?.[field]?.anyOf, field).toContainEqual({ type: 'null' })
+    }
+    expect(data?.properties?.asOf?.type).toEqual(['string', 'null'])
+  })
+
+  it('documents GET /monitoring/plant with its three nullable parts and their errors', () => {
+    const data = dataOf('/monitoring/plant')
+    expect(Object.keys(data?.properties ?? {})).toEqual(['oee', 'states', 'shifts', 'errors'])
+    for (const part of ['oee', 'states', 'shifts']) {
+      expect(data?.properties?.[part]?.anyOf, part).toContainEqual({ type: 'null' })
     }
   })
 })

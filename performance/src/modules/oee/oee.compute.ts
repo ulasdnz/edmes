@@ -36,7 +36,8 @@ import { calculateQuality, type QualityResult, type QualityStatus } from './qual
 
 // ── Requests and contexts ─────────────────────────────────────────────────────
 
-export type PassStep = 'hour' | 'day' | 'shift' | { seconds: number } | null
+// Fixed steps of `seconds` lie on a grid from `origin`, the period's own start when not given
+export type PassStep = 'hour' | 'day' | 'shift' | { seconds: number; origin?: Date } | null
 
 // One work center, one period and its buckets
 export interface PassRequest {
@@ -80,7 +81,7 @@ export interface OeeContext {
   quantityAdjustmentsByJobOrderId: Record<string, QuantityAdjustmentRecord[]>
   scrapEntriesByJobOrderId: Record<string, ScrapEntryRecord[]>
   // The job order running on the work center, when it started before `to`
-  runningJob: { jobOrderId: string; startTime: Date } | null
+  runningJob: { jobOrderId: string; startTime: Date; uom: string | null } | null
   telemetry: TelemetryFacts
 }
 
@@ -187,6 +188,8 @@ export interface ProductionFigures {
   // The running job's standard rate × planned time from `to` to `end`, less the planned stops on
   // record in that time
   planToEnd: number | null
+  // The running job's unit, the byUom key planToEnd belongs to; null with planToEnd
+  planToEndUom: string | null
   // By unit symbol; '' for a job order whose unit cannot be found
   byUom: Record<string, UnitFigures>
   speed: { value: number; occurredAt: string } | null
@@ -400,12 +403,19 @@ function bucketRanges(request: PassRequest): Bucket[] | null {
     return bucketsOf(range, step).map(b => ({ ...b, label: null }))
   }
   if (step === 'shift') return shiftBuckets(request.shiftOccurrences ?? [], range)
-  const spanMs = request.end.getTime() - request.from.getTime()
-  const count = Math.max(1, Math.round(spanMs / (step.seconds * 1000)))
-  return fixedBuckets(request.from, request.end, request.to, count).map(b => ({
-    ...b,
-    label: null,
-  }))
+  // The grid's cells cut to the pass's own period, so work centers whose periods start at different
+  // times share the bucket edges of one grid
+  const origin = step.origin ?? request.from
+  const stepMs = step.seconds * 1000
+  const count = Math.max(1, Math.ceil((request.end.getTime() - origin.getTime()) / stepMs))
+  const gridEnd = new Date(origin.getTime() + count * stepMs)
+  return fixedBuckets(origin, gridEnd, request.to, count)
+    .filter(b => b.to.getTime() > request.from.getTime())
+    .map(b => ({
+      from: b.from.getTime() < request.from.getTime() ? request.from : b.from,
+      to: b.to,
+      label: null,
+    }))
 }
 
 const normalized = (f: WindowFacts, range: OeeRange): NormalizeOutput =>
@@ -733,7 +743,7 @@ function planOf(intervals: Interval[], standards: ProductStandardTimeline[]) {
 const sumMs = (intervals: Interval[]) =>
   intervals.reduce((sum, i) => sum + i.end.getTime() - i.start.getTime(), 0)
 
-type RangeFigures = Omit<ProductionFigures, 'jobProduced' | 'planToEnd' | 'speed'>
+type RangeFigures = Omit<ProductionFigures, 'jobProduced' | 'planToEnd' | 'planToEndUom' | 'speed'>
 
 /**
  * The production of the pass's job orders inside a range of the pass. An adjustment falls in the
@@ -925,7 +935,13 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
     summary: {
       oee: output && headlineOf(output),
       composition: output && compositionOf(output, ctx.policy),
-      production: { ...passFigures, jobProduced, planToEnd, speed },
+      production: {
+        ...passFigures,
+        jobProduced,
+        planToEnd,
+        planToEndUom: runningBeforeTo ? (running.uom ?? '') : null,
+        speed,
+      },
       from: request.from.toISOString(),
       to: request.to.toISOString(),
     },

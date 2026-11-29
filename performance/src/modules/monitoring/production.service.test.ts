@@ -1,0 +1,766 @@
+import { PRIVILEGES } from '@mes/privileges'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest'
+
+// The passes, snapshots and shifts are cached on a real Redis, started before performance builds
+// its clients
+const { redis } = await vi.hoisted(async () => {
+  const { startRedisTestContainer } = await import('@mes/testing')
+  const redis = await startRedisTestContainer()
+  process.env.REDIS_URL = redis.url
+  return { redis }
+})
+
+import type { RequestHandler } from 'express'
+import { initI18n } from '../../core/loaders/i18n.js'
+import { logger } from '../../lib/logger.js'
+import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
+import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
+import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
+import { UnplannedStop } from '../unplanned-stop/unplanned-stop.model.js'
+import {
+  appFor,
+  type Caller,
+  caller,
+  callsTo,
+  DAY,
+  getFrom,
+  iso,
+  job,
+  local,
+  logged,
+  MORNING,
+  now,
+  type Occurrence,
+  plannedStop,
+  reason,
+  scrap,
+  startFloor,
+  unplannedStop,
+  upcomingPlannedStop,
+  virtualWorkCenter,
+  workCenter,
+} from './_test-plant.js'
+import productionRoutes from './production.routes.js'
+import { readProduction } from './production.service.js'
+
+const IDEAL = 30
+
+type Bucket = {
+  from: string
+  to: string
+  label: string | null
+  good: number
+  plan: number
+  scrap: number
+}
+type Totals = {
+  good: number
+  plan: number
+  scrap: number
+  planMinutes: number
+  planAtEnd: number | null
+  forecastAtEnd: number | null
+}
+type Series = { uom: string | null; buckets: Bucket[]; totals: Totals }
+type Answer = {
+  range: { name: string; from: string; to: string; end: string } | null
+  step: { kind: string; seconds?: number } | null
+  series: Series[]
+  asOf: string | null
+}
+
+let floor: Floor
+let i18n: RequestHandler
+
+const get = (range: string | undefined, user: Caller = caller()) =>
+  getFrom(appFor(user, i18n, [productionRoutes]), '/monitoring/production', range ? { range } : {})
+
+const answer = async (range: string, user?: Caller): Promise<Answer> => {
+  const res = await get(range, user)
+  expect(res.status, JSON.stringify(res.body)).toBe(200)
+  return res.body.data as Answer
+}
+
+const seriesOf = (data: Answer, uom: string) => data.series.find(s => s.uom === uom) as Series
+
+// The pcs forecast as the service gives it, before JSON
+const serviceForecast = async () =>
+  (await readProduction('currentShift')).answer.series.find(s => s.uom === 'pcs')?.totals
+    .forecastAtEnd
+
+const sum = (buckets: Bucket[], field: 'good' | 'plan' | 'scrap') =>
+  buckets.reduce((total, b) => total + b[field], 0)
+
+// A work center on the Morning shift (unless told otherwise) with a job order running since 06:00
+const running = (setup: Parameters<typeof workCenter>[0] = {}, start = local('06:00')) => {
+  const wc = workCenter(setup)
+  return { wc, job: job(wc, start, null) }
+}
+
+// Morning 06:00–14:00 on each of the seven days of last7Days, 2026-11-17 to 2026-11-23
+const morningsOfTheWeek = (): Occurrence[] =>
+  ['17', '18', '19', '20', '21', '22', '23'].map(d =>
+    occurrence(local('06:00', `2026-11-${d}`), local('14:00', `2026-11-${d}`), 'Morning'),
+  )
+
+beforeAll(async () => {
+  await initRedis()
+  i18n = await initI18n()
+})
+
+afterAll(async () => {
+  await closeRedis()
+  await redis.stop()
+})
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  floor = startFloor()
+  await redisClient.flushall()
+  await bootstrapSystemReasons()
+  now(local('10:42:11'))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+// ── Units and totals ────────────────────────────────────────────────────────
+
+describe('GET /monitoring/production: units and totals', () => {
+  it("three work centers in pcs → one series with uom 'pcs'; totals.good is the sum of the work centers' good", async () => {
+    // 06:00–10:42 is 282 minutes of each job
+    running({ counts: 30 })
+    running({ counts: 28 })
+    running({ counts: 25 })
+
+    const data = await answer('currentShift')
+
+    expect(data.series.map(s => s.uom)).toEqual(['pcs'])
+    expect(seriesOf(data, 'pcs').totals.good).toBe(30 * 282 + 28 * 282 + 25 * 282)
+    expect(seriesOf(data, 'pcs').totals.plan).toBe(3 * IDEAL * 282)
+  })
+
+  it("one more work center in m → a second series; each series' planMinutes is its plan ÷ its rates, summed", async () => {
+    running({ counts: 30 })
+    running({ counts: 28 })
+    running({ counts: 25 })
+    const metres = workCenter({ counts: 12 })
+    job(metres, local('06:00'), null, { uom: 'm', ideal: 10 })
+
+    const data = await answer('currentShift')
+
+    expect(data.series.map(s => s.uom).sort()).toEqual(['m', 'pcs'])
+    const pcs = seriesOf(data, 'pcs').totals
+    const m = seriesOf(data, 'm').totals
+    expect(pcs.planMinutes).toBe(pcs.plan / IDEAL)
+    expect(pcs.planMinutes).toBe(3 * 282)
+    expect(m).toMatchObject({ good: 12 * 282, plan: 10 * 282, planMinutes: 282 })
+  })
+
+  it("a work center that changes product and unit within the range → each job order adds to its own unit's series", async () => {
+    const wc = workCenter({ counts: 30 })
+    job(wc, local('06:00'), local('08:00'))
+    job(wc, local('08:00'), null, { uom: 'm', ideal: 10 })
+
+    const data = await answer('currentShift')
+
+    expect(seriesOf(data, 'pcs').totals).toMatchObject({ good: 3600, plan: 3600, planMinutes: 120 })
+    expect(seriesOf(data, 'm').totals).toMatchObject({
+      good: 30 * 162,
+      plan: 10 * 162,
+      planMinutes: 162,
+    })
+  })
+
+  it("the buckets' good, plan and scrap sum to the totals, each bucket holding its own values, not cumulative ones; scrap is given per bucket and in the totals", async () => {
+    const { job: jo } = running({ counts: 30 })
+    scrap(jo, 100, local('07:30'), local('07:40'))
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    expect(sum(pcs.buckets, 'good')).toBe(pcs.totals.good)
+    expect(sum(pcs.buckets, 'plan')).toBe(pcs.totals.plan)
+    expect(sum(pcs.buckets, 'scrap')).toBe(pcs.totals.scrap)
+    expect(pcs.totals).toMatchObject({ good: 8460 - 100, plan: 8460, scrap: 100 })
+    expect(pcs.buckets.slice(0, 2).map(b => b.plan)).toEqual([600, 600])
+    expect(pcs.buckets[4]).toEqual({
+      from: iso(local('07:20')),
+      to: iso(local('07:40')),
+      label: null,
+      good: 500,
+      plan: 600,
+      scrap: 100,
+    })
+    expect(pcs.buckets.at(-1)).toMatchObject({ from: iso(local('10:40')), plan: 60 })
+  })
+
+  it('planAtEnd = plan to now + Σ planToEnd of the running job orders, less the planned stops on record before their shift end', async () => {
+    const changeover = await reason('Changeover')
+    running()
+    const { wc: b } = running()
+    await upcomingPlannedStop(b, changeover._id, local('12:00'), local('12:30'))
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    // Plan to now 2 × 30 × 282; to 14:00 is 198 minutes, 30 of them planned stop on B
+    expect(pcs.totals.plan).toBe(16920)
+    expect(pcs.totals.planAtEnd).toBe(16920 + IDEAL * 198 + IDEAL * (198 - 30))
+  })
+
+  it("forecastAtEnd = planAtEnd × good ÷ plan, unrounded: the canvas's good 10,620, plan 11,280 and planAtEnd 19,200 → 18,076.6", async () => {
+    // A 06:00–16:40 shift at 12:16: 376 minutes planned so far and 264 to come, at 30 a minute
+    now(local('12:16:10'))
+    const long = occurrence(local('06:00'), local('16:40'), 'Long')
+    const { job: jo } = running({ current: long, counts: 30 })
+    scrap(jo, 660, local('07:00'), local('08:00'))
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    expect(pcs.totals).toMatchObject({ good: 10620, plan: 11280, planAtEnd: 19200 })
+    expect(pcs.totals.forecastAtEnd).toBeCloseTo((19200 * 10620) / 11280, 9)
+    expect(pcs.totals.forecastAtEnd).toBeCloseTo(18076.6, 1)
+  })
+})
+
+// ── Ranges and steps ────────────────────────────────────────────────────────
+
+describe('GET /monitoring/production: ranges and steps', () => {
+  it("currentShift on an 8-hour shift → step { kind: 'time', seconds: 1200 }, 20-minute buckets from its start with label null, range from its start to now floored to 30 s and end at its end, asOf the range's to", async () => {
+    running()
+
+    const data = await answer('currentShift')
+
+    expect(data.range).toEqual({
+      name: 'currentShift',
+      from: iso(local('06:00')),
+      to: iso(local('10:42')),
+      end: iso(local('14:00')),
+    })
+    expect(data.step).toEqual({ kind: 'time', seconds: 1200 })
+    expect(data.asOf).toBe(iso(local('10:42')))
+    const buckets = seriesOf(data, 'pcs').buckets
+    expect(buckets).toHaveLength(15)
+    expect(buckets.slice(0, 3).map(b => [b.from, b.to])).toEqual([
+      [iso(local('06:00')), iso(local('06:20'))],
+      [iso(local('06:20')), iso(local('06:40'))],
+      [iso(local('06:40')), iso(local('07:00'))],
+    ])
+    expect(buckets.at(-1)).toMatchObject({ from: iso(local('10:40')), to: iso(local('10:42')) })
+    expect(buckets.every(b => b.label === null)).toBe(true)
+  })
+
+  it("today → step { kind: 'time', seconds: 3600 }, plant-local hourly buckets from plant midnight, the last partial", async () => {
+    running()
+
+    const data = await answer('today')
+
+    expect(data.range).toEqual({
+      name: 'today',
+      from: iso(local('00:00')),
+      to: iso(local('10:42')),
+      end: iso(local('00:00', '2026-11-24')),
+    })
+    expect(data.step).toEqual({ kind: 'time', seconds: 3600 })
+    const buckets = seriesOf(data, 'pcs').buckets
+    expect(buckets).toHaveLength(11)
+    expect(buckets[0]).toMatchObject({
+      from: iso(local('00:00')),
+      to: iso(local('01:00')),
+      plan: 0,
+    })
+    expect(buckets[6]).toMatchObject({
+      from: iso(local('06:00')),
+      to: iso(local('07:00')),
+      plan: 1800,
+    })
+    expect(buckets.at(-1)).toMatchObject({ from: iso(local('10:00')), to: iso(local('10:42')) })
+  })
+
+  it("last7Days → step { kind: 'shift' }, one bucket per shift occurrence of the six previous plant days and today; the occurrences are read with the range's own from and to", async () => {
+    const wc = workCenter({ occurrences: morningsOfTheWeek() })
+    job(wc, local('22:00', '2026-11-16'), null)
+
+    const data = await answer('last7Days')
+
+    expect(data.range).toEqual({
+      name: 'last7Days',
+      from: iso(local('00:00', '2026-11-17')),
+      to: iso(local('10:42')),
+      end: iso(local('00:00', '2026-11-24')),
+    })
+    expect(data.step).toEqual({ kind: 'shift' })
+    expect(seriesOf(data, 'pcs').buckets.map(b => b.label)).toEqual(
+      ['17', '18', '19', '20', '21', '22', '23'].map(d => `Morning 2026-11-${d}`),
+    )
+    // The pass key holds the work center, from and to: the occurrences it was computed with are
+    // the ones every request with that key reads
+    expect(callsTo('/internal/v1/work-centers/shift-occurrences:batch').map(c => c.body)).toEqual([
+      { workCenterIds: [wc], from: data.range?.from, to: data.range?.to },
+    ])
+  })
+
+  it("last30Days → step { kind: 'day' }, 30 daily buckets from plant midnight 29 days ago", async () => {
+    running()
+
+    const data = await answer('last30Days')
+
+    expect(data.step).toEqual({ kind: 'day' })
+    const buckets = seriesOf(data, 'pcs').buckets
+    expect(buckets).toHaveLength(30)
+    expect(buckets[0]).toMatchObject({
+      from: iso(local('00:00', '2026-10-25')),
+      to: iso(local('00:00', '2026-10-26')),
+    })
+    expect(buckets.at(-1)).toMatchObject({ from: iso(local('00:00')), to: iso(local('10:42')) })
+  })
+
+  it('last7Days with two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled with the shift name and date', async () => {
+    // 2026-11-17 is a Tuesday; Sunday has no shift
+    const at = (time: string, d: number) => local(time, `2026-11-${d}`)
+    const calendar: Occurrence[] = [occurrence(at('18:00', 16), at('06:00', 17), 'Night')]
+    for (const d of [17, 18, 19, 20]) {
+      calendar.push(occurrence(at('06:00', d), at('18:00', d), 'Day'))
+      calendar.push(occurrence(at('18:00', d), at('06:00', d + 1), 'Night'))
+    }
+    calendar.push(occurrence(at('08:00', 21), at('18:00', 21), 'Saturday'))
+    calendar.push(occurrence(at('06:00', 23), at('18:00', 23), 'Day'))
+    const wc = workCenter({ occurrences: calendar })
+    job(wc, at('12:00', 16), null)
+
+    const buckets = seriesOf(await answer('last7Days'), 'pcs').buckets
+
+    const hours = (b: Bucket) => (Date.parse(b.to) - Date.parse(b.from)) / 3_600_000
+    expect(buckets.map(b => [b.label, hours(b)])).toEqual([
+      ['Night 2026-11-16', 6],
+      ['Day 2026-11-17', 12],
+      ['Night 2026-11-17', 12],
+      ['Day 2026-11-18', 12],
+      ['Night 2026-11-18', 12],
+      ['Day 2026-11-19', 12],
+      ['Night 2026-11-19', 12],
+      ['Day 2026-11-20', 12],
+      ['Night 2026-11-20', 12],
+      ['Saturday 2026-11-21', 10],
+      ['Day 2026-11-23', 4.7],
+    ])
+    const minutes = (b: Bucket) => (Date.parse(b.to) - Date.parse(b.from)) / 60_000
+    expect(buckets.map(b => b.plan)).toEqual(buckets.map(b => IDEAL * minutes(b)))
+  })
+
+  it('last7Days: two work centers on the same shift occurrence → one bucket holding both; a work center on a Day shift beside Morning ones → buckets of its own, each labelled', async () => {
+    const days = ['17', '18', '19', '20', '21', '22', '23']
+    const dayShifts = days.map(d =>
+      occurrence(local('07:00', `2026-11-${d}`), local('19:00', `2026-11-${d}`), 'Day'),
+    )
+    for (const setup of [
+      { occurrences: morningsOfTheWeek() },
+      { occurrences: morningsOfTheWeek() },
+      { occurrences: dayShifts },
+    ]) {
+      job(workCenter(setup), local('22:00', '2026-11-16'), null)
+    }
+
+    const buckets = seriesOf(await answer('last7Days'), 'pcs').buckets
+
+    expect(buckets.map(b => b.label)).toEqual(
+      days.flatMap(d => [`Morning 2026-11-${d}`, `Day 2026-11-${d}`]),
+    )
+    expect(buckets.find(b => b.label === 'Morning 2026-11-22')).toMatchObject({
+      from: iso(local('06:00', '2026-11-22')),
+      to: iso(local('14:00', '2026-11-22')),
+      plan: 2 * IDEAL * 480,
+    })
+    expect(buckets.find(b => b.label === 'Day 2026-11-22')?.plan).toBe(IDEAL * 720)
+  })
+})
+
+// ── Wire shape and logging ──────────────────────────────────────────────────
+
+describe('GET /monitoring/production: shape and logging', () => {
+  it('the answer is { range, step, series, asOf } with a series per unit of { uom, buckets, totals }: no unit-free series and no behind status', async () => {
+    running()
+
+    const res = await get('currentShift')
+
+    expect(Object.keys(res.body)).toEqual(['data'])
+    expect(Object.keys(res.body.data)).toEqual(['range', 'step', 'series', 'asOf'])
+    for (const series of res.body.data.series as Series[]) {
+      expect(Object.keys(series)).toEqual(['uom', 'buckets', 'totals'])
+      expect(typeof series.uom).toBe('string')
+      expect(Object.keys(series.totals)).toEqual([
+        'good',
+        'plan',
+        'scrap',
+        'planMinutes',
+        'planAtEnd',
+        'forecastAtEnd',
+      ])
+      expect(Object.keys(series.buckets[0] ?? {})).toEqual([
+        'from',
+        'to',
+        'label',
+        'good',
+        'plan',
+        'scrap',
+      ])
+    }
+    expect(JSON.stringify(res.body)).not.toMatch(/behind|status/)
+  })
+
+  it('one monitoring.read line per request with the endpoint, the range, the number of work centers, the downstream calls, the cache hits and misses and the passes computed', async () => {
+    running()
+    running()
+    const info: MockInstance = vi.spyOn(logger, 'info')
+
+    await get('today')
+
+    const lines = logged(info, 'monitoring.read')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({
+      event: 'monitoring.read',
+      endpoint: 'production',
+      range: 'today',
+      workCenters: 2,
+      durationMs: expect.any(Number),
+      downstreamCalls: { 'work-center': expect.any(Number), production: expect.any(Number) },
+      cacheHits: expect.any(Number),
+      cacheMisses: expect.any(Number),
+      passes: 2,
+      sections: { production: expect.any(Number) },
+    })
+  })
+})
+
+// ── Constraints and boundaries ──────────────────────────────────────────────
+
+describe('GET /monitoring/production: constraints and boundaries', () => {
+  it.each([
+    ['missing', undefined],
+    ['unknown (previousShift)', 'previousShift'],
+  ])('range %s → 400', async (_name, range) => {
+    const res = await get(range)
+
+    expect(res.status).toBe(400)
+    expect(res.body.error.code).toBe('error.validation_failed')
+  })
+
+  it.each([
+    'today',
+    'last7Days',
+    'last30Days',
+  ])('%s → planAtEnd and forecastAtEnd null', async range => {
+    const wc = workCenter({ occurrences: morningsOfTheWeek() })
+    job(wc, local('06:00'), null)
+
+    const pcs = seriesOf(await answer(range), 'pcs')
+
+    expect(pcs.totals.planAtEnd).toBeNull()
+    expect(pcs.totals.forecastAtEnd).toBeNull()
+  })
+
+  it('last30Days → a day without a shift, on which no job order runs, has zero plan and zero production', async () => {
+    const wc = workCenter()
+    job(wc, local('06:00', '2026-11-20'), local('14:00', '2026-11-20'))
+    job(wc, local('06:00', '2026-11-22'), local('14:00', '2026-11-22'))
+
+    const buckets = seriesOf(await answer('last30Days'), 'pcs').buckets
+
+    expect(buckets.find(b => b.from === iso(local('00:00', '2026-11-21')))).toMatchObject({
+      good: 0,
+      plan: 0,
+      scrap: 0,
+    })
+    expect(buckets.find(b => b.from === iso(local('00:00', '2026-11-20')))?.plan).toBe(IDEAL * 480)
+  })
+
+  it('a refresh a minute later → every earlier bucket keeps its from and to; only the last one moves', async () => {
+    running()
+    const first = seriesOf(await answer('currentShift'), 'pcs').buckets
+
+    now(local('10:43:11'))
+    const second = seriesOf(await answer('currentShift'), 'pcs').buckets
+
+    const edges = (b: Bucket) => [b.from, b.to]
+    expect(second.slice(0, -1).map(edges)).toEqual(first.slice(0, -1).map(edges))
+    expect(edges(first.at(-1) as Bucket)).toEqual([iso(local('10:40')), iso(local('10:42'))])
+    expect(edges(second.at(-1) as Bucket)).toEqual([iso(local('10:40')), iso(local('10:43'))])
+  })
+})
+
+// ── Edge cases ──────────────────────────────────────────────────────────────
+
+describe('GET /monitoring/production: edge cases', () => {
+  it('[HIGH] scrap with a reason that does not affect OEE → lowers good (Review Focus 3)', async () => {
+    const sample = await reason('Sample for the lab', { affectsOee: false })
+    const { job: jo } = running()
+    scrap(jo, 50, local('08:00'), local('08:10'), sample._id.toHexString())
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    expect(pcs.totals).toMatchObject({ good: 8460 - 50, scrap: 50 })
+  })
+
+  it("[HIGH] a scrap entry for 12:00–14:00 entered at 14:30 → at the next refresh after the pass expires, today's 12–13 and 13–14 buckets' good each drop by half its quantity (Review Focus 3)", async () => {
+    now(local('14:30:05'))
+    const { job: jo } = running()
+    const goodAt = (buckets: Bucket[], hour: string) =>
+      buckets.find(b => b.from === iso(local(hour)))?.good
+    const before = seriesOf(await answer('today'), 'pcs').buckets
+
+    scrap(jo, 200, local('12:00'), local('14:00'))
+    now(local('14:31:05'))
+    const after = seriesOf(await answer('today'), 'pcs').buckets
+
+    expect([goodAt(before, '12:00'), goodAt(before, '13:00')]).toEqual([1800, 1800])
+    expect([goodAt(after, '12:00'), goodAt(after, '13:00')]).toEqual([1700, 1700])
+  })
+
+  it('[HIGH] Morning 06:00–14:00 and Day 07:00–19:00 with currentShift → the span is 06:00–19:00 in steps of 1,950 s; the Day work center adds nothing before 07:00 and the Morning one nothing after 14:00 (Review Focus 4)', async () => {
+    // Both job orders started at 05:00, before either shift
+    running({ current: MORNING }, local('05:00'))
+    running({ current: DAY }, local('05:00'))
+
+    const data = await answer('currentShift')
+
+    expect(data.range).toEqual({
+      name: 'currentShift',
+      from: iso(local('06:00')),
+      to: iso(local('10:42')),
+      end: iso(local('19:00')),
+    })
+    expect(data.step).toEqual({ kind: 'time', seconds: 1950 })
+    const pcs = seriesOf(data, 'pcs')
+    // 06:00 + 8 × 32.5 min = 10:20, then the partial 10:20–10:42
+    expect(pcs.buckets).toHaveLength(9)
+    expect(pcs.buckets.slice(0, 3)).toEqual([
+      {
+        from: iso(local('06:00')),
+        to: iso(local('06:32:30')),
+        label: null,
+        good: 975,
+        plan: 975,
+        scrap: 0,
+      },
+      // Morning's 32.5 minutes and Day's 5 minutes from 07:00
+      {
+        from: iso(local('06:32:30')),
+        to: iso(local('07:05')),
+        label: null,
+        good: 1125,
+        plan: 1125,
+        scrap: 0,
+      },
+      {
+        from: iso(local('07:05')),
+        to: iso(local('07:37:30')),
+        label: null,
+        good: 1950,
+        plan: 1950,
+        scrap: 0,
+      },
+    ])
+    // Morning 282 and Day 222 minutes so far; Morning plans to 14:00 (198 min), Day to 19:00 (498)
+    expect(pcs.totals).toMatchObject({ good: IDEAL * 504, plan: IDEAL * 504 })
+    expect(pcs.totals.planAtEnd).toBe(IDEAL * 504 + IDEAL * 198 + IDEAL * 498)
+  })
+
+  it('[HIGH] a work center without a current shift → left out of currentShift (Review Focus 1)', async () => {
+    running()
+    running({ current: null })
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    expect(pcs.totals.plan).toBe(IDEAL * 282)
+    expect(pcs.totals.planAtEnd).toBe(IDEAL * 282 + IDEAL * 198)
+  })
+
+  it('[HIGH] unplanned stops do not lower plan (downtime kept in)', async () => {
+    const { wc } = running()
+    await unplannedStop(wc, local('08:00'), local('09:00'))
+    await unplannedStop(wc, local('10:30'), null)
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    expect(pcs.totals.plan).toBe(IDEAL * 282)
+  })
+
+  it('[HIGH] the production passes make no unplanned-stop query', async () => {
+    const { wc } = running()
+    await unplannedStop(wc, local('08:00'), local('09:00'))
+    const find = vi.spyOn(UnplannedStop, 'find')
+    const aggregate = vi.spyOn(UnplannedStop, 'aggregate')
+
+    await answer('currentShift')
+    await answer('today')
+
+    expect(find).not.toHaveBeenCalled()
+    expect(aggregate).not.toHaveBeenCalled()
+  })
+
+  it('the request makes one telemetry call for every tag, with a counter reading at each bucket edge', async () => {
+    const ids = [running().wc, running().wc, running().wc]
+
+    const data = await answer('currentShift')
+
+    const calls = callsTo('/internal/v1/historian/summaries:batch')
+    expect(calls).toHaveLength(1)
+    const items = calls[0]?.body.items as Array<{
+      tagId: string
+      produced: Array<{ from: string; to: string }>
+    }>
+    expect(items.map(i => i.tagId).sort()).toEqual(ids.map(counterOf).sort())
+    for (const item of items) {
+      for (const bucket of seriesOf(data, 'pcs').buckets) {
+        expect(item.produced).toContainEqual({ from: bucket.from, to: bucket.to })
+      }
+    }
+  })
+
+  it('[HIGH] range=currentShift when no active physical work center has a shift running now → 200, range null, step null, series []', async () => {
+    running({ current: null })
+
+    const res = await get('currentShift')
+
+    expect(res.status).toBe(200)
+    expect(res.body.data).toEqual({ range: null, step: null, series: [], asOf: null })
+  })
+
+  it('[HIGH] currentShift asked in the first seconds of the shift (plan to now 0) → forecastAtEnd null, planAtEnd present, no division by zero', async () => {
+    now(local('06:00:20'))
+    running({}, local('05:50'))
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    expect(pcs.totals).toEqual({
+      good: 0,
+      plan: 0,
+      scrap: 0,
+      planMinutes: 0,
+      planAtEnd: IDEAL * 480,
+      forecastAtEnd: null,
+    })
+    // NaN and Infinity also travel as null in JSON: the service itself must give null
+    expect(await serviceForecast()).toBeNull()
+  })
+
+  it('[HIGH] currentShift with all job time so far inside a planned stop (plan to now 0) → forecastAtEnd null, planAtEnd present', async () => {
+    now(local('06:40:10'))
+    const changeover = await reason('Changeover')
+    const { wc } = running()
+    await plannedStop(wc, changeover._id, local('06:00'), null, local('07:00'))
+
+    const pcs = seriesOf(await answer('currentShift'), 'pcs')
+
+    // From 06:40 to 14:00 is 440 minutes, the 20 minutes left of the planned stop taken out
+    expect(pcs.totals).toMatchObject({ plan: 0, planAtEnd: IDEAL * 420, forecastAtEnd: null })
+    expect(pcs.totals.good).toBeGreaterThan(0)
+    expect(await serviceForecast()).toBeNull()
+  })
+
+  it('[HIGH] today with a job order left running through a night without any shift and no planned stop covering it → the night buckets carry plan and zero good, the planned time OEE counts', async () => {
+    running({ current: null, counts: 0 }, local('18:00', '2026-11-22'))
+
+    const buckets = seriesOf(await answer('today'), 'pcs').buckets
+
+    for (const bucket of buckets.slice(0, 6)) {
+      expect(bucket).toMatchObject({ plan: IDEAL * 60, good: 0 })
+    }
+  })
+
+  it('[HIGH] the passes of one call failing → 503 monitoring.section_unavailable, one warn line, one monitoring.read line', async () => {
+    running()
+    floor.failing.set('/internal/v1/historian/summaries:batch', 503)
+    const warn: MockInstance = vi.spyOn(logger, 'warn')
+    const info: MockInstance = vi.spyOn(logger, 'info')
+
+    const res = await get('currentShift')
+
+    expect(res.status).toBe(503)
+    expect(res.body.error.code).toBe('monitoring.section_unavailable')
+    expect(res.body.error.message).toEqual(expect.any(String))
+    expect(res.body.error.message).not.toBe('monitoring.section_unavailable')
+    expect(logged(warn, 'monitoring.section_failed')).toHaveLength(1)
+    expect(logged(info, 'monitoring.read')).toHaveLength(1)
+  })
+
+  it('[Ruling 27] the pass of one work center failing → 503, never a sum over the others', async () => {
+    running()
+    const { wc } = running()
+    floor.tagErrors.set(counterOf(wc), 'historian.not_a_counter')
+
+    const res = await get('today')
+
+    expect(res.status).toBe(503)
+    expect(res.body.error.code).toBe('monitoring.section_unavailable')
+  })
+
+  it('the work center ids failing → 503 monitoring.section_unavailable', async () => {
+    running()
+    floor.failing.set('/internal/v1/work-centers/active-physical', 503)
+
+    const res = await get('today')
+
+    expect(res.status).toBe(503)
+    expect(res.body.error.code).toBe('monitoring.section_unavailable')
+  })
+})
+
+// ── Scope and permission ────────────────────────────────────────────────────
+
+describe('GET /monitoring/production: scope and permission', () => {
+  it('[CRITICAL] a user with readPlantMetrics and workCenterIds: [] → the whole plant: every active physical work center', async () => {
+    const ids = [running().wc, running().wc, running().wc]
+
+    const data = await answer('currentShift', caller({ workCenterIds: [] }))
+
+    expect(seriesOf(data, 'pcs').totals.plan).toBe(3 * IDEAL * 282)
+    const asked = callsTo('/internal/v1/job-order-windows:batch').flatMap(c =>
+      (c.body.items as Array<{ workCenterId: string }>).map(i => i.workCenterId),
+    )
+    expect(asked.sort()).toEqual([...ids].sort())
+  })
+
+  it('[CRITICAL] a user with every section permission and every work center but without readPlantMetrics → 403 auth.insufficient_permissions', async () => {
+    const ids = [running().wc, running().wc]
+    const permissions = PRIVILEGES.map(p => p.code).filter(code => code !== 'readPlantMetrics')
+
+    const res = await get('currentShift', caller({ permissions, workCenterIds: ids }))
+
+    expect(res.status).toBe(403)
+    expect(res.body.error.code).toBe('auth.insufficient_permissions')
+    expect(floor.calls).toEqual([])
+  })
+
+  it('[CRITICAL] the system admin, whose role holds every PRIVILEGES code → 200', async () => {
+    running()
+
+    const res = await get('currentShift', caller({ permissions: PRIVILEGES.map(p => p.code) }))
+
+    expect(res.status).toBe(200)
+  })
+
+  it('[CRITICAL] virtual and archived work centers → left out of every series and bucket, never read', async () => {
+    running()
+    const line = virtualWorkCenter()
+    const { wc: archived } = running({ snapshot: { status: 'archived' } })
+
+    const data = await answer('currentShift')
+
+    expect(seriesOf(data, 'pcs').totals.plan).toBe(IDEAL * 282)
+    expect(JSON.stringify(floor.calls)).not.toContain(archived)
+    expect(JSON.stringify(floor.calls)).not.toContain(line)
+  })
+})

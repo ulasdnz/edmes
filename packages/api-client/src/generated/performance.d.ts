@@ -603,6 +603,204 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/monitoring/production": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Good output against plan for every active physical work center, step by step
+         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series.
+         */
+        get: {
+            parameters: {
+                query: {
+                    /** @description The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence, last30Days by plant day. */
+                    range: "currentShift" | "today" | "last7Days" | "last30Days";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The chart over the range */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: {
+                                range: {
+                                    /** @enum {string} */
+                                    name: "currentShift" | "today" | "last7Days" | "last30Days";
+                                    from: string;
+                                    to: string;
+                                    end: string;
+                                } | null;
+                                step: ({
+                                    /** @constant */
+                                    kind: "time";
+                                    seconds: number;
+                                } | {
+                                    /** @constant */
+                                    kind: "day";
+                                } | {
+                                    /** @constant */
+                                    kind: "shift";
+                                }) | null;
+                                series: {
+                                    uom: string | null;
+                                    buckets: {
+                                        from: string;
+                                        to: string;
+                                        label: string | null;
+                                        good: number;
+                                        plan: number;
+                                        scrap: number;
+                                    }[];
+                                    totals: {
+                                        good: number;
+                                        plan: number;
+                                        scrap: number;
+                                        planMinutes: number;
+                                        planAtEnd: number | null;
+                                        forecastAtEnd: number | null;
+                                    };
+                                }[];
+                                asOf: string | null;
+                            };
+                        };
+                    };
+                };
+                /** @description range missing or unknown */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The caller lacks readPlantMetrics */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A dependency did not answer: monitoring.section_unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitoring/plant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plant OEE, work centers by state and the current shifts
+         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The three parts */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: {
+                                oee: {
+                                    current: {
+                                        /** @enum {string} */
+                                        status: "ok" | "no_context";
+                                        oee: number;
+                                        availability: number;
+                                        productivity: number;
+                                        quality: number;
+                                        asOf: string;
+                                    };
+                                    previous: {
+                                        /** @enum {string} */
+                                        status: "ok" | "no_context";
+                                        oee: number;
+                                        availability: number;
+                                        productivity: number;
+                                        quality: number;
+                                    } | null;
+                                    workCenterCount: number;
+                                } | null;
+                                states: {
+                                    running: number;
+                                    unplanned_stop: number;
+                                    planned_stop: number;
+                                    idle: number;
+                                    total: number;
+                                    overrunPlannedStops: number;
+                                } | null;
+                                shifts: {
+                                    shiftId: string;
+                                    name: string;
+                                    startedAt: string;
+                                    endsAt: string;
+                                    workCenterCount: number;
+                                }[] | null;
+                                errors: {
+                                    /** @enum {string} */
+                                    part: "oee" | "states" | "shifts";
+                                    /** @enum {string} */
+                                    code: "monitoring.section_unavailable";
+                                    message: string;
+                                }[];
+                            };
+                            meta: {
+                                serverTime: string;
+                            };
+                        };
+                    };
+                };
+                /** @description The caller lacks readPlantMetrics */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {

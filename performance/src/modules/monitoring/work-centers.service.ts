@@ -198,7 +198,7 @@ async function scopeOf(user: AuthUser, asked: string[] | undefined): Promise<str
   return unique.filter(id => visible.has(id))
 }
 
-function groupShifts(ids: string[], shifts: Record<string, WorkCenterShifts>): MetaShift[] {
+export function groupShifts(ids: string[], shifts: Record<string, WorkCenterShifts>): MetaShift[] {
   const groups = new Map<string, MetaShift>()
   for (const id of ids) {
     const current = shifts[id]?.current

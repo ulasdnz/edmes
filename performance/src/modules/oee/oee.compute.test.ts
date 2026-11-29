@@ -150,7 +150,7 @@ const request = (over: Partial<PassRequest> = {}): PassRequest => ({
 const shiftFacts = (over: Partial<Facts> = {}): Facts =>
   facts({
     jobWindows: [job('jo-1', at('08:00'), at('10:00'))],
-    runningJob: { jobOrderId: 'jo-1', startTime: at('08:00') },
+    runningJob: { jobOrderId: 'jo-1', startTime: at('08:00'), uom: 'pcs' },
     planned: [planned('ps-1', at('09:00'), at('09:10'))],
     standards: { 'jo-1': [standard(40)] },
     quantityAdjustmentsByJobOrderId: { 'jo-1': [adjustment('qa-1', -20, at('09:30'))] },
@@ -261,7 +261,7 @@ describe('computePass production figures', () => {
   it('a job started before the shift: jobProduced counts from its start, so it is above produced', () => {
     const f = shiftFacts({
       jobWindows: [job('jo-1', at('05:00'), at('10:00'))],
-      runningJob: { jobOrderId: 'jo-1', startTime: at('05:00') },
+      runningJob: { jobOrderId: 'jo-1', startTime: at('05:00'), uom: 'pcs' },
     })
     const r = request()
     const { production } = computePass(measured(f, r, counter(76, at('05:00'))), r).summary
@@ -545,7 +545,7 @@ describe('computePass buckets', () => {
   const bucketFacts = () =>
     facts({
       jobWindows: [job('jo-1', at('06:00'), at('10:00'))],
-      runningJob: { jobOrderId: 'jo-1', startTime: at('06:00') },
+      runningJob: { jobOrderId: 'jo-1', startTime: at('06:00'), uom: 'pcs' },
       planned: [planned('ps-1', at('06:50'), at('07:10'))],
       unplanned: [unplanned('us-1', at('07:55'), at('08:20'))],
       standards: { 'jo-1': [standard(40), standard(50, at('08:30').toISOString())] },

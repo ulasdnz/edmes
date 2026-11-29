@@ -12,6 +12,8 @@ import { sharedCacheWrapDedup } from '../../lib/cache.js'
 import { httpLoggerMiddleware, logger, morganMiddleware } from '../../lib/logger.js'
 import { openApiDocument } from '../../lib/openapi/document.js'
 import { redisClient } from '../../lib/redis.js'
+import monitoringPlantRoutes from '../../modules/monitoring/plant.routes.js'
+import monitoringProductionRoutes from '../../modules/monitoring/production.routes.js'
 import monitoringWorkCenterRoutes from '../../modules/monitoring/work-centers.routes.js'
 import oeeRoutes from '../../modules/oee/oee.routes.js'
 import plannedStopRoutes from '../../modules/planned-stop/planned-stop.routes.js'
@@ -87,6 +89,8 @@ export const initExpress = async () => {
   mountSharedRoutes(apiRouter)
   apiRouter.use(oeeRoutes)
   apiRouter.use(monitoringWorkCenterRoutes)
+  apiRouter.use(monitoringProductionRoutes)
+  apiRouter.use(monitoringPlantRoutes)
 
   app.use('/api/v1', apiRouter)
 

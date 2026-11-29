@@ -33,6 +33,8 @@ export type FloorWorkCenter = {
   snapshot: Record<string, unknown>
   jobs: RawJob[]
   shifts?: { current: RawOccurrence | null; previous: RawOccurrence | null }
+  // Every shift occurrence of its calendars, in time order; none when not set
+  occurrences?: RawOccurrence[]
   // What the work-center-jobs batch answers; none running and no last end when not set
   running?: RawRunning | null
   lastEndedAt?: string | null
@@ -133,6 +135,20 @@ function answer(floor: Floor, path: string, body: Record<string, unknown>): unkn
           floor.workCenters.get(id)?.shifts ?? { current: null, previous: null },
         ]),
       )
+    case '/internal/v1/work-centers/shift-occurrences:batch': {
+      const from = Date.parse(body.from as string)
+      const to = Date.parse(body.to as string)
+      // Work-center's validator refuses a range whose `to` is not after its `from`
+      if (to <= from) return REFUSED
+      return Object.fromEntries(
+        (body.workCenterIds as string[]).map(id => [
+          id,
+          (floor.workCenters.get(id)?.occurrences ?? []).filter(
+            o => Date.parse(o.endsAt) > from && Date.parse(o.startedAt) < to,
+          ),
+        ]),
+      )
+    }
     case '/internal/v1/job-order-windows:batch': {
       const items = body.items as Array<{ workCenterId: string; from: string; to: string }>
       // Production's validator refuses an item whose `to` is not after its `from`
