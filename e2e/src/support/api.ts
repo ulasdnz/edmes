@@ -1,6 +1,12 @@
 import { inject } from 'vitest'
 import type { ServiceName } from '../global-setup.js'
 
+// A service directly, or the gateway in front of them all
+export type Target = ServiceName | 'gateway'
+
+const baseUrl = (target: Target) =>
+  target === 'gateway' ? inject('gateway') : inject('urls')[target]
+
 export class Api {
   constructor(private readonly headers: Record<string, string> = {}) {}
 
@@ -8,8 +14,13 @@ export class Api {
     return new Api({ 'x-internal-token': inject('internalToken') })
   }
 
-  async request<T>(service: ServiceName, method: string, path: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${inject('urls')[service]}${path}`, {
+  // The same caller with more headers, such as the trace id a service logs the request under
+  with(headers: Record<string, string>) {
+    return new Api({ ...this.headers, ...headers })
+  }
+
+  async request<T>(service: Target, method: string, path: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${baseUrl(service)}${path}`, {
       method,
       headers: {
         ...this.headers,
@@ -25,15 +36,15 @@ export class Api {
     return payload?.data as T
   }
 
-  get<T>(service: ServiceName, path: string) {
+  get<T>(service: Target, path: string) {
     return this.request<T>(service, 'GET', path)
   }
 
-  post<T>(service: ServiceName, path: string, body: unknown) {
+  post<T>(service: Target, path: string, body: unknown) {
     return this.request<T>(service, 'POST', path, body)
   }
 
-  patch<T>(service: ServiceName, path: string, body: unknown) {
+  patch<T>(service: Target, path: string, body: unknown) {
     return this.request<T>(service, 'PATCH', path, body)
   }
 }

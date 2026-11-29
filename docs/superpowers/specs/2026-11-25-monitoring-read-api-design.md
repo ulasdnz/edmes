@@ -1,7 +1,7 @@
 # Monitoring Read API — Design
 
 **Date:** 2026-11-25, revised 2026-11-27 for the Overview the owner changed that day, and 2026-11-28 for the owner's decisions on plant OEE and the production chart.
-**Status:** Proposed, awaiting owner review.
+**Status:** Accepted 2026-11-29, measured on the real services; the duration budgets are in section 8.
 **Related:** `2026-11-25-dual-frontend-architecture-design.md` (backend change B12). Design reference: the "Edmes Web App" canvas, boards Overview (`Main`), Live floor, Wall display and OEE analysis, as read on 2026-11-27.
 
 ## 1. Problem
@@ -394,6 +394,16 @@ The plan must then show, on the same data:
 | Latest stop end and last job end per work center | A `DISTINCT_SCAN`; documents examined no more than the number of work centers |
 
 Duration budgets are set from the recorded numbers, not invented here.
+
+Measured on 2026-11-29 (`docs/performance/monitoring-baseline.md`, "After", which gives the rule: twice the slowest of four runs on the baseline's machine):
+
+| Measure | Before | Budget |
+|---|---|---|
+| The Live floor's request, 10 / 50 / 400 tiles, cold | 347 / 1,261 / 12,358 ms (per-tile requests) | 280 / 810 / 3,200 ms |
+| The same, warm | — | 66 / 90 / 230 ms |
+| One `GET /oee` over a past `from`/`to` | 67 to 114 ms | 230 ms |
+
+The Overview's four requests had no Before figure and have no budget; their cold load at 400 work centers took 1.3 to 2.6 s.
 
 ## 9. Decisions and open questions
 

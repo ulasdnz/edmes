@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { afterAll, describe, expect, inject, it } from 'vitest'
@@ -43,21 +44,25 @@ function sumDownstream(lines: LogLine[]): Downstream {
 const sum = (lines: LogLine[], field: string) =>
   lines.reduce((total, line) => total + (line[field] as number), 0)
 
-// The performance service logs `oee.read` once a request is answered, a moment after the client has
-// its response
-async function oeeReads(since: Date, count: number) {
+// The `oee.read` lines of the requests sent under these trace ids, once there are `count`. The
+// performance service writes each before it answers, and its log file can lag a moment behind; the
+// trace ids tell them from the line of a request a millisecond before.
+async function oeeReads(traceIds: Set<string>, count: number) {
   return eventually(
-    () => readPerformanceLog('oee.read', since),
+    async () =>
+      (await readPerformanceLog('oee.read', new Date(0))).filter(line =>
+        traceIds.has(line.traceId as string),
+      ),
     lines => lines.length >= count,
   )
 }
 
 async function measureOee(api: Api, floor: SeededFloor, workCenterId: string): Promise<Measured> {
-  const since = new Date()
+  const traceId = randomUUID()
   const started = performance.now()
-  await oeeOf(api, workCenterId, floor.from, floor.to)
+  await oeeOf(api.with({ 'x-trace-id': traceId }), workCenterId, floor.from, floor.to)
   const durationMs = Math.round(performance.now() - started)
-  const lines = await oeeReads(since, 1)
+  const lines = await oeeReads(new Set([traceId]), 1)
   return {
     durationMs,
     downstreamCalls: sumDownstream(lines),
@@ -73,30 +78,52 @@ async function refreshFloor(api: Api, floor: SeededFloor) {
     from: floor.from.toISOString(),
     to: floor.to.toISOString(),
   })
+  const traceIds = new Set<string>()
   const requests = floor.workCenters.flatMap(({ id }) => [
-    () => api.get('performance', `/api/v1/oee?workCenterId=${id}&${window}`),
-    () => api.get('performance', `/api/v1/unplanned-stops?workCenterId=${id}&state=open`),
-    () => api.get('performance', `/api/v1/planned-stops?workCenterId=${id}&status=active`),
-    () => api.get('production', `/api/v1/job-orders?workCenterIds=${id}&runtimeState=running`),
-    () => api.get('work-center', `/api/v1/work-centers/${id}/operators`),
+    {
+      oee: true,
+      send: () => {
+        const traceId = randomUUID()
+        traceIds.add(traceId)
+        return api
+          .with({ 'x-trace-id': traceId })
+          .get('performance', `/api/v1/oee?workCenterId=${id}&${window}`)
+      },
+    },
+    {
+      oee: false,
+      send: () => api.get('performance', `/api/v1/unplanned-stops?workCenterId=${id}&state=open`),
+    },
+    {
+      oee: false,
+      send: () => api.get('performance', `/api/v1/planned-stops?workCenterId=${id}&status=active`),
+    },
+    {
+      oee: false,
+      send: () =>
+        api.get('production', `/api/v1/job-orders?workCenterIds=${id}&runtimeState=running`),
+    },
+    { oee: false, send: () => api.get('work-center', `/api/v1/work-centers/${id}/operators`) },
   ])
 
-  const since = new Date()
   const started = performance.now()
   let next = 0
   let failed = 0
+  let failedOee = 0
   await Promise.all(
     Array.from({ length: BROWSER_CONNECTIONS }, async () => {
       while (next < requests.length) {
         const request = requests[next++]
-        await request().catch(() => {
+        await request.send().catch(() => {
           failed++
+          if (request.oee) failedOee++
         })
       }
     }),
   )
   const durationMs = Math.round(performance.now() - started)
-  const lines = await oeeReads(since, floor.workCenters.length - failed)
+  // Only an answered OEE request writes an oee.read line
+  const lines = await oeeReads(traceIds, floor.workCenters.length - failedOee)
   return {
     tiles: floor.workCenters.length,
     requests: requests.length,
@@ -127,6 +154,7 @@ describe('Monitoring baseline: the cost of serving the Live floor today', () => 
         expect(measured.cacheMisses).toBeTypeOf('number')
       }
       expect(liveFloor.requests).toBe(workCenters * 5)
+      expect(liveFloor.failedRequests).toBe(0)
     },
     30 * 60_000,
   )

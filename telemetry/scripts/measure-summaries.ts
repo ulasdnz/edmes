@@ -12,7 +12,8 @@ import type { PredecessorEntry } from '../src/modules/ingestion/predecessor-cach
 import { buildSample, nextPredecessor } from '../src/modules/ingestion/sample-builder.js'
 
 // Measures what one window summary costs on a tag with 1,000,000 samples, one a second, so the
-// numbers before and after the seek-based calculation come from the same data. Prints JSON.
+// numbers before and after the seek-based calculation come from the same data. Prints JSON, and
+// exits with 1 when a window reads more documents than the spec allows.
 
 const SAMPLES = 1_000_000
 const RESET_EVERY = 100_000
@@ -60,11 +61,15 @@ async function measure(
 ) {
   const windows = [{ from: new Date(end.getTime() - windowMs), to: end }]
   const started = performance.now()
-  const { operations } = await profileOperations(`tag_samples_${tagId}`, () =>
-    calculate(tagId, windows),
+  // The reads go to the tag's collection, or into one aggregate on the database
+  const { operations } = await profileOperations(
+    [getHistorianCollection(tagId).collectionName, '$cmd.aggregate'],
+    () => calculate(tagId, windows),
   )
   const durationMs = Math.round(performance.now() - started)
   const read = operations as Operation[]
+  // No profiled read would read as no document read
+  if (read.length === 0) throw new Error(`the profiler saw no read of tag ${tagId}`)
   return {
     durationMs,
     docsExamined: read.reduce((sum, operation) => sum + (operation.docsExamined ?? 0), 0),
@@ -93,16 +98,34 @@ async function main() {
     await seed(speedTagId, 'speed', speedValue)
     const end = new Date(START.getTime() + (SAMPLES - 1) * 1000)
 
+    // The spec's bound: at most 4 documents read per window, plus one per counter reset inside it,
+    // whatever the window's length. A window (from, to] ends at the last sample.
     const results: Record<string, unknown> = {}
+    const overLimit: string[] = []
     for (const { name, ms } of WINDOWS) {
-      results[name] = {
-        produced: await measure(counterTagId, calculateProducedMulti, ms, end),
-        speedAvg: await measure(speedTagId, calculateSpeedAvgMulti, ms, end),
+      const firstIndex = SAMPLES - 1 - ms / 1000
+      const resets = Math.floor((SAMPLES - 1) / RESET_EVERY) - Math.floor(firstIndex / RESET_EVERY)
+      const produced = {
+        ...(await measure(counterTagId, calculateProducedMulti, ms, end)),
+        limit: 4 + resets,
       }
+      const speedAvg = { ...(await measure(speedTagId, calculateSpeedAvgMulti, ms, end)), limit: 4 }
+      for (const [calculation, result] of Object.entries({ produced, speedAvg })) {
+        if (result.docsExamined > result.limit) {
+          overLimit.push(
+            `${name} ${calculation}: ${result.docsExamined} documents, at most ${result.limit}`,
+          )
+        }
+      }
+      results[name] = { produced, speedAvg }
     }
     process.stdout.write(
       `${JSON.stringify({ samplesPerTag: SAMPLES, resetEvery: RESET_EVERY, end, windows: results }, null, 2)}\n`,
     )
+    if (overLimit.length > 0) {
+      process.stderr.write(`Documents read over the limit:\n${overLimit.join('\n')}\n`)
+      process.exitCode = 1
+    }
   } finally {
     await mongoose.disconnect()
     await container.stop()
