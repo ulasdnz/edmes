@@ -698,4 +698,17 @@ describe('User Routes Integration', () => {
   it('lists the two application privileges first', () => {
     expect(PRIVILEGES.slice(0, 2)).toEqual([...APPLICATION_PRIVILEGES])
   })
+
+  // scenario: readPlantMetrics privilege / happy path
+  it('has readPlantMetrics with the text Read Plant Metrics', () => {
+    expect(PRIVILEGES).toContainEqual({ code: 'readPlantMetrics', text: 'Read Plant Metrics' })
+  })
+
+  // scenario: readPlantMetrics privilege / constraints
+  it('keeps every code unique, readPlantMetrics a camelCase verb and entity', () => {
+    const codes = PRIVILEGES.map(p => p.code)
+    expect(new Set(codes).size).toBe(codes.length)
+    expect(codes.filter(code => code === 'readPlantMetrics')).toHaveLength(1)
+    expect('readPlantMetrics').toMatch(/^read(?:[A-Z][a-z]+)+$/)
+  })
 })

@@ -94,6 +94,7 @@ export const TELEMETRY_PRIVILEGES = Object.freeze([
 
 export const PERFORMANCE_PRIVILEGES = Object.freeze([
   { code: 'readOee', text: 'Read OEE' },
+  { code: 'readPlantMetrics', text: 'Read Plant Metrics' },
   { code: 'readReasons', text: 'Read Reasons' },
   { code: 'writeReasons', text: 'Write Reasons' },
   { code: 'createReasons', text: 'Create Reasons' },

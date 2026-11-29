@@ -94,6 +94,21 @@ describe('system admin bootstrap', () => {
     expect(user?.roles.map(String)).toContain(String(role?._id))
   })
 
+  // The plant figures of the Overview need readPlantMetrics, which no other code implies
+  it('gives the system admin role readPlantMetrics on startup and again after it was taken away', async () => {
+    await initLoaders()
+    expect((await Role.findOne({ name: systemRoleName }).lean())?.permissions).toContain(
+      'readPlantMetrics',
+    )
+
+    await Role.updateOne({ name: systemRoleName }, { $pull: { permissions: 'readPlantMetrics' } })
+    await initLoaders()
+
+    expect((await Role.findOne({ name: systemRoleName }).lean())?.permissions).toContain(
+      'readPlantMetrics',
+    )
+  })
+
   it('is idempotent — no duplicates on repeated startup', async () => {
     await initLoaders()
     await initLoaders()
