@@ -11,6 +11,15 @@ as Node processes on the e2e harness (`pnpm --filter e2e-tests exec vitest run m
 and MongoDB, Redis and Mosquitto as containers of the compose images. Durations vary from run to run
 by tens of percent; the counts do not.
 
+**Running the measurements.** Since 29 November 2026 the measurements are an opt-in suite of their own, like
+`pnpm test:capacity`: `pnpm test:measure` builds, then runs `e2e/src/**/*.measure.test.ts` with
+`e2e/vitest.measure.config.ts`, which starts user, work-center, production, telemetry and performance as containers
+built from their Dockerfiles, under their `docker-compose.yml` limits. One file:
+`pnpm --filter e2e-tests exec vitest run --config vitest.measure.config.ts monitoring/baseline`. CI does not run it.
+`pnpm test:e2e` keeps the functional checks only: the downstream calls being equal at 1, 10 and 50 work centers, ten
+users sharing ten passes, no load while nobody asks, the gateway, visibility, permissions and production stopped. The
+sections below say which command each table was measured with at the time.
+
 ## Before
 
 ### Window summaries on a tag with 1,000,000 samples

@@ -30,6 +30,7 @@ Scope: telemetry window summaries and the batch read, the production, work-cente
 ## Monitoring baseline (before)
 > target: e2e/src/monitoring/baseline.e2e.test.ts
 > plan-task: 1
+> 2026-11-29 (final review I5): moved to e2e/src/monitoring/baseline.measure.test.ts, run by `pnpm test:measure`, not by `pnpm test:e2e`
 
 ### happy path
 - for 10, 50 and 400 seeded work centers, one `GET /oee` for a physical work center and one for the seeded virtual work center → downstream calls and duration are recorded (present, any size)
@@ -842,6 +843,7 @@ RESOLVED: `monitoring/plant` isolates its three parts like 3.1's sections: HTTP 
 ## Acceptance on the real services
 > target: e2e/src/monitoring/monitoring.e2e.test.ts
 > plan-task: 13
+> 2026-11-29 (final review I5): the 400 step, the durations, the Overview and the Redis memory moved to e2e/src/monitoring/monitoring.measure.test.ts (`pnpm test:measure`); the target keeps the call equality at 1, 10 and 50 work centers and every other scenario below
 
 ### happy path
 - `seedFloor` for 10, 50 and 400 work centers → each monitoring endpoint's downstream calls (from its `monitoring.read` line) are equal for 1, 10 and 50 work centers; at 400 only the extra chunks of the internal batches are added
