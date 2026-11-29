@@ -17,16 +17,9 @@ import { getUserNames } from '../../lib/internal-api/user.client.js'
 import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
-import {
-  isTagKindMismatch,
-  type PassRequest,
-  type PassResult,
-  type PassStep,
-  type PassSummary,
-  TAG_KIND_MISMATCH,
-} from '../oee/oee.compute.js'
+import type { PassRequest, PassResult, PassStep, PassSummary } from '../oee/oee.compute.js'
 import { getPasses, type PassOutcome, type PassPart } from '../oee/pass.cache.js'
-import { logFailure } from './failure-log.js'
+import { logFailure, passErrorCode } from './failure-log.js'
 import { type MonitoringRange, resolveRange } from './range.js'
 import { deriveState } from './state.js'
 import { findMonitoringStops, type MonitoringStops } from './stops.repository.js'
@@ -317,8 +310,7 @@ export async function readWorkCenters(input: {
     const outcome = passes.get(id)
     if (!outcome) return { error: NO_CONTEXT }
     if (!outcome.ok) {
-      const error = isTagKindMismatch(outcome.error) ? TAG_KIND_MISMATCH : UNAVAILABLE
-      return { error, failure: { cause: outcome.error } }
+      return { error: passErrorCode(outcome.error), failure: { cause: outcome.error } }
     }
     return { value: view(outcome.parts) }
   }

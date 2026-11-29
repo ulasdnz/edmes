@@ -78,6 +78,7 @@ type Answer = {
   step: { kind: string; seconds?: number } | null
   series: Series[]
   asOf: string | null
+  errors: Array<{ part: string; code: string; workCenterIds: string[]; message: string }>
 }
 
 let floor: Floor
@@ -391,13 +392,13 @@ describe('GET /monitoring/production: ranges and steps', () => {
 // ── Wire shape and logging ──────────────────────────────────────────────────
 
 describe('GET /monitoring/production: shape and logging', () => {
-  it('the answer is { range, step, series, asOf } with a series per unit of { uom, buckets, totals }: no unit-free series and no behind status', async () => {
+  it('the answer is { range, step, series, asOf, errors } with a series per unit of { uom, buckets, totals }: no unit-free series and no behind status', async () => {
     running()
 
     const res = await get('currentShift')
 
     expect(Object.keys(res.body)).toEqual(['data'])
-    expect(Object.keys(res.body.data)).toEqual(['range', 'step', 'series', 'asOf'])
+    expect(Object.keys(res.body.data)).toEqual(['range', 'step', 'series', 'asOf', 'errors'])
     for (const series of res.body.data.series as Series[]) {
       expect(Object.keys(series)).toEqual(['uom', 'buckets', 'totals'])
       expect(typeof series.uom).toBe('string')
@@ -636,7 +637,7 @@ describe('GET /monitoring/production: edge cases', () => {
     const res = await get('currentShift')
 
     expect(res.status).toBe(200)
-    expect(res.body.data).toEqual({ range: null, step: null, series: [], asOf: null })
+    expect(res.body.data).toEqual({ range: null, step: null, series: [], asOf: null, errors: [] })
   })
 
   it('[HIGH] currentShift asked in the first seconds of the shift (plan to now 0) → forecastAtEnd null, planAtEnd present, no division by zero', async () => {
@@ -697,10 +698,46 @@ describe('GET /monitoring/production: edge cases', () => {
     expect(logged(info, 'monitoring.read')).toHaveLength(1)
   })
 
-  it('[Ruling 27] the pass of one work center failing → 503, never a sum over the others', async () => {
+  it('[Ruling 32] two work centers beside one bound to a speed tag → 200 with the chart over the two, and errors naming the one left out with error.tag_kind_mismatch', async () => {
+    // 06:00–10:42 is 282 minutes of each job
+    running({ counts: 30 })
+    running({ counts: 28 })
+    const { wc: broken } = running({ counts: 25 })
+    // Telemetry's answer when produced counts are asked of a tag that is not a counter
+    floor.tagErrors.set(counterOf(broken), 'historian.counter_only')
+
+    const data = await answer('currentShift')
+
+    expect(seriesOf(data, 'pcs').totals.good).toBe(30 * 282 + 28 * 282)
+    expect(seriesOf(data, 'pcs').totals.plan).toBe(2 * IDEAL * 282)
+    expect(data.errors).toEqual([
+      {
+        part: 'production',
+        code: 'error.tag_kind_mismatch',
+        workCenterIds: [broken],
+        message: expect.stringContaining('tag'),
+      },
+    ])
+  })
+
+  it('[Ruling 32] nothing left out → errors is empty', async () => {
     running()
-    const { wc } = running()
-    floor.tagErrors.set(counterOf(wc), 'historian.not_a_counter')
+
+    const data = await answer('today')
+
+    expect(data.errors).toEqual([])
+  })
+
+  it('[Ruling 32] production stops answering → still 503 monitoring.section_unavailable, never a chart over part of the plant', async () => {
+    running()
+    running()
+    for (const path of [
+      '/internal/v1/job-order-windows:batch',
+      '/internal/v1/product-standards/timelines:batch',
+      '/internal/v1/job-order-records:batch',
+    ]) {
+      floor.failing.set(path, 503)
+    }
 
     const res = await get('today')
 

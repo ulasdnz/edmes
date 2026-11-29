@@ -25,5 +25,8 @@ export const getProduction = async (req: Request, res: Response) => {
     ...metrics,
   })
   if (!result.ok) throw result.error
-  res.json({ data: result.answer satisfies ProductionAnswer })
+  const answer: ProductionAnswer = result.answer
+  res.json({
+    data: { ...answer, errors: answer.errors.map(e => ({ ...e, message: req.t(e.code) })) },
+  })
 }

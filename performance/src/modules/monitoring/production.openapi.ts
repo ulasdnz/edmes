@@ -50,6 +50,15 @@ const productionSchema = z.object({
   step: stepSchema.nullable(),
   series: z.array(seriesSchema),
   asOf: instant.nullable(),
+  // One entry per code for the work centers left out because their own pass failed; empty when none
+  errors: z.array(
+    z.object({
+      part: z.literal('production'),
+      code: z.enum(['monitoring.section_unavailable', 'error.tag_kind_mismatch']),
+      workCenterIds: z.array(z.string()),
+      message: z.string(),
+    }),
+  ),
 })
 
 export const monitoringProductionPaths: ZodOpenApiPathsObject = {
@@ -59,7 +68,7 @@ export const monitoringProductionPaths: ZodOpenApiPathsObject = {
       security: securityRequirement,
       summary: 'Good output against plan for every active physical work center, step by step',
       description:
-        'Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series.',
+        'Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.',
       requestParams: { query: monitoringProductionQuerySchema },
       responses: {
         '200': {
@@ -69,7 +78,8 @@ export const monitoringProductionPaths: ZodOpenApiPathsObject = {
         '400': { description: 'range missing or unknown' },
         '403': { description: 'The caller lacks readPlantMetrics' },
         '503': {
-          description: 'A dependency did not answer: monitoring.section_unavailable',
+          description:
+            'A dependency did not answer, or a call the passes needed failed: monitoring.section_unavailable',
         },
       },
     },

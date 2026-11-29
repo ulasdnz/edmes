@@ -2180,7 +2180,7 @@
           }
         ],
         "summary": "Good output against plan for every active physical work center, step by step",
-        "description": "Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series.",
+        "description": "Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.",
         "parameters": [
           {
             "in": "query",
@@ -2402,13 +2402,49 @@
                             "string",
                             "null"
                           ]
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "part": {
+                                "type": "string",
+                                "const": "production"
+                              },
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "monitoring.section_unavailable",
+                                  "error.tag_kind_mismatch"
+                                ]
+                              },
+                              "workCenterIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "part",
+                              "code",
+                              "workCenterIds",
+                              "message"
+                            ],
+                            "additionalProperties": false
+                          }
                         }
                       },
                       "required": [
                         "range",
                         "step",
                         "series",
-                        "asOf"
+                        "asOf",
+                        "errors"
                       ],
                       "additionalProperties": false
                     }
@@ -2428,7 +2464,7 @@
             "description": "The caller lacks readPlantMetrics"
           },
           "503": {
-            "description": "A dependency did not answer: monitoring.section_unavailable"
+            "description": "A dependency did not answer, or a call the passes needed failed: monitoring.section_unavailable"
           }
         }
       }
@@ -2444,7 +2480,7 @@
           }
         ],
         "summary": "Plant OEE, work centers by state and the current shifts",
-        "description": "Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200.",
+        "description": "Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null.",
         "responses": {
           "200": {
             "description": "The three parts",
@@ -2645,8 +2681,15 @@
                               "code": {
                                 "type": "string",
                                 "enum": [
-                                  "monitoring.section_unavailable"
+                                  "monitoring.section_unavailable",
+                                  "error.tag_kind_mismatch"
                                 ]
+                              },
+                              "workCenterIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
                               },
                               "message": {
                                 "type": "string"

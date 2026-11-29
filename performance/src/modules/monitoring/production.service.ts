@@ -9,8 +9,8 @@ import type {
   PassSummary,
   UnitFigures,
 } from '../oee/oee.compute.js'
-import { getPasses } from '../oee/pass.cache.js'
-import { logFailure } from './failure-log.js'
+import { getPasses, type PassOutcome } from '../oee/pass.cache.js'
+import { excludedOf, logFailure } from './failure-log.js'
 import type { ProductionRange } from './production.validators.js'
 import {
   type Bucket,
@@ -57,6 +57,8 @@ export interface ProductionAnswer {
   step: ProductionStep | null
   series: ChartSeries[]
   asOf: string | null
+  // The work centers left out because their own pass failed, one entry per code
+  errors: Array<{ part: 'production'; code: string; workCenterIds: string[] }>
 }
 
 type LabelledBucket = Bucket & { label: string | null }
@@ -240,8 +242,11 @@ function seriesOf(
 
 /**
  * The plant's production chart over every active physical work center (spec §3.2), from
- * `production` passes with the range's fixed step. The chart is one part: any failed read or pass
- * answers 503 monitoring.section_unavailable, never a chart over the work centers that succeeded.
+ * `production` passes with the range's fixed step. The chart is one part: a failed read, or a failed
+ * call a pass needed, answers 503 monitoring.section_unavailable, never a chart over part of the
+ * plant. A work center whose own pass failed, such as one whose tag cannot measure its mode, is left
+ * out of the chart (owner, 2026-11-29), with one { part: 'production', code, workCenterIds } entry per
+ * code in `errors`.
  */
 export async function readProduction(
   name: ProductionRange,
@@ -253,7 +258,7 @@ export async function readProduction(
       const plan = await chartPlan(name, ids, now)
       if (!plan) {
         return {
-          answer: { range: null, step: null, series: [], asOf: null },
+          answer: { range: null, step: null, series: [], asOf: null, errors: [] },
           workCenters: ids.length,
         }
       }
@@ -261,15 +266,30 @@ export async function readProduction(
       const outcomes =
         plan.requests.length > 0
           ? await getPasses(plan.requests, ['summary', 'buckets'])
-          : new Map()
-      const passes = plan.requests.map(request => {
+          : new Map<PassRequest, PassOutcome>()
+      const passes: Array<{ summary: PassSummary; buckets: PassBucket[] }> = []
+      const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []
+      for (const request of plan.requests) {
         const outcome = outcomes.get(request)
-        if (!outcome?.ok) throw outcome?.error ?? new Error('A production pass is missing')
-        return {
+        if (!outcome) throw new Error('A production pass is missing')
+        if (!outcome.ok) {
+          failed.push({ workCenterId: request.workCenterId, ...outcome })
+          continue
+        }
+        passes.push({
           summary: outcome.parts.summary as PassSummary,
           buckets: outcome.parts.buckets ?? [],
-        }
-      })
+        })
+      }
+      const { failure, excluded } = excludedOf(failed)
+      if (failure) throw failure.error
+      for (const { workCenterIds, cause } of excluded) {
+        logFailure(
+          'Monitoring production left work centers out',
+          { endpoint: 'production', section: 'production', range: name, workCenterIds },
+          cause,
+        )
+      }
 
       const { range } = plan
       return {
@@ -283,6 +303,11 @@ export async function readProduction(
           step: plan.step,
           series: seriesOf(plan, passes, name === 'currentShift'),
           asOf: range.to.toISOString(),
+          errors: excluded.map(({ code, workCenterIds }) => ({
+            part: 'production' as const,
+            code,
+            workCenterIds,
+          })),
         },
         workCenters: ids.length,
       }

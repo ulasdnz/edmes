@@ -7,7 +7,7 @@ import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type { PassRequest, PassSummary } from '../oee/oee.compute.js'
 import { getPasses, type PassOutcome } from '../oee/pass.cache.js'
-import { logFailure } from './failure-log.js'
+import { type Exclusion, excludedOf, logFailure } from './failure-log.js'
 import { floorToHalfMinute, type MonitoringRange, resolveRange } from './range.js'
 import { deriveState, type StateValue } from './state.js'
 import { findMonitoringStops } from './stops.repository.js'
@@ -42,7 +42,8 @@ export interface PlantAnswer {
   oee: PlantOee | null
   states: StateCounts | null
   shifts: MetaShift[] | null
-  errors: Array<{ part: Part; code: string }>
+  // `workCenterIds` names the work centers a part left out because their own pass failed
+  errors: Array<{ part: Part; code: string; workCenterIds?: string[] }>
 }
 
 // A read several parts share, started by the first that needs it. The empty handler keeps a
@@ -113,19 +114,44 @@ export function composePlant(summaries: PassSummary[]): {
   }
 }
 
-// The summaries of every pass, or the first failure: plant figures are complete or absent
-function summariesOf(outcomes: Map<PassRequest, PassOutcome>): PassSummary[] {
-  return [...outcomes.values()].map(outcome => {
-    if (!outcome.ok) throw outcome.error
-    return outcome.parts.summary as PassSummary
-  })
+// The summaries of the passes that computed, and the work centers left out because their own pass
+// failed. A failed read the passes needed throws: the figure is then absent (excludedOf).
+function summariesOf(
+  requests: PassRequest[],
+  outcomes: Map<PassRequest, PassOutcome>,
+): { summaries: PassSummary[]; excluded: Exclusion[] } {
+  const summaries: PassSummary[] = []
+  const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []
+  for (const request of requests) {
+    const outcome = outcomes.get(request) as PassOutcome
+    if (outcome.ok) summaries.push(outcome.parts.summary as PassSummary)
+    else failed.push({ workCenterId: request.workCenterId, ...outcome })
+  }
+  const { failure, excluded } = excludedOf(failed)
+  if (failure) throw failure.error
+  return { summaries, excluded }
+}
+
+// One entry per code over both shifts: a work center left out of both shows once
+function mergeExcluded(into: Exclusion[], more: Exclusion[]) {
+  for (const entry of more) {
+    const known = into.find(e => e.code === entry.code)
+    if (!known) {
+      into.push({ ...entry, workCenterIds: [...entry.workCenterIds] })
+      continue
+    }
+    for (const id of entry.workCenterIds) {
+      if (!known.workCenterIds.includes(id)) known.workCenterIds.push(id)
+    }
+  }
 }
 
 const passesOf = (requests: PassRequest[]) =>
   requests.length > 0 ? getPasses(requests, ['summary']) : Promise.resolve(new Map())
 
-// What a part answers: its value, and the cause of a failure inside it that left the value standing
-type PartResult = { value: unknown; failure?: unknown }
+// What a part answers: its value, the work centers it left out, and the cause of a failure inside it
+// that left the value standing
+type PartResult = { value: unknown; excluded?: Exclusion[]; failure?: unknown }
 
 /**
  * The plant's cards over every active physical work center, whatever the caller's own:
@@ -134,7 +160,10 @@ type PartResult = { value: unknown; failure?: unknown }
  * - states: deriveState over one batched stop read and one batched job read;
  * - shifts: the distinct current shifts.
  * Each part is isolated: a failed read makes it null with monitoring.section_unavailable and one
- * warn. Inside oee, failed previous passes make only `previous` null, with the same error.
+ * warn. Inside oee, failed previous passes make only `previous` null, with the same error. A work
+ * center whose own pass failed, such as one whose tag cannot measure its mode, is left out of
+ * `current` and `previous` (owner, 2026-11-29), with one { part: 'oee', code, workCenterIds } entry
+ * per code; when it leaves out every work center with a shift now, oee is null.
  */
 export async function readPlant(): Promise<{
   answer: PlantAnswer
@@ -179,22 +208,33 @@ export async function readPlant(): Promise<{
         passesOf(current),
         passesOf(previous),
       ])
-      const { ratios, workCenterCount } = composePlant(summariesOf(currentOutcomes))
+      const currentPasses = summariesOf(current, currentOutcomes)
+      const excluded: Exclusion[] = []
+      mergeExcluded(excluded, currentPasses.excluded)
       let previousRatios: PlantRatios | null = null
       let failure: unknown
       if (previous.length > 0) {
         try {
-          previousRatios = composePlant(summariesOf(previousOutcomes)).ratios
+          const previousPasses = summariesOf(previous, previousOutcomes)
+          mergeExcluded(excluded, previousPasses.excluded)
+          // Every work center left out of it: no figure
+          if (previousPasses.summaries.length > 0)
+            previousRatios = composePlant(previousPasses.summaries).ratios
         } catch (error) {
           failure = error
         }
       }
+      // Every work center with a shift now left out: no figure, only the entries naming them
+      if (current.length > 0 && currentPasses.summaries.length === 0) {
+        return { value: null, excluded, failure }
+      }
+      const { ratios, workCenterCount } = composePlant(currentPasses.summaries)
       const value: PlantOee = {
         current: { ...ratios, asOf: floorToHalfMinute(now).toISOString() },
         previous: previousRatios,
         workCenterCount,
       }
-      return failure === undefined ? { value } : { value, failure }
+      return { value, excluded, failure }
     },
     // The stops decide first: only a work center with no open stop needs the job read (spec §4.5)
     states: async () => {
@@ -252,7 +292,17 @@ export async function readPlant(): Promise<{
   const errors: PlantAnswer['errors'] = []
   PARTS.forEach((part, i) => {
     const result = settled[i] as PromiseSettledResult<PartResult>
-    if (result.status === 'fulfilled') values[part] = result.value.value
+    if (result.status === 'fulfilled') {
+      values[part] = result.value.value
+      for (const { code, workCenterIds, cause } of result.value.excluded ?? []) {
+        errors.push({ part, code, workCenterIds })
+        logFailure(
+          'Monitoring part left work centers out',
+          { endpoint: 'plant', part, workCenterIds },
+          cause,
+        )
+      }
+    }
     const failure = result.status === 'rejected' ? result.reason : result.value.failure
     if (result.status === 'fulfilled' && failure === undefined) return
     errors.push({ part, code: UNAVAILABLE })

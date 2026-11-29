@@ -14,8 +14,15 @@ export type PassPart = keyof PassResult
 
 const PARTS: PassPart[] = ['summary', 'timeline', 'buckets', 'detail']
 
-// What one request gets: the parts it asked for, or the error its pass failed with
-export type PassOutcome = { ok: true; parts: Partial<PassResult> } | { ok: false; error: unknown }
+// What one request gets: the parts it asked for, or the error its pass failed with. `outage` says
+// whether a read the pass needed failed (the load itself, or the summaries call it reads), which
+// fails every pass of the load alike, or the pass's own computation did, such as a work center
+// whose tag cannot measure its mode.
+export type PassOutcome =
+  | { ok: true; parts: Partial<PassResult> }
+  | { ok: false; error: unknown; outage: boolean }
+
+type Settled = { ok: true; result: PassResult } | { ok: false; error: unknown; outage: boolean }
 
 // How long a pass is kept, in seconds: over a live period, whose `to` moves on every 30 s, and over
 // a closed one. Tests shorten them.
@@ -40,9 +47,9 @@ const isLive = (r: PassRequest, now: number): boolean =>
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 // The passes this process is computing, by key, until their parts are written
-const inflight = new Map<string, Promise<PassResult>>()
+const inflight = new Map<string, Promise<Settled>>()
 
-type Computed = Map<PassRequest, { ok: true; result: PassResult } | { ok: false; error: unknown }>
+type Computed = Map<PassRequest, Settled>
 
 // The asked parts of each pass that Redis holds whole, read with one MGET. A pass missing any of
 // them, or holding one that cannot be parsed, is not cached. A failed read is no cache, as a failed
@@ -113,21 +120,28 @@ async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<voi
 }
 
 // One load for all the passes, then each pass on its own: a pass that cannot be computed fails
-// alone, a load that fails fails all of them, and only the computed ones are written
+// alone, a load that fails fails all of them, and only the computed ones are written. A pass that
+// throws its tag's failed summaries call fails for that outage, not for itself.
 async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
   const computed: Computed = new Map()
   try {
     const contexts = await loadContexts(requests)
     for (const request of requests) {
+      const context = contexts.get(request) as OeeContext
       try {
-        const result = computePass(contexts.get(request) as OeeContext, request)
+        const result = computePass(context, request)
         computed.set(request, { ok: true, result })
       } catch (error) {
-        computed.set(request, { ok: false, error })
+        const { failure } = context.telemetry
+        computed.set(request, {
+          ok: false,
+          error,
+          outage: failure !== undefined && error === failure,
+        })
       }
     }
   } catch (error) {
-    for (const request of requests) computed.set(request, { ok: false, error })
+    for (const request of requests) computed.set(request, { ok: false, error, outage: true })
   }
   const passes: Array<[PassRequest, PassResult]> = []
   for (const [request, outcome] of computed) if (outcome.ok) passes.push([request, outcome.result])
@@ -139,18 +153,14 @@ async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
 // Starts the passes and holds each in the in-flight map, from before the load's first await until
 // its parts are written or it failed. Requests reach here only for keys not in flight. The entries
 // leave in the load's own chain, so every promise it makes is one a caller awaits.
-function startPasses(requests: PassRequest[]): Map<string, Promise<PassResult>> {
+function startPasses(requests: PassRequest[]): Map<string, Promise<Settled>> {
   const keys = requests.map(passKey)
   const load = loadAndCompute(requests).finally(() => {
     for (const key of keys) inflight.delete(key)
   })
-  const started = new Map<string, Promise<PassResult>>()
+  const started = new Map<string, Promise<Settled>>()
   requests.forEach((request, i) => {
-    const pass = load.then(computed => {
-      const outcome = computed.get(request)
-      if (!outcome?.ok) throw outcome?.error
-      return outcome.result
-    })
+    const pass = load.then(computed => computed.get(request) as Settled)
     inflight.set(keys[i] as string, pass)
     started.set(keys[i] as string, pass)
   })
@@ -184,7 +194,7 @@ export async function getPasses(
 
   // Nothing awaits between this check and the in-flight entries startPasses adds, so two requests
   // never start the same pass
-  const pending = new Map<string, Promise<PassResult>>()
+  const pending = new Map<string, Promise<Settled>>()
   const missing: PassRequest[] = []
   for (const key of keys) {
     countCache(cached.has(key))
@@ -201,11 +211,12 @@ export async function getPasses(
     await Promise.all(
       [...pending].map(async ([key, pass]): Promise<[string, PassOutcome]> => {
         try {
-          const result = await pass
-          const asked = Object.fromEntries(parts.map(part => [part, result[part]]))
+          const settled = await pass
+          if (!settled.ok) return [key, settled]
+          const asked = Object.fromEntries(parts.map(part => [part, settled.result[part]]))
           return [key, { ok: true, parts: asked as Partial<PassResult> }]
         } catch (error) {
-          return [key, { ok: false, error }]
+          return [key, { ok: false, error, outage: true }]
         }
       }),
     ),

@@ -626,7 +626,7 @@ export interface paths {
         };
         /**
          * Good output against plan for every active physical work center, step by step
-         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series.
+         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.
          */
         get: {
             parameters: {
@@ -686,6 +686,14 @@ export interface paths {
                                     };
                                 }[];
                                 asOf: string | null;
+                                errors: {
+                                    /** @constant */
+                                    part: "production";
+                                    /** @enum {string} */
+                                    code: "monitoring.section_unavailable" | "error.tag_kind_mismatch";
+                                    workCenterIds: string[];
+                                    message: string;
+                                }[];
                             };
                         };
                     };
@@ -704,7 +712,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A dependency did not answer: monitoring.section_unavailable */
+                /** @description A dependency did not answer, or a call the passes needed failed: monitoring.section_unavailable */
                 503: {
                     headers: {
                         [name: string]: unknown;
@@ -730,7 +738,7 @@ export interface paths {
         };
         /**
          * Plant OEE, work centers by state and the current shifts
-         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200.
+         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null.
          */
         get: {
             parameters: {
@@ -788,7 +796,8 @@ export interface paths {
                                     /** @enum {string} */
                                     part: "oee" | "states" | "shifts";
                                     /** @enum {string} */
-                                    code: "monitoring.section_unavailable";
+                                    code: "monitoring.section_unavailable" | "error.tag_kind_mismatch";
+                                    workCenterIds?: string[];
                                     message: string;
                                 }[];
                             };

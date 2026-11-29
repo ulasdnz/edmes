@@ -47,11 +47,13 @@ const plantSchema = z.object({
       }),
     )
     .nullable(),
-  // One entry per part that failed, or whose previous shift could not be read
+  // One entry per part that failed, or whose previous shift could not be read; and, with
+  // workCenterIds, one per code for the work centers oee left out because their own pass failed
   errors: z.array(
     z.object({
       part: z.enum(['oee', 'states', 'shifts']),
-      code: z.enum(['monitoring.section_unavailable']),
+      code: z.enum(['monitoring.section_unavailable', 'error.tag_kind_mismatch']),
+      workCenterIds: z.array(z.string()).optional(),
       message: z.string(),
     }),
   ),
@@ -64,7 +66,7 @@ export const monitoringPlantPaths: ZodOpenApiPathsObject = {
       security: securityRequirement,
       summary: 'Plant OEE, work centers by state and the current shifts',
       description:
-        'Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200.',
+        'Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null.',
       responses: {
         '200': {
           description: 'The three parts',

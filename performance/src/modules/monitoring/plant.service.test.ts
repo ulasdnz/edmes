@@ -70,7 +70,7 @@ type PlantAnswer = {
   } | null
   states: Record<string, number> | null
   shifts: Array<Record<string, unknown>> | null
-  errors: Array<{ part: string; code: string; message: string }>
+  errors: Array<{ part: string; code: string; workCenterIds?: string[]; message: string }>
 }
 
 let floor: Floor
@@ -559,17 +559,83 @@ describe('GET /monitoring/plant: edge cases', () => {
     ])
   })
 
-  it('[Ruling 27] the current-shift pass of one work center failing → oee null with its error, never a sum over the passes that succeeded', async () => {
-    job(workCenter(), local('06:00'), null)
-    const broken = workCenter()
+  it('[Ruling 32] A and B beside a count-based work center bound to a speed tag → oee.current is the composition of A and B alone, workCenterCount 2, and errors names the one left out with error.tag_kind_mismatch', async () => {
+    now(local('15:00:10'))
+    const { wc: a } = workCenterA()
+    await unplannedStop(a, local('09:00'), local('10:00'))
+    const { wc: b } = workCenterB()
+    await unplannedStop(b, local('10:00'), local('14:00'))
+    const broken = workCenter({ current: LONG_DAY })
+    job(broken, local('06:00'), local('14:00'))
+    // Telemetry's answer when produced counts are asked of a tag that is not a counter
+    floor.tagErrors.set(counterOf(broken), 'historian.counter_only')
+
+    const res = await get()
+
+    expect(res.status).toBe(200)
+    const { oee, errors, states } = res.body.data as PlantAnswer
+    // The figures of the first test of this file, which composes A and B with C adding nothing
+    expect(oee?.current.status).toBe('ok')
+    expect(oee?.current.availability).toBeCloseTo(660 / 960, 10)
+    expect(oee?.current.productivity).toBeCloseTo(606 / 660, 10)
+    expect(oee?.current.quality).toBeCloseTo(596.16 / 606, 10)
+    expect(oee?.current.oee).toBeCloseTo(596.16 / 960, 10)
+    expect(oee?.workCenterCount).toBe(2)
+    expect(errors).toEqual([
+      {
+        part: 'oee',
+        code: 'error.tag_kind_mismatch',
+        workCenterIds: [broken],
+        message: expect.stringContaining('tag'),
+      },
+    ])
+    expect(states?.total).toBe(3)
+  })
+
+  it("[Ruling 32] a work center left out of the current shift is left out of the previous shift's figure too, with one entry for its code", async () => {
+    const a = workCenter({ previous: NIGHT })
+    job(a, local('22:00', '2026-11-22'), local('06:00'))
+    job(a, local('06:00'), null)
+    const broken = workCenter({ previous: NIGHT })
+    job(broken, local('22:00', '2026-11-22'), local('06:00'))
     job(broken, local('06:00'), null)
-    floor.tagErrors.set(counterOf(broken), 'historian.not_a_counter')
+    floor.tagErrors.set(counterOf(broken), 'historian.counter_only')
+
+    const data = await plant()
+
+    // A ran at its standard all along in both shifts, so A alone is 100%
+    for (const ratios of [data.oee?.current, data.oee?.previous]) {
+      expect(ratios?.status).toBe('ok')
+      expect(ratios?.oee).toBeCloseTo(1, 10)
+    }
+    expect(data.oee?.workCenterCount).toBe(1)
+    expect(data.errors).toEqual([
+      {
+        part: 'oee',
+        code: 'error.tag_kind_mismatch',
+        workCenterIds: [broken],
+        message: expect.any(String),
+      },
+    ])
+  })
+
+  it('[Ruling 32] every work center with a shift now left out → oee null, with the entry naming them all', async () => {
+    const ids = [workCenter(), workCenter()]
+    for (const id of ids) {
+      job(id, local('06:00'), null)
+      floor.tagErrors.set(counterOf(id), 'historian.counter_only')
+    }
 
     const data = await plant()
 
     expect(data.oee).toBeNull()
     expect(data.errors).toEqual([
-      { part: 'oee', code: 'monitoring.section_unavailable', message: expect.any(String) },
+      {
+        part: 'oee',
+        code: 'error.tag_kind_mismatch',
+        workCenterIds: ids,
+        message: expect.any(String),
+      },
     ])
     expect(data.states).toMatchObject({ running: 2 })
   })

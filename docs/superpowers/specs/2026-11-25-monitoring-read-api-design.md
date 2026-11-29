@@ -168,7 +168,8 @@ The Overview's production chart: good output against plan, step by step, for eve
         "totals": { "good": 10620, "plan": 11280, "scrap": 515, "planMinutes": 282, "planAtEnd": 19200, "forecastAtEnd": 18077 }
       }
     ],
-    "asOf": "2026-11-23T07:42:00.000Z"
+    "asOf": "2026-11-23T07:42:00.000Z",
+    "errors": []
   }
 }
 ```
@@ -219,7 +220,8 @@ Totals and forecast:
 - The API returns numbers only; there is no "behind" status in it.
 - When no work center has a shift running now, `range=currentShift` answers 200 with `range: null`, `step: null` and `series: []`.
 - Planned time is job time minus planned stops, the same planned time the OEE calculation uses. It is not limited to shifts: a job order left running through a night without a shift adds plan, as it already lowers availability.
-- The chart is one part. When a dependency it needs does not answer, it answers 503 `monitoring.section_unavailable`.
+- The chart is one part. When a dependency it needs does not answer (the load fails, or a batch call the passes need fails), it answers 503 `monitoring.section_unavailable`: complete or absent while a dependency is down.
+- A work center whose own pass fails while the load succeeded (its tag cannot measure its mode, `error.tag_kind_mismatch`, or its computation fails, `monitoring.section_unavailable`) is left out, and the chart covers the work centers that computed (owner, 2026-11-29: "Kalanlarla göster", show it with the rest). `data.errors` names the ones left out, one entry per code: `{ part: 'production', code, workCenterIds }`, with `message`. It is `[]` when nothing is left out. One machine whose binding is wrong never takes the plant's chart down.
 
 Cost: the chart is built from production passes (section 4.3). They load job windows, standards, planned stops, scrap entries and adjustments, and make one telemetry call with a counter reading at each bucket edge. They never load unplanned stops and compute no OEE factor.
 
@@ -232,7 +234,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
 - The answer is `{ data: { oee: { current, previous, workCenterCount }, states, shifts } }`:
   - `oee.current`: the status, the four ratios and `asOf`, over the work centers that have a current shift, each inside its own shift;
   - `oee.previous`: the same work centers as `oee.current`, each over its own previous shift, or `null`. A work center with no shift now stays out of both, so the comparison covers the same set;
-  - `oee.workCenterCount`: how many work centers were composed;
+  - `oee.workCenterCount`: how many work centers were composed (a work center left out because its own pass failed is not counted, see below);
   - when no work center has a current shift, `oee.current.status` is `no_context`;
   - `states`: `{ running, unplanned_stop, planned_stop, idle, total, overrunPlannedStops }`, counted with 4.5's rule from the same batched reads as 3.1's `state` and `stops`. `overrunPlannedStops` counts the active planned stops past their `plannedEndAt` at `asOf`;
   - `shifts`: the distinct current shifts with how many work centers run each, for the header line.
@@ -250,7 +252,8 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
   - A machine that ran for 2 minutes weighs 2 minutes, not as much as one that ran 4 hours. That is why the plant OEE is not the average of the rows.
 - The composition reads the work centers' passes that 3.1 already calculates, and calculates nothing else.
 - The biggest loss is the lowest factor; the client picks it.
-- The three parts are isolated like 3.1's sections: a part whose dependency does not answer is `null`, with `{ part, code: 'monitoring.section_unavailable' }` in `errors`, and the answer is still 200.
+- The three parts are isolated like 3.1's sections: a part whose dependency does not answer is `null`, with `{ part, code: 'monitoring.section_unavailable' }` in `errors`, and the answer is still 200. For a dependency that is down the figure is complete or absent: the load failing, or a batch call the passes need failing, leaves `oee` `null` (or only `previous`, when only the previous shift's passes failed).
+- A work center whose own pass fails while the load succeeded (its tag cannot measure its mode, `error.tag_kind_mismatch`, or its computation fails, `monitoring.section_unavailable`) is left out of `oee.current` and `oee.previous`, which are composed over the work centers that computed (owner, 2026-11-29: "Kalanlarla göster", show it with the rest). `errors` gets one `{ part: 'oee', code, workCenterIds }` entry per code, over both shifts. `oee.workCenterCount` keeps its meaning: the work centers composed into `current` (those with planned time in their current shift), so a work center left out is not counted. When every work center with a shift now is left out, `oee` is `null`, with those entries. `states` and `shifts` do not change.
 - Permission: `readPlantMetrics`.
 - The canvas card's "Not available yet / Create virtual work center" state no longer applies. The card shows `no_context` instead.
 

@@ -75,17 +75,24 @@ describe('performance service openapi document', () => {
     }
   })
 
-  it('documents GET /monitoring/production with its required range and a nullable range, step and asOf', () => {
+  it('documents GET /monitoring/production with its required range, a nullable range, step and asOf, and the errors naming the work centers left out', () => {
     const doc = openApiDocument as Doc
     expect(
       doc.paths['/monitoring/production']?.get.parameters?.map(p => [p.name, p.required]),
     ).toEqual([['range', true]])
     const data = dataOf('/monitoring/production')
-    expect(Object.keys(data?.properties ?? {})).toEqual(['range', 'step', 'series', 'asOf'])
+    expect(Object.keys(data?.properties ?? {})).toEqual([
+      'range',
+      'step',
+      'series',
+      'asOf',
+      'errors',
+    ])
     for (const field of ['range', 'step']) {
       expect(data?.properties?.[field]?.anyOf, field).toContainEqual({ type: 'null' })
     }
     expect(data?.properties?.asOf?.type).toEqual(['string', 'null'])
+    expect(data?.properties?.errors?.type).toBe('array')
   })
 
   it('documents GET /monitoring/plant with its three nullable parts and their errors', () => {

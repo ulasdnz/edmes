@@ -819,6 +819,12 @@ RESOLVED: `monitoring/plant` isolates its three parts like 3.1's sections: HTTP 
 - [HIGH] telemetry stops answering → `monitoring/plant` 200 with `oee: null` and its error, `states` and `shifts` present; `monitoring/production` 503 `monitoring.section_unavailable`
 - [HIGH] production stops answering → `monitoring/plant` 200 with `states: null` and `oee: null` with their errors, `shifts` present
 
+Owner decision 2026-11-29 ("Kalanlarla göster", Ruling 32): the two lines above stand for a dependency that is down (the load fails, or a batch call the passes need fails): complete or absent. A work center whose own pass fails while the load succeeded is left out instead, and the figures cover the work centers that computed.
+- [HIGH] A and B beside a count-based work center bound to a speed tag → `monitoring/plant` `oee.current` is the composition of A and B, `workCenterCount` 2, `errors` has `{ part: 'oee', code: 'error.tag_kind_mismatch', workCenterIds: [the third] }`
+- [HIGH] the same three on `monitoring/production` → 200 with the chart over the other two and `errors: [{ part: 'production', code: 'error.tag_kind_mismatch', workCenterIds: [the third] }]`; `errors: []` when none is left out
+- [HIGH] every work center with a shift now left out → `oee: null`, with the entry naming them all
+- [HIGH] a work center left out of the current shift and of the previous → one entry for its code, `previous` composed over the rest
+
 ### authorization
 - [CRITICAL] a user with `readPlantMetrics` and `workCenterIds: []` → the whole plant: every active physical work center, from `getActivePhysicalIds`
 - [CRITICAL] a user with every section permission and every work center but without `readPlantMetrics` → 403 `auth.insufficient_permissions`
