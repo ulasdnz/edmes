@@ -121,21 +121,21 @@ After Tasks 2 and 3 this run is repeated; the result must be no worse.
 `pnpm test:capacity` repeated after Task 3 (speed samples store `cumArea` and `seq`), same machine and
 defaults. Passed (2,712 s). Counter samples and transitions are counted per run, so their totals differ.
 
-| Measure | Before | After Task 3 | Task 13 |
-|---|---|---|---|
-| Queued messages after the outage | 903,804 (908,500 published) | 902,886 (906,500 published) | 901,010 (909,500 published) |
-| Broker store | 135,570,928 B | 136,999,976 B (150.0 B per queued message) | 135,492,028 B (150.0 B) |
-| Persistence save | 2.22 s, 256,560,650 B | 0.84 s, 259,263,434 B | 2.85 s, 256,414,418 B |
-| Telemetry stored the backlog within | 685 s, 1,338 samples/s | 519 s, 1,710 samples/s | 1,038 s, 882 samples/s |
-| Telemetry caught up from the reconnect | 1,078 s | 745 s | 2,363 s |
-| Telemetry peak memory (RSS) while it caught up | 93 MB docker stats (143 MiB) | 94 MB docker stats (148 MiB) | 93 MB docker stats (143 MiB) |
-| Telemetry peak CPU while it caught up | 0.61 cores | 0.65 cores | 0.67 cores |
-| Performance peak memory / CPU | 68 MB / 0.31 cores | 69 MB / 0.33 cores | 70 MB / 0.33 cores |
-| Performance peak lag behind `events.telemetry` | 2,963 entries | 4,324 entries | 4,589 entries |
-| Counter samples lost | 0 of 1,322,100 | 0 of 1,170,450 | 0 of 1,901,250 |
-| Run-mode transitions lost | 0 of 212 | 0 of 194 | 0 of 284 |
-| Dropped-message counter, session-lost logs | 0, 0 | 0, 0 | 0, 0 |
-| Error lines in any service | 0 | 0 | 0 |
+| Measure | Before | After Task 3 | Task 13 | Final review, mains |
+|---|---|---|---|---|
+| Queued messages after the outage | 903,804 (908,500 published) | 902,886 (906,500 published) | 901,010 (909,500 published) | 902,500 (906,500 published) |
+| Broker store | 135,570,928 B | 136,999,976 B (150.0 B per queued message) | 135,492,028 B (150.0 B) | 135,375,328 B (150.0 B) |
+| Persistence save | 2.22 s, 256,560,650 B | 0.84 s, 259,263,434 B | 2.85 s, 256,414,418 B | 1.66 s, 256,052,228 B |
+| Telemetry stored the backlog within | 685 s, 1,338 samples/s | 519 s, 1,710 samples/s | 1,038 s, 882 samples/s | 662 s, 1,382 samples/s |
+| Telemetry caught up from the reconnect | 1,078 s | 745 s | 2,363 s | 1,021 s |
+| Telemetry peak memory (RSS) while it caught up | 93 MB docker stats (143 MiB) | 94 MB docker stats (148 MiB) | 93 MB docker stats (143 MiB) | 93 MB docker stats (145 MiB) |
+| Telemetry peak CPU while it caught up | 0.61 cores | 0.65 cores | 0.67 cores | 0.63 cores |
+| Performance peak memory / CPU | 68 MB / 0.31 cores | 69 MB / 0.33 cores | 70 MB / 0.33 cores | 70 MB / 0.37 cores |
+| Performance peak lag behind `events.telemetry` | 2,963 entries | 4,324 entries | 4,589 entries | 2,957 entries |
+| Counter samples lost | 0 of 1,322,100 | 0 of 1,170,450 | 0 of 1,901,250 | 0 of 1,295,100 |
+| Run-mode transitions lost | 0 of 212 | 0 of 194 | 0 of 284 | 0 of 208 |
+| Dropped-message counter, session-lost logs | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Error lines in any service | 0 | 0 | 0 | 0 |
 
 The run was not repeated for a spread, so the differences between the two columns are one run each.
 
@@ -144,6 +144,11 @@ Task 3. When it ended, the machine was on battery at 4 % charge, and Windows slo
 at its 0.5-core limit, stored half as many samples a second, and the plant kept publishing while it caught up, so more
 samples were counted. Nothing was lost, but the drain times are not a result for the code; the run should be repeated
 on mains power.
+
+The final review column is that repeat: `pnpm test:capacity` on 29 November 2026 at the branch head, on mains power, in a
+checkout outside OneDrive (passed, 2,965 s). The ingestion code is still unchanged since Task 3. Against Task 3's run,
+telemetry stored the backlog 28 % slower (19 % fewer samples a second) and caught up 37 % later; against Before, it was
+3 % and 5 % faster. No run was repeated, so this machine's spread between runs is not known.
 
 ## After, measured without limits
 
