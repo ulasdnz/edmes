@@ -45,6 +45,10 @@ export const initExpress = async () => {
   app.enable('trust proxy')
   app.use(helmet())
   app.use(cors())
+  // The summaries batch takes up to 200 tags with 500 produced and 500 speed windows each
+  // (summaries-batch.validators.ts), about 14 MB; any other body fits the default 100 kB. Once a
+  // body is parsed, the parser after this one leaves it.
+  app.use('/internal/v1/historian/summaries:batch', json({ limit: '16mb' }))
   app.use(json())
   app.use(urlencoded({ extended: true }))
   app.use(compression())

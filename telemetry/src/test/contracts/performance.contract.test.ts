@@ -243,6 +243,28 @@ describe('POST /internal/v1/historian/summaries:batch (performance summariesBatc
     expect(res.status).toBe(400)
   })
 
+  // Performance sends up to 200 tags a call, with up to 500 windows of a kind each
+  // (telemetry.client.ts, oee.load.ts). The production chart of 400 work centers alone sends 200
+  // tags with 25 windows each, over 300 kB.
+  it('takes the largest batch its validation allows: 200 tags with 500 produced and 500 speed windows each', async () => {
+    const windows = Array.from({ length: 500 }, (_, i) => ({
+      from: new Date(at(0).getTime() + i * 60_000).toISOString(),
+      to: new Date(at(0).getTime() + (i + 1) * 60_000).toISOString(),
+    }))
+    const items = Array.from({ length: 200 }, () => ({
+      tagId: new Types.ObjectId().toString(),
+      produced: windows,
+      speed: windows,
+      latest: true,
+      device: true,
+    }))
+
+    const res = await post({ items })
+
+    expect(res.status, JSON.stringify(res.body.error)).toBe(200)
+    expect(Object.keys(res.body.data)).toHaveLength(200)
+  })
+
   it('answers 401 without the internal token', async () => {
     const res = await request(app)
       .post('/internal/v1/historian/summaries:batch')
