@@ -63,7 +63,16 @@ async function performanceMemory() {
     'for p in $(pidof node); do grep -E "^Vm(RSS|HWM):" /proc/$p/status; done; echo "cgroup_peak $(cat /sys/fs/cgroup/memory.peak)"; echo "cgroup_current $(cat /sys/fs/cgroup/memory.current)"',
   ])
   const field = (name: string) => Number(new RegExp(`^${name}:?\\s+(\\d+)`, 'm').exec(stdout)?.[1])
+  // The heap limit Node gives a process in this container
+  const limit = await run('docker', [
+    'exec',
+    id,
+    'node',
+    '-e',
+    'process.stdout.write(String(require("node:v8").getHeapStatistics().heap_size_limit))',
+  ])
   return {
+    heapLimitBytes: Number(limit.stdout),
     rssBytes: field('VmRSS') * 1024,
     peakRssBytes: field('VmHWM') * 1024,
     cgroupPeakBytes: field('cgroup_peak'),

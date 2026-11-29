@@ -19,6 +19,7 @@ const { redis } = await vi.hoisted(async () => {
   return { redis }
 })
 
+import { CustomError } from '@mes/core'
 import { Redis } from 'ioredis'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
@@ -29,7 +30,13 @@ import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { countBased, type Floor, oid, rawJob, stubFloor } from './_test-floor.js'
 import type { PassRequest } from './oee.compute.js'
 import * as oeeLoad from './oee.load.js'
-import { getPasses, type PassOutcome, type PassPart, passTtlSeconds } from './pass.cache.js'
+import {
+  getPasses,
+  type PassOutcome,
+  type PassPart,
+  passLoadLimits,
+  passTtlSeconds,
+} from './pass.cache.js'
 
 const PARTS: PassPart[] = ['summary', 'timeline', 'buckets', 'detail']
 const at = (hhmm: string, day = '15') => new Date(`2026-01-${day}T${hhmm}:00.000Z`)
@@ -494,5 +501,103 @@ describe('getPasses cache faults (Ruling 23)', () => {
     expect(JSON.parse((await raw.get(broken)) as string)).toMatchObject({
       from: requests[1]?.from.toISOString(),
     })
+  })
+})
+
+describe('getPasses in chunks of measured weight (Ruling 33)', () => {
+  const measured = { ...passLoadLimits }
+  afterEach(() => {
+    Object.assign(passLoadLimits, measured)
+  })
+
+  // A plant day, closed: one work center-day each
+  const dayRequest = (workCenterId: string) =>
+    closedRequest(workCenterId, {
+      from: at('00:00'),
+      to: at('00:00', '16'),
+      end: at('00:00', '16'),
+    })
+
+  it('[HIGH] requests heavier than the bound load in chunks no heavier than it, each written before the next loads, with the outcomes of one load', async () => {
+    const ids = seed(10)
+    const requests = ids.map(id => shiftRequest(id))
+    const whole = outcomesOf(requests, await getPasses(requests, PARTS))
+    await redisClient.flushall()
+
+    // A request weighs a sixth of a day (06:00 to 10:00): three a chunk
+    passLoadLimits.workCenterDays = 0.5
+    const load = oeeLoad.loadContexts
+    const written: number[] = []
+    const loads = vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+      written.push((await raw.keys('performance:pass:v1:*')).length)
+      return load(chunk, options)
+    })
+    const pipeline = vi.spyOn(redisClient, 'pipeline')
+    const again = requests.map(r => ({ ...r }))
+    const answer = await withRequestMetrics(async () =>
+      outcomesOf(again, await getPasses(again, PARTS)),
+    )
+
+    expect(loads.mock.calls.map(c => c[0].length)).toEqual([3, 3, 3, 1])
+    for (const [chunk] of loads.mock.calls) {
+      expect(chunk.reduce((sum, r) => sum + oeeLoad.workCenterDaysOf(r), 0)).toBeLessThanOrEqual(
+        0.5,
+      )
+    }
+    // Before each chunk loads, the chunks before it are in Redis, four parts a pass
+    expect(written).toEqual([0, 12, 24, 36])
+    expect(pipeline).toHaveBeenCalledTimes(4)
+    expect(answer.metrics.passes).toBe(10)
+    expect(answer.result).toEqual(whole)
+  })
+
+  it('[HIGH] 460 work centers over a whole day, the heaviest short range (today), stay one load', async () => {
+    const requests = seed(460).map(dayRequest)
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+    const answer = await getPasses(requests, ['summary'])
+
+    expect(loads).toHaveBeenCalledOnce()
+    expect(outcomesOf(requests, answer).every(o => o?.ok)).toBe(true)
+  })
+
+  it('[HIGH] a chunk whose load fails fails its passes as an outage; the other chunks are computed and written', async () => {
+    passLoadLimits.workCenterDays = 0.5
+    const requests = seed(7).map(id => shiftRequest(id))
+    const load = oeeLoad.loadContexts
+    let call = 0
+    vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+      if (++call === 2) throw new CustomError(503, 'error.production_unreachable')
+      return load(chunk, options)
+    })
+
+    const outcomes = outcomesOf(requests, await getPasses(requests, PARTS))
+
+    expect(outcomes.map(o => o?.ok)).toEqual([true, true, true, false, false, false, true])
+    for (const failed of outcomes.slice(3, 6)) {
+      expect(failed).toMatchObject({
+        ok: false,
+        outage: true,
+        error: expect.objectContaining({ message: 'error.production_unreachable' }),
+      })
+    }
+    expect(await raw.keys('performance:pass:v1:*')).toHaveLength(4 * 4)
+  })
+
+  it('yields the event loop between chunks, also after a chunk that had nothing to write', async () => {
+    passLoadLimits.workCenterDays = 0.5
+    const requests = seed(4).map(id => shiftRequest(id))
+    const order: string[] = []
+    let call = 0
+    vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async () => {
+      order.push(`load ${++call}`)
+      // Something else waiting for the event loop while the first chunk fails at once
+      if (call === 1) setImmediate(() => order.push('waiting work'))
+      throw new CustomError(503, 'error.production_unreachable')
+    })
+
+    await getPasses(requests, PARTS)
+
+    expect(order).toEqual(['load 1', 'waiting work', 'load 2'])
   })
 })

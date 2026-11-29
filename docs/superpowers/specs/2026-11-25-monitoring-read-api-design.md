@@ -349,6 +349,7 @@ A **pass** is one work center, one period and its buckets. It comes in two varia
 - A correction (a standard, a scrap entry or an adjustment entered after the fact) shows within one cache lifetime: at most 30 seconds for a live period, 60 seconds for a closed one. Passes are not dropped on corrections (owner, 2026-11-28).
 - The keys are `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}`, under the service's Redis prefix. `end` is in the key because the plan to the end of the period depends on it; without it a shift that starts at midnight would share its current-shift value with `today`. `full` passes for the current shift, today and yesterday always use hourly buckets, so `GET /oee`, the series and the monitoring sections share one key per work center. The `v1` segment means a change in the calculation never reads old entries.
 - If the measurement shows that the first request after a 30-second boundary waits too long at 400 work centers, serving the previous value while the next is calculated is the next step. It is not built before the numbers ask for it.
+- Long ranges load in chunks bounded by measured memory (owner, 2026-11-29; Ruling 33): a load's passes are split by weight, work centers × days of period, so one chunk takes the heap to at most half of what Node gets in the compose container; short ranges stay one load. Each chunk's passes are written as it ends and its loaded data is released before the next. Keeping closed hours, days and shifts until a correction is a later plan.
 
 ## 6. How the screens use it
 

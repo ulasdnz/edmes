@@ -8,7 +8,7 @@ import {
   type PassResult,
   type PassStep,
 } from './oee.compute.js'
-import { loadContexts } from './oee.load.js'
+import { loadContexts, workCenterDaysOf } from './oee.load.js'
 
 export type PassPart = keyof PassResult
 
@@ -119,18 +119,51 @@ async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<voi
   }
 }
 
-// One load for all the passes, then each pass on its own: a pass that cannot be computed fails
-// alone, a load that fails fails all of them, and only the computed ones are written. A pass that
-// throws its tag's failed summaries call fails for that outage, not for itself.
-async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
-  const computed: Computed = new Map()
+/**
+ * The most one load holds, in work center-days of measured period (workCenterDaysOf). Measured under
+ * the compose limits over 30 days of history (docs/performance/monitoring-baseline.md, "After, under
+ * compose limits"): one unchunked last30Days load of 6,843.5 work center-days raised the heap from
+ * 48 MB to 185 MB, 0.0200 MB a work center-day; the service's heap started its loads at up to 57 MB;
+ * Node gives a process in the 512 MB container a 268.0 MB heap. A chunk may take the heap to half of
+ * that, 134 MB: (134 − 57) ÷ 0.0200 = 3,846, rounded down to two figures. Today over a plant of 460
+ * (460 work center-days at most) and the last 7 days (about 3,040) stay one load. Tests shorten it.
+ */
+export const passLoadLimits = { workCenterDays: 3800 }
+
+// The requests in their order, cut into chunks no heavier than the bound; a request heavier than the
+// bound alone makes a chunk of its own
+function chunksOf(requests: PassRequest[]): PassRequest[][] {
+  const chunks: PassRequest[][] = []
+  let chunk: PassRequest[] = []
+  let weight = 0
+  for (const request of requests) {
+    const w = workCenterDaysOf(request)
+    if (chunk.length > 0 && weight + w > passLoadLimits.workCenterDays) {
+      chunks.push(chunk)
+      chunk = []
+      weight = 0
+    }
+    chunk.push(request)
+    weight += w
+  }
+  if (chunk.length > 0) chunks.push(chunk)
+  return chunks
+}
+
+// One load for the chunk's passes, then each pass on its own: a pass that cannot be computed fails
+// alone, a load that fails fails all of the chunk's as an outage, and only the computed ones are
+// written. A pass that throws its tag's failed summaries call fails for that outage, not for itself.
+// The contexts are released when it returns; the outcomes keep only the passes' results.
+async function computeChunk(chunk: PassRequest[], computed: Computed): Promise<void> {
+  const passes: Array<[PassRequest, PassResult]> = []
   try {
-    const contexts = await loadContexts(requests)
-    for (const request of requests) {
+    const contexts = await loadContexts(chunk)
+    for (const request of chunk) {
       const context = contexts.get(request) as OeeContext
       try {
         const result = computePass(context, request)
         computed.set(request, { ok: true, result })
+        passes.push([request, result])
       } catch (error) {
         const { failure } = context.telemetry
         computed.set(request, {
@@ -141,12 +174,22 @@ async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
       }
     }
   } catch (error) {
-    for (const request of requests) computed.set(request, { ok: false, error, outage: true })
+    for (const request of chunk) computed.set(request, { ok: false, error, outage: true })
   }
-  const passes: Array<[PassRequest, PassResult]> = []
-  for (const [request, outcome] of computed) if (outcome.ok) passes.push([request, outcome.result])
   countPass(passes.length)
   await writeParts(passes)
+}
+
+// The passes in chunks of measured weight, one after the other: a short range is one load, so its
+// downstream calls are what they were. Between chunks the event loop serves what waits: run-mode
+// samples, stop writes, other requests, readiness checks.
+async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
+  const computed: Computed = new Map()
+  const chunks = chunksOf(requests)
+  for (const [n, chunk] of chunks.entries()) {
+    if (n > 0) await new Promise(setImmediate)
+    await computeChunk(chunk, computed)
+  }
   return computed
 }
 
@@ -171,9 +214,10 @@ function startPasses(requests: PassRequest[]): Map<string, Promise<Settled>> {
  * The asked parts of each request's pass, shared by every request and caller in this process:
  * 1. every needed key is read with one MGET;
  * 2. a pass another request is computing is waited for;
- * 3. the rest are loaded with one loadContexts call and computed;
- * 4. all four parts of each computed pass are written with one pipeline, 30 s for a live period and
- *    60 s for a closed one;
+ * 3. the rest are loaded and computed in chunks no heavier than passLoadLimits, one loadContexts call
+ *    a chunk; a short range is one chunk;
+ * 4. all four parts of each chunk's computed passes are written with one pipeline as the chunk ends,
+ *    30 s for a live period and 60 s for a closed one;
  * 5. countPass gets the number computed.
  * A failed pass is never cached; the requests waiting on it get the same error, and the other
  * passes of the call are answered.
