@@ -30,6 +30,15 @@ import * as oeeRepository from './oee.repository.js'
 // Telemetry answers at most this many windows of one tag in one call
 const WINDOWS_PER_ITEM = 500
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
+// What a request weighs in a load: its work center's measured period, in days. The memory a load
+// takes grows with the sum, the work center-days of history it holds
+export const workCenterDaysOf = (r: PassRequest): number =>
+  Math.max(0, r.to.getTime() - r.from.getTime()) / DAY_MS
+
+const heapUsedMb = () => Math.round(process.memoryUsage().heapUsed / 2 ** 20)
+
 export interface LoadOptions {
   // The contexts serve computeOee alone, as calculateOee does: telemetry is asked only for the
   // windows the OEE of each period reads, and no running job is read
@@ -140,6 +149,7 @@ export async function loadContexts(
   const contexts = new Map<PassRequest, OeeContext>()
   if (requests.length === 0) return contexts
   const started = performance.now()
+  const heapAtStart = heapUsedMb()
   const stages: Stages = {}
   const workCenterIds = [...new Set(requests.map(r => r.workCenterId))]
 
@@ -343,6 +353,10 @@ export async function loadContexts(
     passes: requests.length,
     durationMs: Math.round(performance.now() - started),
     stages,
+    workCenterDays:
+      Math.round(requests.reduce((sum, r) => sum + workCenterDaysOf(r), 0) * 100) / 100,
+    // With whatever garbage has not been collected yet
+    heapUsedMb: { start: heapAtStart, loaded: heapUsedMb() },
   })
   return contexts
 }

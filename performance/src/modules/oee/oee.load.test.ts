@@ -462,7 +462,7 @@ describe('loadContexts', () => {
     }
   })
 
-  it('writes one oee.loaded line with its stage durations and the number of work centers', async () => {
+  it('writes one oee.loaded line with its stage durations, the number of work centers, its weight in work center-days and the heap before and after', async () => {
     const ids = await seedFloor(3)
     const info: MockInstance = vi.spyOn(logger, 'info')
 
@@ -483,6 +483,9 @@ describe('loadContexts', () => {
         records: expect.any(Number),
         telemetry: expect.any(Number),
       },
+      // Four periods of 06:00 to 10:00, a sixth of a day each
+      workCenterDays: 0.67,
+      heapUsedMb: { start: expect.any(Number), loaded: expect.any(Number) },
     })
   })
 
