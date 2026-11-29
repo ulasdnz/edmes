@@ -1,10 +1,11 @@
 import { profileOperations, setupMongoDatabase } from '@mes/testing'
-import type mongoose from 'mongoose'
+import mongoose, { Types } from 'mongoose'
 import { describe, expect, it } from 'vitest'
 import {
   getHistorianCollection,
   type HistorianSample,
   initializeHistorianCollection,
+  insertSample,
 } from '../../ingestion/historian.repository.js'
 import type { PredecessorEntry } from '../../ingestion/predecessor-cache.js'
 import { buildSample, nextPredecessor } from '../../ingestion/sample-builder.js'
@@ -338,5 +339,33 @@ describe('calculateSpeedAvgMulti cost', () => {
     // One command for all the windows, each edge one index seek
     expect(run.operations).toHaveLength(1)
     expect(docsExamined(run.operations)).toBeLessThanOrEqual(4 * windows.length)
+  })
+})
+
+describe('calculateSpeedAvgMulti while a tag gets its first sample', () => {
+  // A tag's first sample creates its collection. MongoDB fails an aggregate that read a
+  // collection as missing and finds it at a later yield, so the reads yield at every document
+  // here to widen that moment.
+  it('answers while the first sample creates the collection', async () => {
+    const admin = (mongoose.connection.db as mongoose.mongo.Db).admin()
+    await admin.command({ setParameter: 1, internalQueryExecYieldIterations: 1 })
+    try {
+      for (let round = 0; round < 20; round++) {
+        const tagId = new Types.ObjectId().toHexString()
+        const windows = Array.from({ length: 5000 }, (_, i) => ({
+          from: new Date(T0 + i * SECOND),
+          to: new Date(T0 + (i + 1) * SECOND),
+        }))
+        const [result] = await Promise.all([
+          calculateSpeedAvgMulti(tagId, windows),
+          insertSample(tagId, buildSample('speed', 300, new Date(T0 + SECOND / 2), undefined)),
+        ])
+        expect(result.windows).toHaveLength(windows.length)
+      }
+    } finally {
+      // MongoDB's default. The other calculation's test sets the same parameter, maybe at once, so
+      // a value read before could be this test's own
+      await admin.command({ setParameter: 1, internalQueryExecYieldIterations: 1000 })
+    }
   })
 })

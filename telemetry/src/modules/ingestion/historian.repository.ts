@@ -65,6 +65,23 @@ export const getHistorianCollection = (tagId: string) => {
   return mongoose.connection.db!.collection(getCollectionName(tagId))
 }
 
+// MongoDB kills a query whose collection changes under it: among others when a collection it read
+// as missing appears, as a tag's first sample creates it. The collection is there for a second run.
+const QUERY_PLAN_KILLED = 175
+
+// An aggregate on the database that reads tags' collections through `$lookup`
+export const aggregateHistorian = async <T extends mongoose.mongo.Document>(
+  pipeline: mongoose.mongo.Document[],
+): Promise<T[]> => {
+  const run = () => (mongoose.connection.db as mongoose.mongo.Db).aggregate<T>(pipeline).toArray()
+  try {
+    return await run()
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== QUERY_PLAN_KILLED) throw error
+    return run()
+  }
+}
+
 export const insertSample = async (tagId: string, sample: HistorianSample): Promise<void> => {
   await ensureHistorianCollectionInitialized(tagId)
   const collection = getHistorianCollection(tagId)

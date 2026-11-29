@@ -1,5 +1,5 @@
-import mongoose from 'mongoose'
-import { getHistorianCollection } from '../../ingestion/historian.repository.js'
+import type mongoose from 'mongoose'
+import { aggregateHistorian, getHistorianCollection } from '../../ingestion/historian.repository.js'
 
 interface CounterDoc {
   _id: unknown
@@ -114,48 +114,46 @@ export const calculateProducedMulti = async (
     },
   }
 
-  const reads = await mongoose.connection
-    .db!.aggregate<{
-      i: number
-      first: CounterDoc[]
-      last: CounterDoc[]
-      resets: CounterDoc[]
-      baseline: CounterDoc[]
-    }>([
-      { $documents: windows.map(({ from, to }, i) => ({ i, from, to })) },
-      readOf('first', [inWindow, { $sort: { occurredAt: 1 } }, { $limit: 1 }]),
-      readOf('last', [inWindow, { $sort: { occurredAt: -1 } }, { $limit: 1 }]),
-      readOf('resets', [{ $match: { reset: true } }, inWindow, { $sort: { occurredAt: 1 } }]),
-      // The window needs a baseline only when its first sample has no `prevValue`; the lookup
-      // matches nothing otherwise and reads no document
-      {
-        $set: {
-          needsBaseline: {
-            $and: [
-              { $gt: [{ $size: '$first' }, 0] },
-              { $eq: [{ $ifNull: [{ $arrayElemAt: ['$first.prevValue', 0] }, null] }, null] },
-            ],
-          },
-        },
-      },
-      {
-        $lookup: {
-          from: collection.collectionName,
-          let: { f: '$from', needed: '$needsBaseline' },
-          pipeline: [
-            {
-              $match: {
-                $expr: { $and: ['$$needed', { $lte: ['$occurredAt', '$$f'] }] },
-              },
-            },
-            { $sort: { occurredAt: -1 } },
-            { $limit: 1 },
+  const reads = await aggregateHistorian<{
+    i: number
+    first: CounterDoc[]
+    last: CounterDoc[]
+    resets: CounterDoc[]
+    baseline: CounterDoc[]
+  }>([
+    { $documents: windows.map(({ from, to }, i) => ({ i, from, to })) },
+    readOf('first', [inWindow, { $sort: { occurredAt: 1 } }, { $limit: 1 }]),
+    readOf('last', [inWindow, { $sort: { occurredAt: -1 } }, { $limit: 1 }]),
+    readOf('resets', [{ $match: { reset: true } }, inWindow, { $sort: { occurredAt: 1 } }]),
+    // The window needs a baseline only when its first sample has no `prevValue`; the lookup
+    // matches nothing otherwise and reads no document
+    {
+      $set: {
+        needsBaseline: {
+          $and: [
+            { $gt: [{ $size: '$first' }, 0] },
+            { $eq: [{ $ifNull: [{ $arrayElemAt: ['$first.prevValue', 0] }, null] }, null] },
           ],
-          as: 'baseline',
         },
       },
-    ])
-    .toArray()
+    },
+    {
+      $lookup: {
+        from: collection.collectionName,
+        let: { f: '$from', needed: '$needsBaseline' },
+        pipeline: [
+          {
+            $match: {
+              $expr: { $and: ['$$needed', { $lte: ['$occurredAt', '$$f'] }] },
+            },
+          },
+          { $sort: { occurredAt: -1 } },
+          { $limit: 1 },
+        ],
+        as: 'baseline',
+      },
+    },
+  ])
 
   const results = reads.map(({ i, first, last, resets, baseline }) => {
     if (stats) {

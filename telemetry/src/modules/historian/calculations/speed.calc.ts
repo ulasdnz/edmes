@@ -1,5 +1,4 @@
-import mongoose from 'mongoose'
-import { getHistorianCollection } from '../../ingestion/historian.repository.js'
+import { aggregateHistorian, getHistorianCollection } from '../../ingestion/historian.repository.js'
 
 export interface SpeedWindowInput {
   from: Date
@@ -76,24 +75,22 @@ export const calculateSpeedAvgMulti = async (
   const collection = getHistorianCollection(tagId)
 
   const edges = [...new Set(windows.flatMap(({ from, to }) => [from.getTime(), to.getTime()]))]
-  const reads = await mongoose.connection
-    .db!.aggregate<{ t: Date; last: SpeedPoint[] }>([
-      { $documents: edges.map(t => ({ t: new Date(t) })) },
-      {
-        $lookup: {
-          from: collection.collectionName,
-          let: { t: '$t' },
-          pipeline: [
-            { $match: { $expr: { $lte: ['$occurredAt', '$$t'] } } },
-            { $sort: { occurredAt: -1 } },
-            { $limit: 1 },
-            { $project: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 } },
-          ],
-          as: 'last',
-        },
+  const reads = await aggregateHistorian<{ t: Date; last: SpeedPoint[] }>([
+    { $documents: edges.map(t => ({ t: new Date(t) })) },
+    {
+      $lookup: {
+        from: collection.collectionName,
+        let: { t: '$t' },
+        pipeline: [
+          { $match: { $expr: { $lte: ['$occurredAt', '$$t'] } } },
+          { $sort: { occurredAt: -1 } },
+          { $limit: 1 },
+          { $project: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 } },
+        ],
+        as: 'last',
       },
-    ])
-    .toArray()
+    },
+  ])
 
   const pointAt = new Map<number, SpeedPoint | null>()
   for (const { t, last } of reads) {
