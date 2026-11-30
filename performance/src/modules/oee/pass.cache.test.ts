@@ -654,10 +654,14 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
     const events: string[] = []
     const gates = new Map<string, () => void>()
     const chunks = new Map<string, number>()
+    // Each load's chunks' weights, in work center-days, in the order they loaded
+    const weights = new Map<string, number[]>()
     vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
       const name = names.get(chunk[0]?.workCenterId as string) as string
       const n = (chunks.get(name) ?? 0) + 1
       chunks.set(name, n)
+      const weight = chunk.reduce((sum, r) => sum + oeeLoad.workCenterDaysOf(r), 0)
+      weights.set(name, [...(weights.get(name) ?? []), weight])
       const label = held.has(`${name}${n}`) || fails.has(`${name}${n}`) ? `${name}${n}` : name
       events.push(`start ${label}`)
       if (held.has(label)) await new Promise<void>(resolve => gates.set(label, resolve))
@@ -672,7 +676,7 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
       await vi.waitFor(() => expect(gates.has(label)).toBe(true))
       gates.get(label)?.()
     }
-    return { events, letGo }
+    return { events, letGo, weights }
   }
 
   const named = (entries: Array<[string, PassRequest[]]>) =>
@@ -817,11 +821,12 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
     // Four work centers with a 6-hour shift now, read as the Live floor reads them: the plant's
     // current-shift load at its shift's end weighs 4 × 0.25 = 1 work center-day, the reserve. With a
     // bound of 3, history may hold 2.
+    let reserveIds: string[] = []
     beforeEach(async () => {
       passLoadLimits.workCenterDays = 3
       const now = Date.now()
-      const ids = Array.from({ length: 4 }, oid)
-      for (const id of ids) {
+      reserveIds = Array.from({ length: 4 }, oid)
+      for (const id of reserveIds) {
         floor.workCenters.set(id, {
           snapshot: countBased(id),
           jobs: [],
@@ -831,7 +836,7 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
           },
         })
       }
-      await getShifts(ids, new Date(now))
+      await getShifts(reserveIds, new Date(now))
     })
 
     // Current-shift requests measured 6 hours in: a quarter of a work center-day each
@@ -839,6 +844,36 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
       seed(n).map(id => shiftRequest(id, { to: at('12:00'), end: at('12:00') }))
 
     const starts = (events: string[]) => events.filter(e => e.startsWith('start'))
+
+    it('[HIGH] a history load started before any current shift is known cuts its later chunks to the reserve learned meanwhile: a current-shift load fits beside them', async () => {
+      // As after a restart: no current shift read yet, so history may hold the whole bound
+      forgetCurrentShifts()
+      const h = dayRequests(6)
+      const b = shiftRequests(2)
+      const { events, letGo, weights } = watchLoads(
+        named([
+          ['H', h],
+          ['B', b],
+        ]),
+        new Set(['H1', 'H2']),
+      )
+
+      const first = getPasses(h, PARTS)
+      await vi.waitFor(() => expect(events).toEqual(['start H1']))
+      // The Live floor reads its work centers' shifts: the reserve is now 1, history may hold 2
+      await getShifts(reserveIds, new Date())
+      await letGo('H1')
+      await vi.waitFor(() => expect(events).toEqual(['start H1', 'end H1', 'start H2']))
+      const lane = getPasses(b, PARTS, 'currentShift')
+      await vi.waitFor(() => expect(events).toContain('end B'))
+
+      expect(events).toEqual(['start H1', 'end H1', 'start H2', 'start B', 'end B'])
+      expect([...(await lane).values()].every(o => o.ok)).toBe(true)
+      await letGo('H2')
+      await first
+      // The first chunk was cut before the reserve was known, the later ones after
+      expect(weights.get('H')).toEqual([3, 2, 1])
+    })
 
     it('[HIGH] a current-shift load arriving while history holds all it may hold runs at once', async () => {
       const a = dayRequests(2)

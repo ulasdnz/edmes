@@ -143,9 +143,11 @@ async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<voi
  * (currentShiftReserve), which every current-shift reader reads before its passes; the Overview's
  * plant card and the chart's current shift read every active physical work center's. So the Live
  * floor finds room however long the charts being loaded are, and history chunks are cut to what
- * history may hold, at the price of more chunks. After a restart, or as a shift changes, the reserve
- * holds only the work centers read since; a current-shift load asking for more may wait for one
- * history chunk, once.
+ * history may hold, at the price of more chunks. Each history chunk is cut when its turn comes, with
+ * the reserve as it is then. After a restart, or as a shift changes, the reserve holds only the work
+ * centers read since, so a history chunk cut before a current-shift reader has read its shifts may
+ * take the room it needs: that reader's load waits for the chunks already cut and holding weight when
+ * it arrives, and the chunks cut after its read leave it room.
  */
 export const passLoadLimits = { workCenterDays: 3800 }
 
@@ -227,24 +229,18 @@ async function withLoadWeight<T>(
   }
 }
 
-// The requests in their order, cut into chunks no heavier than the limit; a request heavier than the
-// limit alone makes a chunk of its own
-function chunksOf(requests: PassRequest[], limit: number): PassRequest[][] {
-  const chunks: PassRequest[][] = []
-  let chunk: PassRequest[] = []
+// The next chunk: the requests from `start` on, in their order, no heavier than the limit; a request
+// heavier than the limit alone makes a chunk of its own
+function nextChunk(requests: PassRequest[], start: number, limit: number): PassRequest[] {
+  let end = start
   let weight = 0
-  for (const request of requests) {
-    const w = workCenterDaysOf(request)
-    if (chunk.length > 0 && weight + w > limit) {
-      chunks.push(chunk)
-      chunk = []
-      weight = 0
-    }
-    chunk.push(request)
+  while (end < requests.length) {
+    const w = workCenterDaysOf(requests[end] as PassRequest)
+    if (end > start && weight + w > limit) break
     weight += w
+    end += 1
   }
-  if (chunk.length > 0) chunks.push(chunk)
-  return chunks
+  return requests.slice(start, end)
 }
 
 // One load for the chunk's passes, within the process's weight limit, then each pass on its own: a
@@ -288,23 +284,24 @@ async function computeChunk(
 }
 
 // The passes in chunks of measured weight, one after the other: a short range is one load, so its
-// downstream calls are what they were. A history load is cut to what history may hold, the bound
-// less the reserve as it starts. Between chunks the event loop serves what waits: run-mode samples, stop writes,
-// other requests, readiness checks. After a chunk's outage the chunks not yet started never load:
+// downstream calls are what they were. A history load cuts each chunk when its turn comes, to what
+// history may hold then: the bound less the reserve as it is at that moment. Between chunks the event
+// loop serves what waits: run-mode samples, stop writes, other requests, readiness checks. After a chunk's outage the chunks not yet started never load:
 // their passes fail with the same outage, so the read answers once the failed call's deadline has
 // passed and sends the struggling service nothing more. The reads that come in chunks, the long
 // chart ranges and GET /oee over long periods, fail whole on any outage anyway (Ruling 32); a Live
 // floor's current shift stays one chunk.
 async function loadAndCompute(requests: PassRequest[], load: PassLoad): Promise<Computed> {
   const computed: Computed = new Map()
-  const budget =
-    passLoadLimits.workCenterDays - (load === 'history' ? currentShiftReserve(new Date()) : 0)
-  const chunks = chunksOf(requests, budget)
-  for (const [n, chunk] of chunks.entries()) {
-    if (n > 0) await new Promise(setImmediate)
+  for (let start = 0; start < requests.length; ) {
+    if (start > 0) await new Promise(setImmediate)
+    const budget =
+      passLoadLimits.workCenterDays - (load === 'history' ? currentShiftReserve(new Date()) : 0)
+    const chunk = nextChunk(requests, start, budget)
+    start += chunk.length
     const outage = await computeChunk(chunk, computed, load, budget)
     if (outage) {
-      for (const request of chunks.slice(n + 1).flat()) {
+      for (const request of requests.slice(start)) {
         computed.set(request, { ok: false, error: outage.error, outage: true })
       }
       break
