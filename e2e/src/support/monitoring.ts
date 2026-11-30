@@ -91,6 +91,46 @@ export async function dropPasses() {
   )
 }
 
+// The streams whose events make performance drop cached entries the reads count: every
+// work_center.* event drops the active physical ids (and some a work center's shifts), and user
+// events drop names
+const CACHE_STREAMS = ['events.work_center', 'events.user']
+
+// The streams of ARGV[2..] whose ARGV[1] group has not yet read and acknowledged every entry. The
+// consumer acknowledges an entry after its handler ran.
+const GROUP_BEHIND = `
+local function field(reply, name)
+  for i = 1, #reply, 2 do
+    if reply[i] == name then return reply[i + 1] end
+  end
+end
+local behind = {}
+for i = 2, #ARGV do
+  local key = ARGV[i]
+  if redis.call('EXISTS', key) == 1 then
+    local last = field(redis.call('XINFO', 'STREAM', key), 'last-generated-id')
+    local caughtUp = false
+    for _, group in ipairs(redis.call('XINFO', 'GROUPS', key)) do
+      if field(group, 'name') == ARGV[1] then
+        caughtUp = field(group, 'last-delivered-id') == last and field(group, 'pending') == 0
+      end
+    end
+    if not caughtUp then behind[#behind + 1] = key end
+  end
+end
+return table.concat(behind, ',')
+`
+
+// Waits until performance has handled every event published so far on CACHE_STREAMS. Its consumer
+// reads them every 2 s, so an event the seeding published just before can otherwise drop an entry
+// between the read that fills the caches and the one measured.
+export async function eventsHandled() {
+  await eventually(
+    () => redisScript(GROUP_BEHIND, 'performance-service', ...CACHE_STREAMS),
+    behind => behind === '',
+  )
+}
+
 const ISO = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z'
 const PASS_KEY = new RegExp(
   `^performance:pass:v1:([0-9a-f]{24}):(\\w+):.*:(${ISO}):(${ISO}):(${ISO}):(\\w+)$`,
@@ -168,8 +208,10 @@ export async function measure<T>(send: Send<T>, event = 'monitoring.read'): Prom
 }
 
 // After a first request filled the five-minute caches (snapshots, shifts, policy), with every pass
-// dropped: what the first request after a 30 s boundary costs while someone watches the floor
+// dropped: what the first request after a 30 s boundary costs while someone watches the floor. The
+// events published before are handled first, so none drops a cache between the two requests.
 export async function cold<T>(send: Send<T>) {
+  await eventsHandled()
   await send()
   await dropPasses()
   return measure(send)
