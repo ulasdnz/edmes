@@ -29,7 +29,7 @@ import { type SeededHistory, seedHistory } from '../support/seed-history.js'
 import { createRestrictedUser } from '../support/users.js'
 
 // The monitoring API when requests come together, as they run in a plant: the services in
-// containers under their docker-compose.yml limits (vitest.measure.config.ts), a plant of 460 work
+// containers under their docker-compose.yml limits (vitest.concurrent.config.ts), a plant of 460 work
 // centers with 30 days of history (seed-history.ts). It measures:
 // - one single-request pass (the Live floor at 10, 50 and 400 and the Overview, cold and warm), to
 //   compare with the runs before the process-wide load limit;
@@ -168,20 +168,63 @@ async function loadsBetween(from: number, to: number) {
     return {
       at: l.timestamp,
       durationMs: l.durationMs as number,
+      workCenters: l.workCenters as number,
       workCenterDays: l.workCenterDays as number,
+      // The only current-shift load the scenarios send is the Live floor's, over its 400 work
+      // centers; the charts load every work center of the plant
+      currentShift: l.workCenters === LARGEST && LARGEST !== PLANT,
       heapStartMb: heap.start,
       heapLoadedMb: heap.loaded,
       start: end - (l.durationMs as number),
       end,
     }
   })
+  const interval = (l: (typeof loads)[number]) => ({
+    start: l.start,
+    end: l.end,
+    weight: l.workCenterDays,
+  })
   return {
     count: loads.length,
     peakHeapLoadedMb: Math.max(0, ...loads.map(l => l.heapLoadedMb)),
     peakHeapStartMb: Math.max(0, ...loads.map(l => l.heapStartMb)),
     heaviestLoad: Math.max(0, ...loads.map(l => l.workCenterDays)),
-    atOnce: overlap(loads.map(l => ({ start: l.start, end: l.end, weight: l.workCenterDays }))),
+    atOnce: overlap(loads.map(interval)),
+    historyAtOnce: overlap(loads.filter(l => !l.currentShift).map(interval)),
     loads: loads.map(({ start: _s, end: _e, ...rest }) => rest),
+  }
+}
+
+// Performance's full garbage collections in the scenario, from its --trace-gc lines
+// (traceGcServices): the heap before and after each, in MB. A trace line carries the time since the
+// process started, not the clock, so each is placed at the log line before it.
+const FULL_GC = /Mark-Compact.*? ([\d.]+) \(([\d.]+)\) -> ([\d.]+) \(([\d.]+)\) MB/
+
+async function fullGcsBetween(from: number, to: number) {
+  const log = await readFile(resolve(inject('logDir'), 'performance.log'), 'utf8')
+  let at = 0
+  const gcs: Array<{ after: string; beforeMb: number; afterMb: number }> = []
+  for (const line of log.split('\n')) {
+    try {
+      at = Date.parse((JSON.parse(line) as LogLine).timestamp)
+      continue
+    } catch {
+      // Not a JSON log line
+    }
+    const gc = FULL_GC.exec(line)
+    if (gc && at >= from && at <= to) {
+      gcs.push({
+        after: new Date(at).toISOString(),
+        beforeMb: Number(gc[1]),
+        afterMb: Number(gc[3]),
+      })
+    }
+  }
+  return {
+    count: gcs.length,
+    peakAfterMb: Math.max(0, ...gcs.map(g => g.afterMb)),
+    peakBeforeMb: Math.max(0, ...gcs.map(g => g.beforeMb)),
+    gcs,
   }
 }
 
@@ -443,6 +486,7 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
     const figures = {
       outcomes: outcomes.map(withoutValue),
       performanceLoads: await loadsBetween(from, to),
+      performanceFullGcs: await fullGcsBetween(from, to),
       productionCalls: await productionCallsBetween(from, to),
       memory: {
         performance: await memoryOf('performance'),
@@ -505,7 +549,8 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
     30 * 60_000,
   )
 
-  // Two last30Days from two windows, and with the second a last7Days and the Live floor at 400
+  // Two last30Days from two windows, and with the second a last7Days, the Live floor at 400 and
+  // the Overview's chart switched to today, a history load, for the owner to see whether it waits
   const mixed = async () => {
     await beforeBoundary(3000)
     const one = chart30('last30Days 1')
@@ -515,6 +560,7 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
       chart30('last30Days 2'),
       send('last7Days', chartOf(floor400(), 'last7Days')),
       send('live floor 400', workCentersOf(floor400(), `include=${LIVE_FLOOR}`)),
+      send('overview chart today', chartOf(floor400(), 'today')),
     ])
   }
 

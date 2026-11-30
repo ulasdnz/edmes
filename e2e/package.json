@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "test:e2e": "vitest run",
     "test:capacity": "vitest run --config vitest.capacity.config.ts",
-    "test:measure": "vitest run --config vitest.measure.config.ts"
+    "test:measure": "vitest run --config vitest.measure.config.ts",
+    "test:concurrent": "vitest run --config vitest.concurrent.config.ts"
   },
   "devDependencies": {
     "@mes/testing": "workspace:*",

@@ -468,12 +468,13 @@ not with these. The Overview and the chart's ranges have no Before figure and ge
 
 ## Requests at once, under compose limits
 
-Measured on 30 November 2026 with
-`pnpm --filter e2e-tests exec vitest run --config vitest.measure.config.ts monitoring/concurrent`
-(`e2e/src/monitoring/concurrent.measure.test.ts`), on the same harness, plant and history as above (460 work centers,
-30 days; seeded 83,720 job orders, 582,406 unplanned stops, 15.9 M samples). Production logs every request it answers
-in these runs (`httpLogServices`), which gives the batch calls it held at once. The raw numbers are in
-`e2e/logs/<run>/concurrent-measure.json`.
+Measured on 30 November 2026 with `pnpm --filter e2e-tests test:concurrent` (`e2e/vitest.concurrent.config.ts`,
+`e2e/src/monitoring/concurrent.measure.test.ts`; the first run below used the measure config, before the file got
+its own), on the same harness, plant and history as above (460 work centers, 30 days; seeded 83,720 job orders,
+582,406 unplanned stops, 15.9 M samples). In these runs only, production logs every request it answers
+(`httpLogServices`), which gives the batch calls it held at once, and performance runs with `--trace-gc`
+(`traceGcServices`), which gives its heap after each full garbage collection; the measure config that sets spec
+section 8's budgets runs without either. The raw numbers are in `e2e/logs/<run>/concurrent-measure.json`.
 
 - **Code:** the process-wide load limit (9bcade6): the work center-days of every load holding contexts, summed, stay
   within the 3,800 of spec section 5, in arrival order.
@@ -554,8 +555,11 @@ operators section through performance, with performance's names cache dropped be
   `setImmediate` callback in one pass of its event loop before it reads a socket again, so with hundreds of compares
   in flight one pass holds the loop for up to 100 ms a compare. The login's compare is
   `bcrypt.compare(data.password, user.password)` at `user/src/modules/user/user.service.ts:72`.
-- **The user deadline is not resized.** Twice the slowest names call would be 65 s, which would still stop a hung call
-  before undici's 300 s; but user-service did not answer the names call for 32 s, nor `/health/live` for 55 s, so no
-  deadline makes the operators section available while the burst lasts. The 190 ms deadline stays, and the operators
-  section answers `monitoring.section_unavailable` until the logins have cleared. The cause and the numbers go to the
-  owner (N2).
+- **The user deadline is not resized here.** Twice the slowest names call would be 64.4 s, which would still stop a
+  hung call before undici's 300 s. User-service did not answer the names call for its first 32 s, nor `/health/live`
+  for 55 s, so no deadline makes the operators section available for that part of the burst. From 32 s to 55 s,
+  though, the 31 names calls took 518 to 834 ms, so a deadline near 2 s would have answered the operators section for
+  the burst's last 23 s or so; the 190 ms one did not. The 190 ms deadline stays for now, and the operators section
+  answers `monitoring.section_unavailable` until the logins have cleared. The owner moved password checks off
+  user-service's event loop to a session of its own (N2); the user deadline is resized after that fix, in that
+  session.

@@ -59,6 +59,10 @@ declare module 'vitest' {
     // Services that log every request they answer with its duration (LOG_LEVEL http), for a
     // measurement that counts the calls a service holds at once
     httpLogServices?: ServiceName[]
+    // Services whose node runs with --trace-gc, a line after each garbage collection on stdout, for
+    // a measurement of the heap left after a full one. Node takes the flag only on its command line,
+    // not in NODE_OPTIONS, so the container's command is the image's with the flag added.
+    traceGcServices?: ServiceName[]
   }
 }
 
@@ -396,7 +400,12 @@ export default async function setup(project: TestProject) {
       MONGO_URI: `mongodb://${mongo.getHost()}:${mongo.getMappedPort(27017)}/e2e-${name}`,
     })
   const launchContainer = async (name: ServiceName) => {
-    const container = await new GenericContainer(images.get(name) as string)
+    const image = new GenericContainer(images.get(name) as string)
+    // Every service image runs CMD ["dumb-init", "node", "dist/app.js"]
+    if (options.traceGcServices?.includes(name)) {
+      image.withCommand(['dumb-init', 'node', '--trace-gc', 'dist/app.js'])
+    }
+    const container = await image
       .withNetwork(network)
       .withNetworkAliases(name)
       .withEnvironment(containerEnv(name))
