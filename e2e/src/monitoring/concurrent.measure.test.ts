@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -158,6 +158,24 @@ function overlap(intervals: Array<{ start: number; end: number; weight: number }
 // how much of the bound the loads open at once held. A line is written when the load's contexts are
 // in; the load holds its weight from its first fetch to the end of its passes' computation, a little
 // longer than the line's duration.
+// Every seeded work center runs the same shifts, so a current-shift load weighs, per work center, the
+// time from the current shift's start to its `to`, now floored to 30 s when its request came, inside
+// the scenario: from shortly after the shift's start (the seed measures 4 hours in) to well under its
+// 8 hours. Its weight is rounded to 0.01 on the line. The other ranges weigh otherwise per work center:
+// the previous shift a whole 8 hours, today the hours since plant midnight, the long ranges days.
+const DAY_MS = 24 * 60 * 60_000
+const isCurrentShiftLoad = (l: LogLine, from: number, to: number) => {
+  const perWorkCenter = (l.workCenterDays as number) / (l.workCenters as number)
+  const rounding = 0.005 / (l.workCenters as number)
+  return (
+    perWorkCenter >= (from - 30_000 - shiftStartMs) / DAY_MS - rounding &&
+    perWorkCenter <= (to - shiftStartMs) / DAY_MS + rounding
+  )
+}
+
+// The current shift's start, from the seed
+let shiftStartMs = 0
+
 async function loadsBetween(from: number, to: number) {
   const lines = (await readPerformanceLog('oee.loaded', new Date(from))).filter(
     l => Date.parse(l.timestamp) <= to,
@@ -170,9 +188,7 @@ async function loadsBetween(from: number, to: number) {
       durationMs: l.durationMs as number,
       workCenters: l.workCenters as number,
       workCenterDays: l.workCenterDays as number,
-      // The only current-shift load the scenarios send is the Live floor's, over its 400 work
-      // centers; the charts load every work center of the plant
-      currentShift: l.workCenters === LARGEST && LARGEST !== PLANT,
+      currentShift: isCurrentShiftLoad(l, from, to),
       heapStartMb: heap.start,
       heapLoadedMb: heap.loaded,
       start: end - (l.durationMs as number),
@@ -197,29 +213,19 @@ async function loadsBetween(from: number, to: number) {
 
 // Performance's full garbage collections in the scenario, from its --trace-gc lines
 // (traceGcServices): the heap before and after each, in MB. A trace line carries the time since the
-// process started, not the clock, so each is placed at the log line before it.
+// process started, not the clock, so the scenario's lines are those written to the log between its
+// start and its end: the log's length then.
 const FULL_GC = /Mark-Compact.*? ([\d.]+) \(([\d.]+)\) -> ([\d.]+) \(([\d.]+)\) MB/
 
-async function fullGcsBetween(from: number, to: number) {
-  const log = await readFile(resolve(inject('logDir'), 'performance.log'), 'utf8')
-  let at = 0
-  const gcs: Array<{ after: string; beforeMb: number; afterMb: number }> = []
-  for (const line of log.split('\n')) {
-    try {
-      at = Date.parse((JSON.parse(line) as LogLine).timestamp)
-      continue
-    } catch {
-      // Not a JSON log line
-    }
+const performanceLog = () => resolve(inject('logDir'), 'performance.log')
+const performanceLogLength = async () => (await stat(performanceLog())).size
+
+async function fullGcsBetween(fromByte: number, toByte: number) {
+  const log = (await readFile(performanceLog())).subarray(fromByte, toByte).toString('utf8')
+  const gcs = log.split('\n').flatMap(line => {
     const gc = FULL_GC.exec(line)
-    if (gc && at >= from && at <= to) {
-      gcs.push({
-        after: new Date(at).toISOString(),
-        beforeMb: Number(gc[1]),
-        afterMb: Number(gc[3]),
-      })
-    }
-  }
+    return gc ? [{ beforeMb: Number(gc[1]), afterMb: Number(gc[3]) }] : []
+  })
   return {
     count: gcs.length,
     peakAfterMb: Math.max(0, ...gcs.map(g => g.afterMb)),
@@ -276,6 +282,8 @@ type Outcome = {
   downstreamMaxMs?: Record<string, number>
   eventLoopDelayMaxMs?: number
   value?: unknown
+  // The Overview's four requests, each with its own figures
+  overview?: unknown
 }
 
 // One request, its time on the client and its own monitoring.read line; a failed request is
@@ -422,6 +430,7 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
   beforeAll(async () => {
     admin = (await loginAsAdmin()).api
     history = await seedHistory(admin, PLANT)
+    shiftStartMs = history.shiftStart.getTime()
     results.seed = {
       now: history.now.toISOString(),
       shiftStart: history.shiftStart.toISOString(),
@@ -478,15 +487,19 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
 
   async function scenario(name: string, requests: () => Promise<Outcome[]>) {
     await coldStart()
+    // The warm-up's lines land first
+    await sleep(2000)
+    const fromByte = await performanceLogLength()
     const from = Date.now()
     const outcomes = await requests()
     const to = Date.now()
     // The services write their logs to a pipe: let the last lines land
     await sleep(2000)
+    const toByte = await performanceLogLength()
     const figures = {
       outcomes: outcomes.map(withoutValue),
       performanceLoads: await loadsBetween(from, to),
-      performanceFullGcs: await fullGcsBetween(from, to),
+      performanceFullGcs: await fullGcsBetween(fromByte, toByte),
       productionCalls: await productionCallsBetween(from, to),
       memory: {
         performance: await memoryOf('performance'),
@@ -549,8 +562,26 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
     30 * 60_000,
   )
 
-  // Two last30Days from two windows, and with the second a last7Days, the Live floor at 400 and
-  // the Overview's chart switched to today, a history load, for the owner to see whether it waits
+  // The Overview's four requests as it sends them on load (its plant card included), recorded as one
+  // outcome with each request's figures; a failed one is recorded, not thrown
+  const overviewLoad = async (): Promise<Outcome> => {
+    const sentAt = Date.now()
+    const base = {
+      name: 'overview',
+      sentAt: new Date(sentAt).toISOString(),
+      window: windowOf(sentAt),
+    }
+    try {
+      const overview = await loadOverview(floor400())
+      return { ...base, clientMs: overview.totalMs, ok: true, overview }
+    } catch (error) {
+      return { ...base, clientMs: Date.now() - sentAt, ok: false, error: String(error) }
+    }
+  }
+
+  // Two last30Days from two windows, and with the second a last7Days, the Live floor at 400, the
+  // Overview's own requests and its chart switched to today (a history load), for the owner to see
+  // whether the Overview waits behind long loads
   const mixed = async () => {
     await beforeBoundary(3000)
     const one = chart30('last30Days 1')
@@ -560,6 +591,7 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
       chart30('last30Days 2'),
       send('last7Days', chartOf(floor400(), 'last7Days')),
       send('live floor 400', workCentersOf(floor400(), `include=${LIVE_FLOOR}`)),
+      overviewLoad(),
       send('overview chart today', chartOf(floor400(), 'today')),
     ])
   }

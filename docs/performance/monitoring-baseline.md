@@ -558,7 +558,7 @@ operators section through performance, with performance's names cache dropped be
 - **The user deadline is not resized here.** Twice the slowest names call would be 64.4 s, which would still stop a
   hung call before undici's 300 s. User-service did not answer the names call for its first 32 s, nor `/health/live`
   for 55 s, so no deadline makes the operators section available for that part of the burst. From 32 s to 55 s,
-  though, the 31 names calls took 518 to 834 ms, so a deadline near 2 s would have answered the operators section for
+  though, the 32 names calls took 518 to 834 ms, so a deadline near 2 s would have answered the operators section for
   the burst's last 23 s or so; the 190 ms one did not. The 190 ms deadline stays for now, and the operators section
   answers `monitoring.section_unavailable` until the logins have cleared. The owner moved password checks off
   user-service's event loop to a session of its own (N2); the user deadline is resized after that fix, in that
