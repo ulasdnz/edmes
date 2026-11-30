@@ -27,6 +27,7 @@ import * as productionClient from '../../lib/internal-api/production.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
+import * as passCache from '../oee/pass.cache.js'
 import { PerformanceRuntimePolicy } from '../policy/policy.model.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import {
@@ -638,6 +639,23 @@ describe('GET /monitoring/plant: edge cases', () => {
       },
     ])
     expect(data.states).toMatchObject({ running: 2 })
+  })
+
+  it("[HIGH] the current shift's passes load in the current shift's lane and the previous shift's as history (owner, 2026-11-30)", async () => {
+    const wc = workCenter({ previous: NIGHT })
+    job(wc, local('06:00'), null)
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    await plant()
+
+    const lanes = passes.mock.calls.map(([requests, , load]) => [requests[0]?.from, load])
+    expect(lanes).toEqual(
+      expect.arrayContaining([
+        [local('06:00'), 'currentShift'],
+        [local('22:00', '2026-11-22'), 'history'],
+      ]),
+    )
+    expect(lanes).toHaveLength(2)
   })
 
   it('[Ruling 27] only the previous-shift passes failing → previous null with the oee error, current present', async () => {

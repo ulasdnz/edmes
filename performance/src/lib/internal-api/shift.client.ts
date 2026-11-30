@@ -32,6 +32,25 @@ interface RawWorkCenterShifts {
 
 const MAX_TTL_SECONDS = 300
 
+// The current shift of every work center this process has read one for, until it ends. The pass
+// loads' reserve for the current shift sums them (pass.cache.ts).
+const knownCurrent = new Map<string, ShiftOccurrence>()
+
+// The current shifts read so far that have not ended at `at`; the ended ones are dropped
+export function currentShiftsKnown(at: Date): ShiftOccurrence[] {
+  const known: ShiftOccurrence[] = []
+  for (const [id, shift] of knownCurrent) {
+    if (shift.endsAt.getTime() <= at.getTime()) knownCurrent.delete(id)
+    else known.push(shift)
+  }
+  return known
+}
+
+// Tests start from a process that has read none
+export function forgetCurrentShifts(): void {
+  knownCurrent.clear()
+}
+
 const shiftKey = (workCenterId: string) => `shift:v1:${workCenterId}`
 
 const toOccurrence = (raw: RawShiftOccurrence): ShiftOccurrence => ({
@@ -56,7 +75,8 @@ const covers = (raw: RawWorkCenterShifts, at: Date): boolean =>
  * The current and previous shift of many work centers at `at`. An answer with a current shift is
  * cached under `shift:v1:{id}` until the shift ends, at most 300 s; one without is not cached,
  * because nothing says when it stops being true. Ids not cached go in calls of at most 200, sent in
- * parallel; one failed call fails the whole one.
+ * parallel; one failed call fails the whole one. Each current shift read is kept for
+ * currentShiftsKnown until it ends.
  */
 export async function getShifts(
   ids: string[],
@@ -96,6 +116,10 @@ export async function getShifts(
       }),
     ),
   )
+  for (const [id, shifts] of Object.entries(result)) {
+    if (shifts.current) knownCurrent.set(id, shifts.current)
+    else knownCurrent.delete(id)
+  }
   return result
 }
 

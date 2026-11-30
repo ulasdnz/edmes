@@ -1420,7 +1420,7 @@ describe('GET /monitoring/work-centers: cost', () => {
     expect(series.result.total.oee.ratio).toBe((rowOf(res.body, wc).oee as { oee: number }).oee)
   })
 
-  it('oeePrevious uses a full pass over the previous shift with no buckets and reads only its summary part', async () => {
+  it('oeePrevious uses a full pass over the previous shift with no buckets and reads only its summary part, loaded as history', async () => {
     const wc = workCenter({ previous: NIGHT })
     const passes = vi.spyOn(passCache, 'getPasses')
 
@@ -1439,7 +1439,18 @@ describe('GET /monitoring/work-centers: cost', () => {
         },
       ],
       ['summary'],
+      'history',
     ])
+  })
+
+  it("[HIGH] the Live floor's current-shift passes load in the current shift's lane (owner, 2026-11-30)", async () => {
+    const wc = workCenter()
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    await get(caller({ workCenterIds: [wc] }), { include: 'oee' })
+
+    expect(passes).toHaveBeenCalledOnce()
+    expect(passes.mock.calls[0]?.[2]).toBe('currentShift')
   })
 })
 

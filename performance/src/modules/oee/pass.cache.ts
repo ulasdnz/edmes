@@ -1,3 +1,4 @@
+import { currentShiftsKnown } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { redisClient } from '../../lib/redis.js'
 import { countCache, countPass } from '../../lib/request-metrics.js'
@@ -132,57 +133,109 @@ async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<voi
  * a plant whose history is denser holds more per work center-day and needs the bound measured again.
  * Today over a plant of 460 (460 work center-days at most) and the last 7 days (about 3,040) stay one
  * load. Tests shorten it.
+ *
+ * Part of the bound is the current shift's lane (owner, 2026-11-30). History loads (every range but
+ * the current shift: the previous shift, today, yesterday, the last 7 and 30 days, GET /oee and
+ * /oee/series) hold together at most the bound less the reserve; current-shift loads (the Live floor,
+ * the plant's current figures, the chart's current shift) may use any room, the reserve included, and
+ * never wait behind history. The reserve is what a current-shift load over the plant weighs at its
+ * shift's end: the sum, in days, of the lengths of the current shifts the service has read
+ * (currentShiftReserve), which every current-shift reader reads before its passes; the Overview's
+ * plant card and the chart's current shift read every active physical work center's. So the Live
+ * floor finds room however long the charts being loaded are, and history chunks are cut to what
+ * history may hold, at the price of more chunks. After a restart, or as a shift changes, the reserve
+ * holds only the work centers read since; a current-shift load asking for more may wait for one
+ * history chunk, once.
  */
 export const passLoadLimits = { workCenterDays: 3800 }
 
-// The weight of the loads holding contexts now, and the loads waiting for theirs to fit, in arrival
-// order. A load fits when the sum stays within the bound, or when nothing else holds any: a request
-// heavier than the bound alone still runs, alone.
-const held = { weight: 0, loads: 0 }
-const waiting: Array<{ weight: number; start: () => void }> = []
+// The loads a pass load belongs to: the current shift's lane, or history
+export type PassLoad = 'currentShift' | 'history'
 
-const fits = (weight: number): boolean =>
-  held.loads === 0 || held.weight + weight <= passLoadLimits.workCenterDays
+const DAY_MS = 24 * 60 * 60 * 1000
 
+// The reserve: the lengths, in days, of the current shifts this process has read and that have not
+// ended, summed. Nothing is read for it: it costs a sum over the work centers.
+const currentShiftReserve = (at: Date): number =>
+  currentShiftsKnown(at).reduce(
+    (days, shift) => days + (shift.endsAt.getTime() - shift.startedAt.getTime()) / DAY_MS,
+    0,
+  )
+
+// The weight held now, all of it and history's, and the loads waiting for theirs to fit, each lane
+// in arrival order. A load fits when the total stays within the bound and, for history, history's
+// share within its budget (the bound less the reserve), or when nothing else holds any: a request
+// heavier than that alone still runs, alone.
+const held = { weight: 0, loads: 0, history: 0, historyLoads: 0 }
+type Waiter = { weight: number; budget: number; start: () => void }
+const waiting: Record<PassLoad, Waiter[]> = { currentShift: [], history: [] }
+
+const fits = (load: PassLoad, weight: number, budget: number): boolean =>
+  held.loads === 0 ||
+  (held.weight + weight <= passLoadLimits.workCenterDays &&
+    (load === 'currentShift' || held.history + weight <= budget))
+
+function take(load: PassLoad, weight: number): void {
+  held.weight += weight
+  held.loads += 1
+  if (load === 'history') {
+    held.history += weight
+    held.historyLoads += 1
+  }
+}
+
+// Current-shift loads first; history starts only when no current-shift load waits, so it never
+// takes the room one waits for
 function startWaiting(): void {
-  for (let next = waiting[0]; next && fits(next.weight); next = waiting[0]) {
-    waiting.shift()
-    held.weight += next.weight
-    held.loads += 1
-    next.start()
+  for (const load of ['currentShift', 'history'] as const) {
+    const queue = waiting[load]
+    for (let next = queue[0]; next && fits(load, next.weight, next.budget); next = queue[0]) {
+      queue.shift()
+      take(load, next.weight)
+      next.start()
+    }
+    if (queue.length > 0) return
   }
 }
 
 // Holds a load's weight while it runs, from before its first fetch until its contexts are released,
-// success or failure. A load waits behind every load that arrived before it, so a heavy one is never
-// passed over. Each chunk is a load of its own and releases its weight before the next chunk asks, so
-// nothing waits for weight while it holds some.
-async function withLoadWeight<T>(weight: number, run: () => Promise<T>): Promise<T> {
-  if (waiting.length === 0 && fits(weight)) {
-    held.weight += weight
-    held.loads += 1
-  } else {
-    await new Promise<void>(start => waiting.push({ weight, start }))
-  }
+// success or failure. A load waits behind every load of its lane that arrived before it, so a heavy
+// one is never passed over, and a history load also behind every waiting current-shift load. Each
+// chunk is a load of its own and releases its weight before the next chunk asks, so nothing waits
+// for weight while it holds some.
+async function withLoadWeight<T>(
+  load: PassLoad,
+  weight: number,
+  budget: number,
+  run: () => Promise<T>,
+): Promise<T> {
+  const ahead = waiting.currentShift.length + (load === 'history' ? waiting.history.length : 0)
+  if (ahead === 0 && fits(load, weight, budget)) take(load, weight)
+  else await new Promise<void>(start => waiting[load].push({ weight, budget, start }))
   try {
     return await run()
   } finally {
     held.weight -= weight
     held.loads -= 1
+    if (load === 'history') {
+      held.history -= weight
+      held.historyLoads -= 1
+    }
     if (held.loads === 0) held.weight = 0
+    if (held.historyLoads === 0) held.history = 0
     startWaiting()
   }
 }
 
-// The requests in their order, cut into chunks no heavier than the bound; a request heavier than the
-// bound alone makes a chunk of its own
-function chunksOf(requests: PassRequest[]): PassRequest[][] {
+// The requests in their order, cut into chunks no heavier than the limit; a request heavier than the
+// limit alone makes a chunk of its own
+function chunksOf(requests: PassRequest[], limit: number): PassRequest[][] {
   const chunks: PassRequest[][] = []
   let chunk: PassRequest[] = []
   let weight = 0
   for (const request of requests) {
     const w = workCenterDaysOf(request)
-    if (chunk.length > 0 && weight + w > passLoadLimits.workCenterDays) {
+    if (chunk.length > 0 && weight + w > limit) {
       chunks.push(chunk)
       chunk = []
       weight = 0
@@ -202,11 +255,13 @@ function chunksOf(requests: PassRequest[]): PassRequest[][] {
 async function computeChunk(
   chunk: PassRequest[],
   computed: Computed,
+  load: PassLoad,
+  budget: number,
 ): Promise<{ error: unknown } | undefined> {
   const passes: Array<[PassRequest, PassResult]> = []
   let outage: { error: unknown } | undefined
   const weight = chunk.reduce((sum, r) => sum + workCenterDaysOf(r), 0)
-  await withLoadWeight(weight, async () => {
+  await withLoadWeight(load, weight, budget, async () => {
     try {
       const contexts = await loadContexts(chunk)
       for (const request of chunk) {
@@ -233,18 +288,21 @@ async function computeChunk(
 }
 
 // The passes in chunks of measured weight, one after the other: a short range is one load, so its
-// downstream calls are what they were. Between chunks the event loop serves what waits: run-mode
-// samples, stop writes, other requests, readiness checks. After a chunk's outage the chunks not yet
-// started never load: their passes fail with the same outage, so the read answers once the failed
-// call's deadline has passed and sends the struggling service nothing more. The reads that come in
-// chunks, the long chart ranges and GET /oee over long periods, fail whole on any outage anyway
-// (Ruling 32); a Live floor's current shift stays one chunk.
-async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
+// downstream calls are what they were. A history load is cut to what history may hold, the bound
+// less the reserve as it starts. Between chunks the event loop serves what waits: run-mode samples, stop writes,
+// other requests, readiness checks. After a chunk's outage the chunks not yet started never load:
+// their passes fail with the same outage, so the read answers once the failed call's deadline has
+// passed and sends the struggling service nothing more. The reads that come in chunks, the long
+// chart ranges and GET /oee over long periods, fail whole on any outage anyway (Ruling 32); a Live
+// floor's current shift stays one chunk.
+async function loadAndCompute(requests: PassRequest[], load: PassLoad): Promise<Computed> {
   const computed: Computed = new Map()
-  const chunks = chunksOf(requests)
+  const budget =
+    passLoadLimits.workCenterDays - (load === 'history' ? currentShiftReserve(new Date()) : 0)
+  const chunks = chunksOf(requests, budget)
   for (const [n, chunk] of chunks.entries()) {
     if (n > 0) await new Promise(setImmediate)
-    const outage = await computeChunk(chunk, computed)
+    const outage = await computeChunk(chunk, computed, load, budget)
     if (outage) {
       for (const request of chunks.slice(n + 1).flat()) {
         computed.set(request, { ok: false, error: outage.error, outage: true })
@@ -258,9 +316,9 @@ async function loadAndCompute(requests: PassRequest[]): Promise<Computed> {
 // Starts the passes and holds each in the in-flight map, from before the load's first await until
 // its parts are written or it failed. Requests reach here only for keys not in flight. The entries
 // leave in the load's own chain, so every promise it makes is one a caller awaits.
-function startPasses(requests: PassRequest[]): Map<string, Promise<Settled>> {
+function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promise<Settled>> {
   const keys = requests.map(passKey)
-  const load = loadAndCompute(requests).finally(() => {
+  const load = loadAndCompute(requests, kind).finally(() => {
     for (const key of keys) inflight.delete(key)
   })
   const started = new Map<string, Promise<Settled>>()
@@ -278,7 +336,9 @@ function startPasses(requests: PassRequest[]): Map<string, Promise<Settled>> {
  * 2. a pass another request is computing is waited for;
  * 3. the rest are loaded and computed in chunks no heavier than passLoadLimits, one loadContexts call
  *    a chunk; a short range is one chunk; a chunk waits, in arrival order, until it fits within
- *    passLoadLimits beside the chunks of every other load holding contexts in the process;
+ *    passLoadLimits beside the chunks of every other load holding contexts in the process, a
+ *    history load (`load`, the default) within the bound less the current shift's reserve and
+ *    behind any current-shift load that waits;
  * 4. all four parts of each chunk's computed passes are written with one pipeline as the chunk ends,
  *    30 s for a live period and 60 s for a closed one;
  * 5. countPass gets the number computed.
@@ -288,6 +348,7 @@ function startPasses(requests: PassRequest[]): Map<string, Promise<Settled>> {
 export async function getPasses(
   requests: PassRequest[],
   parts: PassPart[],
+  load: PassLoad = 'history',
 ): Promise<Map<PassRequest, PassOutcome>> {
   const byKey = new Map<string, PassRequest[]>()
   for (const request of requests) {
@@ -311,7 +372,7 @@ export async function getPasses(
     else missing.push(byKey.get(key)?.[0] as PassRequest)
   }
   if (missing.length > 0) {
-    for (const [key, pass] of startPasses(missing)) pending.set(key, pass)
+    for (const [key, pass] of startPasses(missing, load)) pending.set(key, pass)
   }
 
   const outcomes = new Map<string, PassOutcome>(

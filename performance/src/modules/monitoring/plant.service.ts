@@ -6,7 +6,7 @@ import { getShifts } from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type { PassRequest, PassSummary } from '../oee/oee.compute.js'
-import { getPasses, type PassOutcome } from '../oee/pass.cache.js'
+import { getPasses, type PassLoad, type PassOutcome } from '../oee/pass.cache.js'
 import { type Exclusion, excludedOf, logFailure } from './failure-log.js'
 import { floorToHalfMinute, type MonitoringRange, resolveRange } from './range.js'
 import { deriveState, type StateValue } from './state.js'
@@ -146,8 +146,9 @@ function mergeExcluded(into: Exclusion[], more: Exclusion[]) {
   }
 }
 
-const passesOf = (requests: PassRequest[]) =>
-  requests.length > 0 ? getPasses(requests, ['summary']) : Promise.resolve(new Map())
+// The current shift's passes load in its own lane, the previous shift's as history
+const passesOf = (requests: PassRequest[], load: PassLoad) =>
+  requests.length > 0 ? getPasses(requests, ['summary'], load) : Promise.resolve(new Map())
 
 // What a part answers: its value, the work centers it left out, and the cause of a failure inside it
 // that left the value standing
@@ -205,8 +206,8 @@ export async function readPlant(): Promise<{
       }
 
       const [currentOutcomes, previousOutcomes] = await Promise.all([
-        passesOf(current),
-        passesOf(previous),
+        passesOf(current, 'currentShift'),
+        passesOf(previous, 'history'),
       ])
       const currentPasses = summariesOf(current, currentOutcomes)
       const excluded: Exclusion[] = []

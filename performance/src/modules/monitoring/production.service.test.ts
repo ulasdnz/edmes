@@ -28,6 +28,7 @@ import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
 import * as oeeLoad from '../oee/oee.load.js'
+import * as passCache from '../oee/pass.cache.js'
 import { passLoadLimits } from '../oee/pass.cache.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { UnplannedStop } from '../unplanned-stop/unplanned-stop.model.js'
@@ -600,6 +601,20 @@ describe('GET /monitoring/production: edge cases', () => {
     const pcs = seriesOf(await answer('currentShift'), 'pcs')
 
     expect(pcs.totals.plan).toBe(IDEAL * 282)
+  })
+
+  it.each([
+    ['currentShift', 'currentShift'],
+    ['today', 'history'],
+    ['last30Days', 'history'],
+  ])('[HIGH] range=%s loads its passes in the %s lane (owner, 2026-11-30)', async (range, load) => {
+    running()
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    await answer(range)
+
+    expect(passes).toHaveBeenCalledOnce()
+    expect(passes.mock.calls[0]?.[2]).toBe(load)
   })
 
   it('[HIGH] the production passes make no unplanned-stop query', async () => {

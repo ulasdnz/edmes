@@ -21,13 +21,14 @@ const { redis } = await vi.hoisted(async () => {
 
 import { CustomError } from '@mes/core'
 import { Redis } from 'ioredis'
+import { forgetCurrentShifts, getShifts } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import * as requestMetrics from '../../lib/request-metrics.js'
 import { withRequestMetrics } from '../../lib/request-metrics.js'
 import { resolveRange } from '../monitoring/range.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
-import { countBased, type Floor, oid, rawJob, stubFloor } from './_test-floor.js'
+import { countBased, type Floor, occurrence, oid, rawJob, stubFloor } from './_test-floor.js'
 import type { OeeContext, PassRequest } from './oee.compute.js'
 import * as oeeLoad from './oee.load.js'
 import {
@@ -100,6 +101,8 @@ beforeEach(async () => {
 afterEach(() => {
   passTtlSeconds.live = 30
   passTtlSeconds.closed = 60
+  // Each test's floor has its own shifts: the reserve starts from none read
+  forgetCurrentShifts()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -808,5 +811,172 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
     await Promise.all([first, second])
 
     expect(events).toEqual(['start A1', 'end A1', 'start B', 'end B', 'start A', 'end A'])
+  })
+
+  describe("the current shift's lane (owner, 2026-11-30)", () => {
+    // Four work centers with a 6-hour shift now, read as the Live floor reads them: the plant's
+    // current-shift load at its shift's end weighs 4 × 0.25 = 1 work center-day, the reserve. With a
+    // bound of 3, history may hold 2.
+    beforeEach(async () => {
+      passLoadLimits.workCenterDays = 3
+      const now = Date.now()
+      const ids = Array.from({ length: 4 }, oid)
+      for (const id of ids) {
+        floor.workCenters.set(id, {
+          snapshot: countBased(id),
+          jobs: [],
+          shifts: {
+            current: occurrence(new Date(now - 3 * 3_600_000), new Date(now + 3 * 3_600_000)),
+            previous: null,
+          },
+        })
+      }
+      await getShifts(ids, new Date(now))
+    })
+
+    // Current-shift requests measured 6 hours in: a quarter of a work center-day each
+    const shiftRequests = (n: number) =>
+      seed(n).map(id => shiftRequest(id, { to: at('12:00'), end: at('12:00') }))
+
+    const starts = (events: string[]) => events.filter(e => e.startsWith('start'))
+
+    it('[HIGH] a current-shift load arriving while history holds all it may hold runs at once', async () => {
+      const a = dayRequests(2)
+      const c = dayRequests(1)
+      const b = shiftRequests(2)
+      const { events, letGo } = watchLoads(
+        named([
+          ['A', a],
+          ['C', c],
+          ['B', b],
+        ]),
+        new Set(['A1']),
+      )
+
+      const first = getPasses(a, PARTS)
+      await vi.waitFor(() => expect(events).toEqual(['start A1']))
+      const history = getPasses(c, PARTS)
+      await settle()
+      // History holds its 2: C waits
+      expect(events).toEqual(['start A1'])
+      const answer = await getPasses(b, PARTS, 'currentShift')
+
+      expect(events).toEqual(['start A1', 'start B', 'end B'])
+      expect([...answer.values()].every(o => o.ok)).toBe(true)
+      await letGo('A1')
+      await Promise.all([first, history])
+      expect(events.slice(3)).toEqual(['end A1', 'start C', 'end C'])
+    })
+
+    it('[HIGH] a current-shift load arriving behind queued history loads runs before them', async () => {
+      const a = dayRequests(2)
+      const l = shiftRequests(4)
+      const c = dayRequests(1)
+      const b = shiftRequests(2)
+      const { events, letGo } = watchLoads(
+        named([
+          ['A', a],
+          ['L', l],
+          ['C', c],
+          ['B', b],
+        ]),
+        new Set(['A1', 'L1']),
+      )
+
+      const loads = [getPasses(a, PARTS)]
+      await vi.waitFor(() => expect(events).toEqual(['start A1']))
+      loads.push(getPasses(l, PARTS, 'currentShift'))
+      await vi.waitFor(() => expect(events).toEqual(['start A1', 'start L1']))
+      // The bound is full: C, then B, wait
+      loads.push(getPasses(c, PARTS))
+      await settle()
+      loads.push(getPasses(b, PARTS, 'currentShift'))
+      await settle()
+      expect(events).toEqual(['start A1', 'start L1'])
+
+      await letGo('A1')
+      await vi.waitFor(() => expect(starts(events)).toHaveLength(4))
+      await letGo('L1')
+      await Promise.all(loads)
+
+      expect(starts(events)).toEqual(['start A1', 'start L1', 'start B', 'start C'])
+    })
+
+    it('[HIGH] history together never holds more than the bound less the reserve, and all loads never more than the bound', async () => {
+      const h1 = dayRequests(5)
+      const h2 = dayRequests(2)
+      const l = shiftRequests(4)
+      const lane = new Set(l.map(r => r.workCenterId))
+      const load = oeeLoad.loadContexts
+      const holding = { history: 0, total: 0 }
+      const most = { history: 0, total: 0 }
+      const sizes: number[] = []
+      vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+        const weight = chunk.reduce((sum, r) => sum + oeeLoad.workCenterDaysOf(r), 0)
+        const history = !lane.has(chunk[0]?.workCenterId as string)
+        if (history) sizes.push(weight)
+        holding.total += weight
+        if (history) holding.history += weight
+        most.total = Math.max(most.total, holding.total)
+        most.history = Math.max(most.history, holding.history)
+        try {
+          // Long enough for every load that could run beside this one to start
+          await new Promise(resolve => setTimeout(resolve, 50))
+          return await load(chunk, options)
+        } finally {
+          holding.total -= weight
+          if (history) holding.history -= weight
+        }
+      })
+
+      await Promise.all([
+        getPasses(h1, PARTS),
+        getPasses(h2, PARTS),
+        getPasses(l, PARTS, 'currentShift'),
+      ])
+
+      // h1 in chunks of at most 2, h2 in one
+      expect([...sizes].sort()).toEqual([1, 2, 2, 2])
+      expect(most.history).toBeLessThanOrEqual(2)
+      expect(most.total).toBeLessThanOrEqual(3)
+    })
+
+    it('[HIGH] a failed current-shift load releases its weight: the current-shift load waiting behind it runs, before the history load that waited longer', async () => {
+      const a = dayRequests(2)
+      const l = shiftRequests(4)
+      const c = dayRequests(1)
+      const b = shiftRequests(2)
+      const { events, letGo } = watchLoads(
+        named([
+          ['A', a],
+          ['L', l],
+          ['C', c],
+          ['B', b],
+        ]),
+        new Set(['A1', 'L1']),
+        new Set(['L1']),
+      )
+
+      const loads = [getPasses(a, PARTS)]
+      await vi.waitFor(() => expect(events).toEqual(['start A1']))
+      const failing = getPasses(l, PARTS, 'currentShift')
+      await vi.waitFor(() => expect(events).toEqual(['start A1', 'start L1']))
+      loads.push(getPasses(c, PARTS))
+      await settle()
+      loads.push(getPasses(b, PARTS, 'currentShift'))
+      await settle()
+      expect(events).toEqual(['start A1', 'start L1'])
+
+      await letGo('L1')
+      const failed = await failing
+      await vi.waitFor(() => expect(events).toContain('end B'))
+      // B took the room L1 left; C still waits for history's room
+      expect(starts(events)).toEqual(['start A1', 'start L1', 'start B'])
+      expect([...failed.values()].every(o => !o.ok && o.outage)).toBe(true)
+
+      await letGo('A1')
+      await Promise.all(loads)
+      expect(starts(events)).toEqual(['start A1', 'start L1', 'start B', 'start C'])
+    })
   })
 })
