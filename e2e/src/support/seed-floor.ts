@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { Api, eventually } from './api.js'
 import { publishSamples } from './plc.js'
 
@@ -201,7 +202,10 @@ export async function seedFloor(
 ): Promise<SeededFloor> {
   const now = new Date(Math.floor(Date.now() / MINUTE) * MINUTE)
   const at = (offsetMin: number) => new Date(now.getTime() + offsetMin * MINUTE)
-  const run = `${now.getTime().toString(36)}-${workCenters}`.toUpperCase()
+  // Unique per call: two floors of one size seeded within the same minute would otherwise ask for the
+  // same shift and reason names, which the services refuse
+  const run =
+    `${now.getTime().toString(36)}-${workCenters}-${randomUUID().slice(0, 4)}`.toUpperCase()
 
   const me = await api.get<{ _id: string }>('user', '/api/v1/users/me')
   const createdShifts = await Promise.all(
