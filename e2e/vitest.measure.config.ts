@@ -11,6 +11,8 @@ export default defineConfig({
     globalSetup: ['src/global-setup.ts'],
     provide: {
       containerServices: ['user', 'work-center', 'production', 'telemetry', 'performance'],
+      // concurrent.measure.test.ts counts the batch calls production holds at once
+      httpLogServices: ['production'],
     },
     testTimeout: 60_000,
     // Building the service images can take minutes without Docker's cache

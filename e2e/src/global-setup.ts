@@ -56,6 +56,9 @@ declare module 'vitest' {
     brokerQueueCeiling?: boolean
     brokerLimits?: boolean
     containerServices?: ServiceName[]
+    // Services that log every request they answer with its duration (LOG_LEVEL http), for a
+    // measurement that counts the calls a service holds at once
+    httpLogServices?: ServiceName[]
   }
 }
 
@@ -373,6 +376,7 @@ export default async function setup(project: TestProject) {
       ),
     ),
     ...shared,
+    ...(options.httpLogServices?.includes(name) && { LOG_LEVEL: 'http' }),
     PORT: String(PORTS[name]),
     MONGO_URI: `mongodb://mongodb:27017/e2e-${name}`,
     REDIS_URL: 'redis://redis:6379',
