@@ -29,6 +29,7 @@ import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import { initI18n } from '../../core/loaders/i18n.js'
 import { errorHandler } from '../../core/middleware/error-handler.js'
 import { callDeadlineMs } from '../../lib/internal-api/deadlines.js'
+import { forgetCurrentShifts } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { withRequestMetrics } from '../../lib/request-metrics.js'
@@ -274,6 +275,8 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  // The current shifts the service read in this test do not carry into the next one's reserve
+  forgetCurrentShifts()
 })
 
 // ── Scope and defaults ──────────────────────────────────────────────────────

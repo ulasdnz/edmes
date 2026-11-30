@@ -11,7 +11,12 @@ const { redis } = await vi.hoisted(async () => {
 
 import { closeRedis, initRedis, redisClient } from '../redis.js'
 import { withRequestMetrics } from '../request-metrics.js'
-import { getShiftOccurrences, getShifts } from './shift.client.js'
+import {
+  currentShiftsKnown,
+  forgetCurrentShifts,
+  getShiftOccurrences,
+  getShifts,
+} from './shift.client.js'
 
 const fetchMock = vi.fn()
 
@@ -52,6 +57,40 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  forgetCurrentShifts()
+})
+
+describe('currentShiftsKnown', () => {
+  it('keeps each current shift read until it ends, then drops it', async () => {
+    const [a, b] = [idOf(1), idOf(2)]
+    fetchMock.mockResolvedValue(
+      answer({ [a]: runningShift(3_600_000), [b]: runningShift(3 * 3_600_000) }),
+    )
+    const now = Date.now()
+    await getShifts([a, b], new Date(now))
+
+    expect(currentShiftsKnown(new Date(now))).toHaveLength(2)
+    const later = currentShiftsKnown(new Date(now + 2 * 3_600_000))
+
+    expect(later.map(s => s.endsAt.getTime())).toEqual([now + 3 * 3_600_000])
+    // a's shift was dropped, not only left out of that answer
+    expect(currentShiftsKnown(new Date(now))).toHaveLength(1)
+  })
+
+  it('forgets a work center read again without a current shift', async () => {
+    const id = idOf(1)
+    fetchMock.mockResolvedValueOnce(answer({ [id]: runningShift(3_600_000) }))
+    const now = Date.now()
+    await getShifts([id], new Date(now))
+    expect(currentShiftsKnown(new Date(now))).toHaveLength(1)
+
+    // Its shift was removed from its calendar: read again, it has none now
+    fetchMock.mockResolvedValueOnce(answer({ [id]: { current: null, previous: null } }))
+    await redisClient.flushall()
+    await getShifts([id], new Date(now))
+
+    expect(currentShiftsKnown(new Date(now))).toEqual([])
+  })
 })
 
 describe('getShifts', () => {

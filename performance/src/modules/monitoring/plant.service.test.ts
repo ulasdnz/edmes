@@ -24,6 +24,7 @@ import type { RequestHandler } from 'express'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import { initI18n } from '../../core/loaders/i18n.js'
 import * as productionClient from '../../lib/internal-api/production.client.js'
+import { forgetCurrentShifts } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
@@ -131,6 +132,8 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  // The current shifts the service read in this test do not carry into the next one's reserve
+  forgetCurrentShifts()
 })
 
 // ── Plant OEE ───────────────────────────────────────────────────────────────

@@ -23,6 +23,7 @@ const { redis } = await vi.hoisted(async () => {
 import type { RequestHandler } from 'express'
 import { initI18n } from '../../core/loaders/i18n.js'
 import { callDeadlineMs } from '../../lib/internal-api/deadlines.js'
+import { forgetCurrentShifts } from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
@@ -141,6 +142,8 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  // The current shifts the service read in this test do not carry into the next one's reserve
+  forgetCurrentShifts()
 })
 
 // ── Units and totals ────────────────────────────────────────────────────────
