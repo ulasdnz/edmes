@@ -63,16 +63,16 @@ afterEach(() => {
 describe('currentShiftsKnown', () => {
   it('keeps each current shift read until it ends, then drops it', async () => {
     const [a, b] = [idOf(1), idOf(2)]
-    fetchMock.mockResolvedValue(
-      answer({ [a]: runningShift(3_600_000), [b]: runningShift(3 * 3_600_000) }),
-    )
+    const longer = runningShift(3 * 3_600_000)
+    fetchMock.mockResolvedValue(answer({ [a]: runningShift(3_600_000), [b]: longer }))
     const now = Date.now()
     await getShifts([a, b], new Date(now))
 
     expect(currentShiftsKnown(new Date(now))).toHaveLength(2)
     const later = currentShiftsKnown(new Date(now + 2 * 3_600_000))
 
-    expect(later.map(s => s.endsAt.getTime())).toEqual([now + 3 * 3_600_000])
+    // b's own end, from the answer, not from a second read of the clock
+    expect(later.map(s => s.endsAt.toISOString())).toEqual([longer.current.endsAt])
     // a's shift was dropped, not only left out of that answer
     expect(currentShiftsKnown(new Date(now))).toHaveLength(1)
   })
