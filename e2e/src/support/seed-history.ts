@@ -16,7 +16,7 @@ const DAY = 24 * 60 * MINUTE
 const DAYS = 30
 // Three 8-hour shifts cover the day. The measurement runs 4 hours into the current one, as the
 // earlier measurement did
-const SHIFT = 480 * MINUTE
+export const SHIFT = 480 * MINUTE
 const INTO_SHIFT = 240 * MINUTE
 // Two job orders a shift, each after a 10-minute changeover, in minutes from the shift's start
 const JOBS: Array<[number, number]> = [

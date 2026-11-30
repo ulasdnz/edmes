@@ -25,7 +25,12 @@ import {
   workCentersOf,
 } from '../support/monitoring.js'
 import { type LogLine, readPerformanceLog } from '../support/perf-log.js'
-import { type SeededHistory, seedHistory } from '../support/seed-history.js'
+import { plantClock } from '../support/seed-floor.js'
+import {
+  SHIFT as SEEDED_SHIFT_MS,
+  type SeededHistory,
+  seedHistory,
+} from '../support/seed-history.js'
 import { createRestrictedUser } from '../support/users.js'
 
 // The monitoring API when requests come together, as they run in a plant: the services in
@@ -175,6 +180,29 @@ const isCurrentShiftLoad = (l: LogLine, from: number, to: number) => {
 
 // The current shift's start, from the seed
 let shiftStartMs = 0
+
+// Plant midnight of the plant day `at` falls in (the plant's offset is a whole number of minutes)
+const plantMidnight = (at: number) => {
+  const { hour, minute } = plantClock(new Date(at))
+  return at - (hour * 60 + minute) * 60_000 - (at % 60_000)
+}
+
+// Why isCurrentShiftLoad cannot tell the lanes apart in a scenario from `from` to `to`, or null: the
+// run went past the seeded shift's end, or the shift started within the scenario's span of plant
+// midnight, so `today` and the current shift weigh alike per work center
+function splitProblemOf(from: number, to: number): string | null {
+  const shiftEnd = shiftStartMs + SEEDED_SHIFT_MS
+  if (to >= shiftEnd) {
+    return `the run went past the seeded shift's end, ${new Date(shiftEnd).toISOString()}`
+  }
+  const span = to - from + 30_000
+  for (const midnight of new Set([plantMidnight(from), plantMidnight(to)])) {
+    if (Math.abs(midnight - shiftStartMs) <= span) {
+      return `the seeded shift started ${new Date(shiftStartMs).toISOString()}, within the scenario's ${span} ms of plant midnight ${new Date(midnight).toISOString()}`
+    }
+  }
+  return null
+}
 
 async function loadsBetween(from: number, to: number) {
   const lines = (await readPerformanceLog('oee.loaded', new Date(from))).filter(
@@ -500,6 +528,7 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
       outcomes: outcomes.map(withoutValue),
       performanceLoads: await loadsBetween(from, to),
       performanceFullGcs: await fullGcsBetween(fromByte, toByte),
+      splitProblem: splitProblemOf(from, to),
       productionCalls: await productionCallsBetween(from, to),
       memory: {
         performance: await memoryOf('performance'),
@@ -507,6 +536,8 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
       },
     }
     results[name] = figures
+    // The history and current-shift figures are only as good as the split
+    expect(figures.splitProblem, `${name}: ${figures.splitProblem}`).toBeNull()
     for (const outcome of outcomes)
       expect(outcome.ok, `${outcome.name}: ${outcome.error}`).toBe(true)
     expect(figures.memory.performance.status).toBe('running')
