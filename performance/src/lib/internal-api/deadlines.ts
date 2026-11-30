@@ -5,29 +5,27 @@ import type { DownstreamTarget } from '../request-metrics.js'
  * does, so a hung or overloaded service holds the viewers of a shared load this long instead of
  * undici's 300 s. Sized with the screens open together (owner, 2026-11-30: "Eşzamanlı ölçümle
  * boyutla"; Ruling 52): twice the largest of
- *   (a) the slowest call performance saw in the measurement runs with no call cut (every deadline
- *       lifted to 290,000 ms): the concurrent harness's reference, (a), (b), (c) and (c′) once and
- *       (c) and (c′) twice more, under the compose limits over 30 days of history;
+ *   (a) the slowest call performance saw in the concurrent harness's runs of (c) and (c′) under the
+ *       compose limits over 30 days of history: three with every deadline lifted to 290,000 ms (the
+ *       first with the reference, (a) and (b) too), one at the earlier deadlines and two at these;
  *   (b) the calls cut in the earlier concurrent runs, as lower bounds;
- *   (c) performance's longest event-loop hold in any run on mains power, 4,924 ms (one 30-day chart,
- *       the concurrent re-measure of 2026-11-30): a call in flight during a hold is seen as at
- *       least the hold,
+ *   (c) performance's longest event-loop hold in any run on mains power, 5,214 ms (the production
+ *       chart's last7Days in (c′)): a call in flight during a hold is seen as at least the hold,
  * rounded up to two figures, and never lowered (docs/performance/monitoring-baseline.md, "The call
  * deadlines with the screens open together"):
- * - production: (a) 16,990 ms, the 30-day chart in (c′), so 34,000 ms (was 31,000);
- * - telemetry: (a) 9,904 ms, the 30-day chart in (c′), would give 20,000 ms, under the 21,000 ms
- *   it had from the runs one request at a time, which stays;
- * - work-center: (c) 4,924 ms, above (b) 2,604 ms (last7Days cut in (c)) and (a) 1,912 ms
- *   (last7Days in (c′)), so 9,900 ms (was 2,400);
- * - user: (c) 4,924 ms, above (a) 888 ms (the operators' names) and (b) 367 ms, so 9,900 ms (was
+ * - production: (a) 17,161 ms, the production chart's last7Days in (c′), so 35,000 ms (was 31,000);
+ * - telemetry: (a) 11,884 ms, the same request, so 24,000 ms (was 21,000);
+ * - work-center: (c) 5,214 ms, above (b) 2,604 ms (last7Days cut in (c)) and (a) 1,912 ms
+ *   (last7Days in (c′)), so 11,000 ms (was 2,400);
+ * - user: (c) 5,214 ms, above (a) 888 ms (the operators' names) and (b) 367 ms, so 11,000 ms (was
  *   190). The load of operators logging in at once is added in user-service's own session.
  * Tests shorten them.
  */
 export const callDeadlineMs: Record<DownstreamTarget, number> = {
-  production: 34_000,
-  telemetry: 21_000,
-  'work-center': 9_900,
-  user: 9_900,
+  production: 35_000,
+  telemetry: 24_000,
+  'work-center': 11_000,
+  user: 11_000,
 }
 
 // The call's own deadline, ended earlier by the caller's signal when it has one

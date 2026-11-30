@@ -676,11 +676,11 @@ compose limits).
 - **Why:** the re-measure with the current shift's lane crossed two deadlines when (c)'s requests came together.
   Work-center's 2,400 ms cut `last7Days` and once the Overview's chart at `currentShift`. User's 190 ms cut the
   operators' names once, with no login burst.
-- **The main cause is performance's own event loop.** It held for up to 4,924 ms (one 30-day chart in that run), and
-  a call in flight during a hold is seen as at least the hold, whatever the callee does.
+- **The main cause is performance's own event loop.** It held for up to 5,214 ms in these runs, and a call in flight
+  during a hold is seen as at least the hold, whatever the callee does.
 - **Rule (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Ruling 52):** each deadline is twice the largest of three
   figures, rounded up to two figures, and never lowered:
-  - (a) the slowest call performance saw with no call cut;
+  - (a) the slowest call performance saw in these runs;
   - (b) the calls cut in the earlier concurrent runs, as lower bounds;
   - (c) performance's longest event-loop hold on mains power.
 
@@ -690,26 +690,42 @@ compose limits).
 - `measure-all`: reference, (a), (b), (c) and (c′), with every deadline lifted to 290,000 ms in the copied checkout
   only.
 - `measure-c2` and `measure-c3`: (c) and (c′) twice more, lifted.
+- `prove-1` and `prove-2`: (c) and (c′) at the values the lifted runs gave (production 34,000, telemetry 21,000,
+  work-center 9,900, user 9,900 ms).
+  - In both, no call was cut, no section failed, no service answered a 5xx, and no container exited or restarted.
+  - `prove-2` then showed a slower call and a longer hold than the lifted runs, which raised every value by the rule.
+  - No call in either run came near the value it ran at, so the deadline timers never fired. The higher values
+    change nothing in what these runs measured.
 - No call was cut and no section failed in the lifted runs. The login burst is left out: it is N2's load.
 
-| Service | Old deadline | Slowest call performance saw, lifted runs (a) | Cut earlier (b) | Slowest inside the callee | New deadline, and what set it |
+| Service | Old deadline | Slowest call performance saw (a) | Cut earlier (b) | Slowest inside the callee, performance's calls | New deadline, and what set it |
 |---|---|---|---|---|---|
-| production | 31,000 ms | 16,990 ms (30-day chart, (c′)) | none | 10,507 ms (`job-order-records:batch`) | **34,000 ms**, (a) |
-| telemetry | 21,000 ms | 9,904 ms (30-day chart, (c′)) | none | 9,068 ms (`historian/summaries:batch`) | **21,000 ms**, kept: (a) gives 20,000 |
-| work-center | 2,400 ms | 1,912 ms (`last7Days`, (c′)) | 2,604 ms (`last7Days`, concurrent re-measure (c)) | 666 ms (`shift-occurrences:batch`) | **9,900 ms**, (c) |
-| user | 190 ms | 888 ms (operators' names, a warm-up) | 367 ms | 179 ms | **9,900 ms**, (c) |
+| production | 31,000 ms | 17,161 ms (the production chart's `last7Days`, (c′), `prove-2`) | none | 10,507 ms (`job-order-records:batch`) | **35,000 ms**, (a) |
+| telemetry | 21,000 ms | 11,884 ms (the same request) | none | 11,509 ms (`historian/summaries:batch`, the same (c′)) | **24,000 ms**, (a) |
+| work-center | 2,400 ms | 1,912 ms (`last7Days`, (c′), `measure-c2`) | 2,604 ms (`last7Days`, concurrent re-measure (c)) | 673 ms (`operators/active:batch`) | **11,000 ms**, (c) |
+| user | 190 ms | 888 ms (the operators' names, a warm-up, `measure-c2`) | 367 ms | 7 ms (`users/names:batch`) | **11,000 ms**, (c) |
 
+- **Performance's longest event-loop hold:**
+  - 5,214 ms in `prove-2`'s (c′), the production chart's `last7Days`, which is (c). It is the request in which
+    performance saw production's 17,161 ms and telemetry's 11,884 ms.
+  - 3,735 ms in `red-c`, 3,563 / 3,118 / 2,054 ms in the lifted runs, 2,116 ms in `prove-1`.
+  - 4,924 ms in the earlier mains re-measure.
 - **Production in the earlier re-measure:** its slowest call there was 19,510 ms, uncut. Ruling 52 takes (a) from
   these runs only, so that call does not enter the value.
-- **Performance's longest event-loop hold:**
-  - 3,735 ms in these runs (a 30-day chart in (c′), at the old deadlines);
-  - 3,563 / 3,118 / 2,054 ms in the lifted ones;
-  - 4,924 ms in the earlier mains re-measure, which is (c).
-- **Inside the callees, every call took well under the old work-center and user deadlines.** Work-center answered in
-  at most 666 ms and user in 179 ms. The rest of what performance saw is time spent waiting on its own event loop.
-- **The Live floor at 400, cold, beside the long loads** (lifted runs), against spec section 8's 19,000 ms:
-  - (c): 14,119, 11,508 and 11,375 ms;
-  - (c′): 19,004, 18,310 and 15,335 ms. The first is 4 ms over the budget; the others are within it.
-  - At the old deadlines (`red-c`): 11,703 ms in (c) and 18,572 ms in (c′).
+- **Inside the callees, work-center and user stay fast.**
+  - Work-center answered performance's calls in at most 673 ms, and user's names call in at most 7 ms.
+  - Performance saw them at up to 1,912 and 888 ms. The difference is time spent waiting on its own event loop.
+  - Telemetry itself took up to 11,509 ms, in (c′) while ingesting.
+- **The Live floor at 400, cold, beside the long loads**, against spec section 8's 19,000 ms:
+
+| Run | (c) | (c′) |
+|---|---|---|
+| `red-c`, old deadlines | 11,703 ms | 18,572 ms |
+| `measure-all`, lifted | 14,119 ms | 19,004 ms, 4 ms over the budget |
+| `measure-c2`, lifted | 11,508 ms | 18,310 ms |
+| `measure-c3`, lifted | 11,375 ms | 15,335 ms |
+| `prove-1` | 9,160 ms | 12,727 ms |
+| `prove-2` | 11,708 ms | 12,988 ms |
+
 - **What is still open:** the user value gets the load of operators logging in at once added in user-service's own
   session, after its fix.
