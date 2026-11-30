@@ -814,13 +814,12 @@ describe('realtime client scenarios', () => {
         return attempt === 1 ? 'auth.unavailable' : undefined
       },
     })
-    const { client } = setup(server, { retryDelayMs: 300 })
+    const { client, statuses } = setup(server, { retryDelayMs: 300 })
     client.start()
-    await vi.waitFor(() => expect(client.getStatus()).toBe('unavailable'))
-    await sleep(150)
-    expect(server.handshakes).toHaveLength(1)
     await vi.waitFor(() => expect(client.getStatus()).toBe('live'), { timeout: 3000 })
+    expect(statuses).toEqual(['connecting', 'unavailable', 'live'])
     expect(server.handshakes).toHaveLength(2)
+    // read from the gateway's own clock: how late the test polls cannot move a retry into the window
     expect((attempts[1] ?? 0) - (attempts[0] ?? 0)).toBeGreaterThanOrEqual(300)
   })
 })
