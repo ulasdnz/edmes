@@ -404,7 +404,7 @@ The calls at 10 and 50 are equal; beyond, only batch chunks are added. The long 
 - One unchunked `last30Days` load over 230 work centers (6,843.5 work center-days) raised the performance heap from
   48 MB to 185 MB, 0.0200 MB a work center-day (`final-fix-chunk-heap230`); at 460 such a load ran the service out of
   its heap (run 1). Node gives a process in the 512 MB container a 268.0 MB heap.
-- A load is now cut into chunks of at most 3,800 work center-days (spec section 5), so `last30Days` at 460 is four
+- A load is now cut into chunks of at most 3,800 work center-days (spec section 5), so `last30Days` at 460 is three
   loads of about 3,780 and one of about 2,350; `today` and `last7Days` stay one load. A chunk that started from a clean
   heap took it from 45 MB to 122 to 124 MB; the highest heap seen at a chunk's end, garbage not yet collected included,
   was 140 to 143 MB.
@@ -465,3 +465,97 @@ figure:
 
 The Before figures were measured without limits on the thin seed, so they compare with the earlier "After" tables,
 not with these. The Overview and the chart's ranges have no Before figure and get no budget; their numbers are above.
+
+## Requests at once, under compose limits
+
+Measured on 30 November 2026 with
+`pnpm --filter e2e-tests exec vitest run --config vitest.measure.config.ts monitoring/concurrent`
+(`e2e/src/monitoring/concurrent.measure.test.ts`), on the same harness, plant and history as above (460 work centers,
+30 days; seeded 83,720 job orders, 582,406 unplanned stops, 15.9 M samples). Production logs every request it answers
+in these runs (`httpLogServices`), which gives the batch calls it held at once. The raw numbers are in
+`e2e/logs/<run>/concurrent-measure.json`.
+
+- **Code:** the process-wide load limit (9bcade6): the work center-days of every load holding contexts, summed, stay
+  within the 3,800 of spec section 5, in arrival order.
+- **Conditions:** the machine ran on battery throughout (charge 55 % to 35 %) and was about 2.2 times slower than in
+  A2 to A4: one cold `last30Days` alone took 120.4 s here against 52.6 to 54.0 s there. Durations compare within this
+  run, not with the tables above.
+- **Scenarios:** every request starts cold (five-minute caches filled, passes dropped). Two `last30Days` requests are
+  sent 3 s before and 1 s after a 30-second boundary, so they share no pass; a third goes 1 s after the next boundary.
+  (c) sends the second `last30Days`, a `last7Days` and the Live floor at 400 together. (c′) repeats (c) while 50
+  machines publish 10 tags a second each at QoS 1 (500 messages a second, the capacity suite's load model) to tags
+  bound to no work center, so the plant stays 460; telemetry stored every second of the first counter.
+
+| Scenario | Durations | Load weight held at once, max | Performance heap at a load's start / end, max | Performance peak RSS | Production peak RSS / calls in flight | Exits |
+|---|---|---|---|---|---|---|
+| Reference: one `last30Days` | 120.4 s | 3,797 | 131 / 126 MB | 248 MB | 198 MB / 63 | none |
+| (a) two `last30Days` | 235.5, 250.9 s | 3,798 | 135 / 130 MB | 263 MB | 200 MB / 56 | none |
+| (b) three `last30Days` | 276.8, 317.9, 308.4 s | 3,798 | 146 / 143 MB | 287 MB | 198 MB / 59 | none |
+| (c) two `last30Days`; `last7Days`; Live floor 400 | 233.5, 247.1 s; 84.9 s; **65.1 s** | 3,799 | 137 / 132 MB | 272 MB | 223 MB / 86 | none |
+| (c′) (c) while telemetry takes in 500 messages a second | 132.0, 137.3 s; 46.8 s; **36.9 s** | 3,799 | 140 / 140 MB | 287 MB | 232 MB / 90 | none |
+
+- **The limit holds the loads to one bound.** In every scenario the loads open at once never weighed more than 3,799
+  work center-days. The `last30Days` loads ran chunk by chunk in turn (about 30 s a chunk on battery), and the small
+  loads (the Live floor's, `last7Days`'s) ran beside a chunk when they fitted. No container exited or was killed, and
+  production held at most 90 calls at once, against the 168 of the unchunked load that once killed it.
+- **The heap readings pass 50 % of Node's 268 MB.** The bound assumes a load keeps the heap within 134 MB (57 MB at
+  its start plus 0.0200 MB a work center-day). The readings on the `oee.loaded` line reached 135 MB in (a), 146 MB in
+  (b) (54.5 %), 137 MB in (c) and 140 MB in (c′), against 131 MB for one load alone here and 140 to 143 MB in A1 to A4.
+  They include garbage not yet collected; and while several loads run, each keeps its finished chunks' results until
+  its last chunk ends, which the bound does not count. In (b) a chunk's starting heap rose from 129 to 146 MB as the
+  three loads' results built up, and fell to 104 MB as they ended. The live heap is not measured here.
+- **Each viewer waits for the others.** Loads take turns, so two `last30Days` viewers each wait about twice as long as
+  one, and three about two and a half times. In (b) the second and third took 317.9 and 308.4 s by performance's log;
+  the measuring client gave up on both at 300 s (Node's fetch waits at most 300 s for response headers), so the run
+  records them as failed requests.
+- **The Live floor waits behind long loads.** Cold at 400 tiles it took 10.9 s alone in this run, 65.1 s in (c) and
+  36.9 s in (c′): it queues behind the chunks of the long loads that asked before it. Spec section 8's cold budget is
+  19,000 ms.
+- **Telemetry's slowest call while ingesting** was 5,062 ms in (c′) (at most 9,398 ms in the other scenarios), under
+  half of its 21,000 ms deadline, so that deadline stays. Production's slowest call reached 18,592 ms in (c), within
+  its 31,000 ms.
+- **The longest event-loop hold** of a request was 4.9 s for one `last30Days` alone and 1.9 to 5.6 s with loads at
+  once.
+
+### One request at a time, with the limit
+
+| Request | First | Cold | Warm |
+|---|---|---|---|
+| Live floor, 10 tiles | 551 ms | 179 ms | 127 ms |
+| Live floor, 50 tiles | 1,650 ms | 955 ms | 77 ms |
+| Live floor, 400 tiles | 11,987 ms | 10,910 ms | 555 ms |
+| Overview, 4 requests | 19.5 s | 27.1 s | 1.7 s |
+
+These ran on battery and are slower than A2 to A4, as everything in this run is, so they cannot show a difference by
+themselves. The logs show that the limit had nothing to do here: the loads open at once in this pass weighed at most
+310 work center-days, so no load waited, and a load that does not wait passes one addition and one comparison. Spec
+section 8's budgets are unchanged.
+
+## A login burst at shift change
+
+Measured in the same run. **Load model (Ruling 41):** no document gives a shift-change login rate, so the worst case
+the plant size allows: the measured plant's 400 operators, one a physical work center, log in at once (400
+`POST /api/v1/auth/login` sent together to user-service, each a cost-10 `bcrypt.compare` in bcryptjs). While they
+ran, three probes went back to back: the operators' names call (`POST /internal/v1/users/names:batch` for the 400 ids,
+as performance's `getUserNames` sends it, timed from the host), user-service's `/health/live`, and the Live floor's
+operators section through performance, with performance's names cache dropped before each request.
+
+| Measure | Result |
+|---|---|
+| The burst clears (the last operator logged in) | 54,980 ms after it started; logins took 2.3 to 54.9 s, median 30.5 s; all 400 answered 200 |
+| Names call before the burst | median 9 ms, at most 58 ms |
+| Names call during the burst: first / peak / last | 32,177 ms (sent with the burst) / 32,177 ms / 518 ms (sent at 54.5 s); the 31 between 576 to 834 ms |
+| Names call after the burst | median 8 ms, at most 13 ms |
+| `/health/live` during the burst | 471 ms, then one request sent at 0.5 s answered at 55.0 s (54,508 ms), as the burst cleared |
+| The Live floor's operators section through performance | all 126 requests during the burst answered `operators` unavailable on all 400 rows (the user call ended at its 190 ms deadline); after the burst, available again from the second request on |
+
+- **What holds user-service.** bcryptjs 3.0.3 computes a compare in chunks of up to 100 ms (`MAX_EXECUTION_TIME`,
+  `bcryptjs/index.js:529`) and schedules the next chunk with `setImmediate` (`index.js:334`). Node runs every queued
+  `setImmediate` callback in one pass of its event loop before it reads a socket again, so with hundreds of compares
+  in flight one pass holds the loop for up to 100 ms a compare. The login's compare is
+  `bcrypt.compare(data.password, user.password)` at `user/src/modules/user/user.service.ts:72`.
+- **The user deadline is not resized.** Twice the slowest names call would be 65 s, which would still stop a hung call
+  before undici's 300 s; but user-service did not answer the names call for 32 s, nor `/health/live` for 55 s, so no
+  deadline makes the operators section available while the burst lasts. The 190 ms deadline stays, and the operators
+  section answers `monitoring.section_unavailable` until the logins have cleared. The cause and the numbers go to the
+  owner (N2).
