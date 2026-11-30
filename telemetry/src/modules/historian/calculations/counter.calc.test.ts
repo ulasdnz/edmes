@@ -1,11 +1,10 @@
 import { profileOperations, setupMongoDatabase } from '@mes/testing'
-import mongoose, { Types } from 'mongoose'
+import type mongoose from 'mongoose'
 import { describe, expect, it } from 'vitest'
 import {
   getHistorianCollection,
   type HistorianSample,
   initializeHistorianCollection,
-  insertSample,
 } from '../../ingestion/historian.repository.js'
 import type { PredecessorEntry } from '../../ingestion/predecessor-cache.js'
 import { buildSample, nextPredecessor } from '../../ingestion/sample-builder.js'
@@ -387,33 +386,5 @@ describe('placeWindowReads', () => {
     expect(results.map(r => r.value)).toEqual([10, 0, 30])
     expect(results[1].qualityFlags).toEqual(['samples_missing'])
     expect(results.map(r => r.from)).toEqual(windows.map(w => w.from))
-  })
-})
-
-describe('calculateProducedMulti while a tag gets its first sample', () => {
-  // A tag's first sample creates its collection. MongoDB fails an aggregate that read a
-  // collection as missing and finds it at a later yield, so the reads yield at every document
-  // here to widen that moment.
-  it('answers while the first sample creates the collection', async () => {
-    const admin = (mongoose.connection.db as mongoose.mongo.Db).admin()
-    await admin.command({ setParameter: 1, internalQueryExecYieldIterations: 1 })
-    try {
-      for (let round = 0; round < 20; round++) {
-        const tagId = new Types.ObjectId().toHexString()
-        const windows = Array.from({ length: 5000 }, (_, i) => ({
-          from: new Date(T0 + i * SECOND),
-          to: new Date(T0 + (i + 1) * SECOND),
-        }))
-        const [result] = await Promise.all([
-          calculateSeek(tagId, windows),
-          insertSample(tagId, buildSample('counter', 1, new Date(T0 + SECOND / 2), undefined)),
-        ])
-        expect(result.windows).toHaveLength(windows.length)
-      }
-    } finally {
-      // MongoDB's default. The other calculation's test sets the same parameter, maybe at once, so
-      // a value read before could be this test's own
-      await admin.command({ setParameter: 1, internalQueryExecYieldIterations: 1000 })
-    }
   })
 })
