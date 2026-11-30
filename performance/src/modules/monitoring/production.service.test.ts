@@ -22,10 +22,13 @@ const { redis } = await vi.hoisted(async () => {
 
 import type { RequestHandler } from 'express'
 import { initI18n } from '../../core/loaders/i18n.js'
+import { callDeadlineMs } from '../../lib/internal-api/deadlines.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
+import * as oeeLoad from '../oee/oee.load.js'
+import { passLoadLimits } from '../oee/pass.cache.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { UnplannedStop } from '../unplanned-stop/unplanned-stop.model.js'
 import {
@@ -743,6 +746,43 @@ describe('GET /monitoring/production: edge cases', () => {
 
     expect(res.status).toBe(503)
     expect(res.body.error.code).toBe('monitoring.section_unavailable')
+  })
+
+  it('[HIGH] production stops answering in the middle of the 30-day chart, a load in chunks → 503 within one production deadline, and the chunks after the failed one send no calls', async () => {
+    const limits = { ...passLoadLimits }
+    const deadlines = { ...callDeadlineMs }
+    // Short, so a hung call ends in a test's time
+    const DEADLINE_MS = 1000
+    try {
+      // last30Days weighs about 29.4 work center-days a work center: one work center a chunk
+      passLoadLimits.workCenterDays = 30
+      callDeadlineMs.production = DEADLINE_MS
+      for (let i = 0; i < 4; i++) running()
+      const load = oeeLoad.loadContexts
+      let call = 0
+      vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+        // Production accepts the second chunk's calls and never answers them
+        if (++call === 2) {
+          floor.hanging.add('/internal/v1/job-order-windows:batch')
+          floor.hanging.add('/internal/v1/work-center-jobs:batch')
+        }
+        return load(chunk, options)
+      })
+
+      const started = performance.now()
+      const res = await get('last30Days')
+      const tookMs = performance.now() - started
+
+      expect(res.status).toBe(503)
+      expect(res.body.error.code).toBe('monitoring.section_unavailable')
+      expect(tookMs).toBeGreaterThanOrEqual(DEADLINE_MS - 50)
+      expect(tookMs).toBeLessThan(2 * DEADLINE_MS)
+      expect(callsTo('/internal/v1/job-order-windows:batch')).toHaveLength(2)
+      expect(callsTo('/internal/v1/work-center-jobs:batch')).toHaveLength(2)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+      Object.assign(callDeadlineMs, deadlines)
+    }
   })
 
   it('the work center ids failing → 503 monitoring.section_unavailable', async () => {

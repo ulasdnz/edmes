@@ -28,7 +28,7 @@ import { withRequestMetrics } from '../../lib/request-metrics.js'
 import { resolveRange } from '../monitoring/range.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { countBased, type Floor, oid, rawJob, stubFloor } from './_test-floor.js'
-import type { PassRequest } from './oee.compute.js'
+import type { OeeContext, PassRequest } from './oee.compute.js'
 import * as oeeLoad from './oee.load.js'
 import {
   getPasses,
@@ -561,27 +561,53 @@ describe('getPasses in chunks of measured weight (Ruling 33)', () => {
     expect(outcomesOf(requests, answer).every(o => o?.ok)).toBe(true)
   })
 
-  it('[HIGH] a chunk whose load fails fails its passes as an outage; the other chunks are computed and written', async () => {
+  it('[HIGH] a chunk whose load fails fails its passes as an outage; the chunks before it are written, the chunks after it never load and fail with the same outage', async () => {
     passLoadLimits.workCenterDays = 0.5
-    const requests = seed(7).map(id => shiftRequest(id))
+    const requests = seed(10).map(id => shiftRequest(id))
     const load = oeeLoad.loadContexts
     let call = 0
-    vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+    const loads = vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
       if (++call === 2) throw new CustomError(503, 'error.production_unreachable')
       return load(chunk, options)
     })
 
     const outcomes = outcomesOf(requests, await getPasses(requests, PARTS))
 
-    expect(outcomes.map(o => o?.ok)).toEqual([true, true, true, false, false, false, true])
-    for (const failed of outcomes.slice(3, 6)) {
+    expect(loads).toHaveBeenCalledTimes(2)
+    expect(outcomes.map(o => o?.ok)).toEqual([true, true, true, ...Array(7).fill(false)])
+    const failure = outcomes[3]?.ok === false && outcomes[3].error
+    for (const failed of outcomes.slice(3)) {
       expect(failed).toMatchObject({
         ok: false,
         outage: true,
         error: expect.objectContaining({ message: 'error.production_unreachable' }),
       })
+      expect(failed?.ok === false && failed.error).toBe(failure)
     }
-    expect(await raw.keys('performance:pass:v1:*')).toHaveLength(4 * 4)
+    expect(await raw.keys('performance:pass:v1:*')).toHaveLength(3 * 4)
+  })
+
+  it("[HIGH] a chunk whose passes fail for their tag's failed summaries call is an outage too: the chunks after it never load", async () => {
+    passLoadLimits.workCenterDays = 0.5
+    const requests = seed(10).map(id => shiftRequest(id))
+    const load = oeeLoad.loadContexts
+    let call = 0
+    const loads = vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+      if (++call === 2) floor.failing.set('/internal/v1/historian/summaries:batch', 503)
+      return load(chunk, options)
+    })
+
+    const outcomes = outcomesOf(requests, await getPasses(requests, PARTS))
+
+    expect(loads).toHaveBeenCalledTimes(2)
+    expect(outcomes.map(o => o?.ok)).toEqual([true, true, true, ...Array(7).fill(false)])
+    for (const failed of outcomes.slice(3)) {
+      expect(failed).toMatchObject({
+        ok: false,
+        outage: true,
+        error: expect.objectContaining({ message: 'error.telemetry_unreachable' }),
+      })
+    }
   })
 
   it('yields the event loop between chunks, also after a chunk that had nothing to write', async () => {
@@ -589,15 +615,198 @@ describe('getPasses in chunks of measured weight (Ruling 33)', () => {
     const requests = seed(4).map(id => shiftRequest(id))
     const order: string[] = []
     let call = 0
-    vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async () => {
+    vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async chunk => {
       order.push(`load ${++call}`)
-      // Something else waiting for the event loop while the first chunk fails at once
-      if (call === 1) setImmediate(() => order.push('waiting work'))
-      throw new CustomError(503, 'error.production_unreachable')
+      if (call > 1) throw new CustomError(503, 'error.production_unreachable')
+      // Something else waiting for the event loop while the first chunk's passes fail at once, each
+      // for itself as an unknown work center's does: no outage, and nothing to write
+      setImmediate(() => order.push('waiting work'))
+      return new Map(
+        chunk.map(r => [r, { workCenter: null, telemetry: {} } as unknown as OeeContext]),
+      )
     })
 
     await getPasses(requests, PARTS)
 
     expect(order).toEqual(['load 1', 'waiting work', 'load 2'])
+  })
+})
+
+describe('getPasses under one weight limit for the whole process (Ruling 40)', () => {
+  const measured = { ...passLoadLimits }
+  afterEach(() => {
+    Object.assign(passLoadLimits, measured)
+  })
+
+  // A plant day, closed: one work center-day each
+  const dayRequests = (n: number) =>
+    seed(n).map(id =>
+      closedRequest(id, { from: at('00:00'), to: at('00:00', '16'), end: at('00:00', '16') }),
+    )
+
+  // Every load records when it starts and when its contexts are back. A load whose name is held waits
+  // until the test lets it go, and one whose name fails throws once let go.
+  function watchLoads(names: Map<string, string>, held: Set<string>, fails = new Set<string>()) {
+    const load = oeeLoad.loadContexts
+    const events: string[] = []
+    const gates = new Map<string, () => void>()
+    const chunks = new Map<string, number>()
+    vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
+      const name = names.get(chunk[0]?.workCenterId as string) as string
+      const n = (chunks.get(name) ?? 0) + 1
+      chunks.set(name, n)
+      const label = held.has(`${name}${n}`) || fails.has(`${name}${n}`) ? `${name}${n}` : name
+      events.push(`start ${label}`)
+      if (held.has(label)) await new Promise<void>(resolve => gates.set(label, resolve))
+      try {
+        if (fails.has(label)) throw new CustomError(503, 'error.production_unreachable')
+        return await load(chunk, options)
+      } finally {
+        events.push(`end ${label}`)
+      }
+    })
+    const letGo = async (label: string) => {
+      await vi.waitFor(() => expect(gates.has(label)).toBe(true))
+      gates.get(label)?.()
+    }
+    return { events, letGo }
+  }
+
+  const named = (entries: Array<[string, PassRequest[]]>) =>
+    new Map(entries.flatMap(([name, requests]) => requests.map(r => [r.workCenterId, name])))
+
+  // Long enough for a load that could start to have started: its MGET answered and then some
+  const settle = () => new Promise(resolve => setTimeout(resolve, 100))
+
+  it('[HIGH] two loads whose weights together exceed the bound run one after the other, in arrival order', async () => {
+    passLoadLimits.workCenterDays = 3
+    const a = dayRequests(3)
+    const b = dayRequests(3)
+    const { events, letGo } = watchLoads(
+      named([
+        ['A', a],
+        ['B', b],
+      ]),
+      new Set(['A1']),
+    )
+
+    const first = getPasses(a, PARTS)
+    await vi.waitFor(() => expect(events).toEqual(['start A1']))
+    const second = getPasses(b, PARTS)
+    await settle()
+
+    expect(events).toEqual(['start A1'])
+    await letGo('A1')
+    const answers = await Promise.all([first, second])
+
+    expect(events).toEqual(['start A1', 'end A1', 'start B', 'end B'])
+    for (const answer of answers) expect([...answer.values()].every(o => o.ok)).toBe(true)
+  })
+
+  it('[HIGH] a load that would fit beside the running one waits while a heavier one arrived before it', async () => {
+    passLoadLimits.workCenterDays = 3
+    const a = dayRequests(2)
+    const b = dayRequests(3)
+    const c = dayRequests(1)
+    const { events, letGo } = watchLoads(
+      named([
+        ['A', a],
+        ['B', b],
+        ['C', c],
+      ]),
+      new Set(['A1', 'B1']),
+    )
+
+    const loads = [getPasses(a, PARTS)]
+    await vi.waitFor(() => expect(events).toEqual(['start A1']))
+    loads.push(getPasses(b, PARTS))
+    await settle()
+    loads.push(getPasses(c, PARTS))
+    await settle()
+
+    // C alone would fit beside A (2 + 1 of 3), but B came first
+    expect(events).toEqual(['start A1'])
+    await letGo('A1')
+    await vi.waitFor(() => expect(events).toEqual(['start A1', 'end A1', 'start B1']))
+    await settle()
+    expect(events).toEqual(['start A1', 'end A1', 'start B1'])
+    await letGo('B1')
+    await Promise.all(loads)
+
+    expect(events).toEqual(['start A1', 'end A1', 'start B1', 'end B1', 'start C', 'end C'])
+  })
+
+  it('[HIGH] a load that fits beside a running one runs at once', async () => {
+    passLoadLimits.workCenterDays = 3
+    const a = dayRequests(2)
+    const b = dayRequests(1)
+    const { events, letGo } = watchLoads(
+      named([
+        ['A', a],
+        ['B', b],
+      ]),
+      new Set(['A1']),
+    )
+
+    const first = getPasses(a, PARTS)
+    await vi.waitFor(() => expect(events).toEqual(['start A1']))
+    const answer = await getPasses(b, PARTS)
+
+    expect(events).toEqual(['start A1', 'start B', 'end B'])
+    expect([...answer.values()].every(o => o.ok)).toBe(true)
+    await letGo('A1')
+    await first
+  })
+
+  it('[HIGH] a failed load releases its weight: the load waiting behind it runs, and so does the next one', async () => {
+    passLoadLimits.workCenterDays = 3
+    const a = dayRequests(3)
+    const b = dayRequests(3)
+    const c = dayRequests(3)
+    const { events, letGo } = watchLoads(
+      named([
+        ['A', a],
+        ['B', b],
+        ['C', c],
+      ]),
+      new Set(['A1']),
+      new Set(['A1']),
+    )
+
+    const first = getPasses(a, PARTS)
+    await vi.waitFor(() => expect(events).toEqual(['start A1']))
+    const second = getPasses(b, PARTS)
+    await settle()
+    expect(events).toEqual(['start A1'])
+    await letGo('A1')
+    const [failed, waited] = await Promise.all([first, second])
+    const after = await getPasses(c, PARTS)
+
+    expect(events).toEqual(['start A1', 'end A1', 'start B', 'end B', 'start C', 'end C'])
+    expect([...failed.values()].every(o => !o.ok && o.outage)).toBe(true)
+    expect([...waited.values()].every(o => o.ok)).toBe(true)
+    expect([...after.values()].every(o => o.ok)).toBe(true)
+  })
+
+  it('[HIGH] a load in chunks holds no weight between its chunks: a load that arrived during its first chunk runs before its second', async () => {
+    passLoadLimits.workCenterDays = 3
+    const a = dayRequests(6)
+    const b = dayRequests(3)
+    const { events, letGo } = watchLoads(
+      named([
+        ['A', a],
+        ['B', b],
+      ]),
+      new Set(['A1']),
+    )
+
+    const first = getPasses(a, PARTS)
+    await vi.waitFor(() => expect(events).toEqual(['start A1']))
+    const second = getPasses(b, PARTS)
+    await settle()
+    await letGo('A1')
+    await Promise.all([first, second])
+
+    expect(events).toEqual(['start A1', 'end A1', 'start B', 'end B', 'start A', 'end A'])
   })
 })

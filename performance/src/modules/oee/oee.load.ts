@@ -32,8 +32,9 @@ const WINDOWS_PER_ITEM = 500
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// What a request weighs in a load: its work center's measured period, in days. The memory a load
-// takes grows with the sum, the work center-days of history it holds
+// What a request weighs in a load: its work center's measured period, in days. At a given density of
+// history (job orders, stops, scrap and adjustments a day; see passLoadLimits) the memory a load takes
+// grows with the sum, the work center-days of history it holds
 export const workCenterDaysOf = (r: PassRequest): number =>
   Math.max(0, r.to.getTime() - r.from.getTime()) / DAY_MS
 
