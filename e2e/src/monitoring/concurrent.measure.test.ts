@@ -248,6 +248,55 @@ const FULL_GC = /Mark-Compact.*? ([\d.]+) \(([\d.]+)\) -> ([\d.]+) \(([\d.]+)\) 
 const performanceLog = () => resolve(inject('logDir'), 'performance.log')
 const performanceLogLength = async () => (await stat(performanceLog())).size
 
+// The JSON lines performance wrote between two lengths of its log
+async function performanceLinesBetween(fromByte: number, toByte: number) {
+  const log = (await readFile(performanceLog())).subarray(fromByte, toByte).toString('utf8')
+  return log.split('\n').flatMap(line => {
+    try {
+      return [JSON.parse(line) as LogLine]
+    } catch {
+      return []
+    }
+  })
+}
+
+// Every section that failed while the scenario ran, as performance logs it: monitoring.section_failed
+// for a known failure, error.unexpected for any other (failure-log.ts)
+async function sectionFailuresBetween(fromByte: number, toByte: number) {
+  return (await performanceLinesBetween(fromByte, toByte))
+    .filter(l => l.event === 'monitoring.section_failed' || l.event === 'error.unexpected')
+    .map(l => ({
+      event: l.event,
+      section: l.section,
+      endpoint: l.endpoint,
+      range: l.range,
+      error: l.error,
+      timestamp: l.timestamp,
+      traceId: l.traceId,
+    }))
+}
+
+// Over the scenario's requests (monitoring.read and oee.read): each service's slowest call as
+// performance saw it, and the longest the event loop was held
+async function readsBetween(fromByte: number, toByte: number) {
+  const reads = (await performanceLinesBetween(fromByte, toByte)).filter(
+    l => l.event === 'monitoring.read' || l.event === 'oee.read',
+  )
+  const slowestMs: Record<string, number> = {}
+  for (const read of reads) {
+    for (const [service, ms] of Object.entries(
+      (read.downstreamMaxMs as Record<string, number>) ?? {},
+    )) {
+      slowestMs[service] = Math.max(slowestMs[service] ?? 0, ms)
+    }
+  }
+  return {
+    count: reads.length,
+    slowestMs,
+    eventLoopDelayMaxMs: Math.max(0, ...reads.map(l => (l.eventLoopDelayMaxMs as number) ?? 0)),
+  }
+}
+
 async function fullGcsBetween(fromByte: number, toByte: number) {
   const log = (await readFile(performanceLog())).subarray(fromByte, toByte).toString('utf8')
   const gcs = log.split('\n').flatMap(line => {
@@ -262,10 +311,10 @@ async function fullGcsBetween(fromByte: number, toByte: number) {
   }
 }
 
-// The internal calls production answered in the scenario (it logs every request: httpLogServices),
-// and the most it held at once
-async function productionCallsBetween(from: number, to: number) {
-  const lines = (await serviceLog('production', 'http.request.completed', from, to)).filter(l =>
+// The internal calls a service answered in the scenario (it logs every request: httpLogServices),
+// their slowest time inside it, and the most it held at once
+async function calleeCallsBetween(service: ServiceName, from: number, to: number) {
+  const lines = (await serviceLog(service, 'http.request.completed', from, to)).filter(l =>
     String(l.path).startsWith('/internal/'),
   )
   const byPath: Record<string, number> = {}
@@ -528,8 +577,15 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
       outcomes: outcomes.map(withoutValue),
       performanceLoads: await loadsBetween(from, to),
       performanceFullGcs: await fullGcsBetween(fromByte, toByte),
+      performanceReads: await readsBetween(fromByte, toByte),
+      sectionFailures: await sectionFailuresBetween(fromByte, toByte),
       splitProblem: splitProblemOf(from, to),
-      productionCalls: await productionCallsBetween(from, to),
+      productionCalls: await calleeCallsBetween('production', from, to),
+      calleeCalls: {
+        telemetry: await calleeCallsBetween('telemetry', from, to),
+        'work-center': await calleeCallsBetween('work-center', from, to),
+        user: await calleeCallsBetween('user', from, to),
+      },
       memory: {
         performance: await memoryOf('performance'),
         production: await memoryOf('production'),
@@ -538,6 +594,11 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
     results[name] = figures
     // The history and current-shift figures are only as good as the split
     expect(figures.splitProblem, `${name}: ${figures.splitProblem}`).toBeNull()
+    // With the screens open together, no section may fail: not even one a response would mark
+    // unavailable and still answer 200
+    if (name === 'c' || name === 'cIngesting') {
+      expect(figures.sectionFailures, `${name}: sections failed`).toEqual([])
+    }
     for (const outcome of outcomes)
       expect(outcome.ok, `${outcome.name}: ${outcome.error}`).toBe(true)
     expect(figures.memory.performance.status).toBe('running')
