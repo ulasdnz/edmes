@@ -385,7 +385,10 @@ How it stays current:
   - each section's duration;
   - the longest the event loop was held while it ran (`eventLoopDelayMaxMs`) and each service's slowest call (`downstreamMaxMs`).
 - Each load (each chunk of a long range) logs `event: 'oee.loaded'` with its stage durations, the number of work centers, its weight in work center-days and the heap before and after it.
-- Each call to another service ends at a deadline sized from the measured slowest call (`performance/src/lib/internal-api/deadlines.ts`); a timeout counts as that service unreachable.
+- Each call to another service ends at a deadline (`performance/src/lib/internal-api/deadlines.ts`); a timeout counts as that service unreachable.
+  - The deadlines are sized with the screens open together (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Ruling 52): twice the largest of the slowest call measured with no call cut, the calls cut in earlier concurrent runs, and performance's longest event-loop hold on mains power (4,924 ms), rounded up to two figures and never lowered.
+  - A call in flight during such a hold is seen as at least the hold.
+  - Values: production 34,000 ms, set by the slowest call (16,990 ms); telemetry 21,000 ms, kept from the runs sent one request at a time, which is above twice its 9,904 ms; work-center 9,900 ms and user 9,900 ms, set by the hold. The user value gets the load of operators logging in at once added in user-service's own session.
 - Telemetry's batch route logs `event: 'historian.summary_batch'` with the number of tags, the number of windows and the documents it read.
 
 ## 8. Acceptance: measured, not assumed

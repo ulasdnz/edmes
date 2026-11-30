@@ -446,7 +446,8 @@ request's telemetry windows in one loop, and parses and writes multi-megabyte ba
 | user | 13 / 87 / 83 / 94 ms | 190 ms |
 
 The B runs' slowest calls (production 15,722 ms, telemetry 9,098 ms, work-center 1,810 ms, user 101 ms) all fall within
-these deadlines.
+these deadlines. They were resized with the screens open together ("The call deadlines with the screens open
+together", below).
 
 ### Duration budgets
 
@@ -665,3 +666,50 @@ operators section through performance, with performance's names cache dropped be
   answers `monitoring.section_unavailable` until the logins have cleared. The owner moved password checks off
   user-service's event loop to a session of its own (N2); the user deadline is resized after that fix, in that
   session.
+
+## The call deadlines with the screens open together
+
+Measured on 30 November 2026, on mains power, with `pnpm --filter e2e-tests test:concurrent` (plant of 460, 30 days,
+compose limits).
+- The services performance calls (production, telemetry, work-center, user) log every request they answer, so each
+  call's time inside the callee is recorded beside the time performance saw.
+- **Why:** the re-measure with the current shift's lane crossed two deadlines when (c)'s requests came together.
+  Work-center's 2,400 ms cut `last7Days` and once the Overview's chart at `currentShift`. User's 190 ms cut the
+  operators' names once, with no login burst.
+- **The main cause is performance's own event loop.** It held for up to 4,924 ms (one 30-day chart in that run), and
+  a call in flight during a hold is seen as at least the hold, whatever the callee does.
+- **Rule (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Ruling 52):** each deadline is twice the largest of three
+  figures, rounded up to two figures, and never lowered:
+  - (a) the slowest call performance saw with no call cut;
+  - (b) the calls cut in the earlier concurrent runs, as lower bounds;
+  - (c) performance's longest event-loop hold on mains power.
+
+**Runs** (`.superpowers/.../runs/final-fix5-*`):
+- `red-c`: (c) and (c′) at the old deadlines. It passed the harness's new check: no section failed inside the
+  scenarios. But a user names call was cut at 190 ms in the warm-up before them.
+- `measure-all`: reference, (a), (b), (c) and (c′), with every deadline lifted to 290,000 ms in the copied checkout
+  only.
+- `measure-c2` and `measure-c3`: (c) and (c′) twice more, lifted.
+- No call was cut and no section failed in the lifted runs. The login burst is left out: it is N2's load.
+
+| Service | Old deadline | Slowest call performance saw, lifted runs (a) | Cut earlier (b) | Slowest inside the callee | New deadline, and what set it |
+|---|---|---|---|---|---|
+| production | 31,000 ms | 16,990 ms (30-day chart, (c′)) | none | 10,507 ms (`job-order-records:batch`) | **34,000 ms**, (a) |
+| telemetry | 21,000 ms | 9,904 ms (30-day chart, (c′)) | none | 9,068 ms (`historian/summaries:batch`) | **21,000 ms**, kept: (a) gives 20,000 |
+| work-center | 2,400 ms | 1,912 ms (`last7Days`, (c′)) | 2,604 ms (`last7Days`, concurrent re-measure (c)) | 666 ms (`shift-occurrences:batch`) | **9,900 ms**, (c) |
+| user | 190 ms | 888 ms (operators' names, a warm-up) | 367 ms | 179 ms | **9,900 ms**, (c) |
+
+- **Production in the earlier re-measure:** its slowest call there was 19,510 ms, uncut. Ruling 52 takes (a) from
+  these runs only, so that call does not enter the value.
+- **Performance's longest event-loop hold:**
+  - 3,735 ms in these runs (a 30-day chart in (c′), at the old deadlines);
+  - 3,563 / 3,118 / 2,054 ms in the lifted ones;
+  - 4,924 ms in the earlier mains re-measure, which is (c).
+- **Inside the callees, every call took well under the old work-center and user deadlines.** Work-center answered in
+  at most 666 ms and user in 179 ms. The rest of what performance saw is time spent waiting on its own event loop.
+- **The Live floor at 400, cold, beside the long loads** (lifted runs), against spec section 8's 19,000 ms:
+  - (c): 14,119, 11,508 and 11,375 ms;
+  - (c′): 19,004, 18,310 and 15,335 ms. The first is 4 ms over the budget; the others are within it.
+  - At the old deadlines (`red-c`): 11,703 ms in (c) and 18,572 ms in (c′).
+- **What is still open:** the user value gets the load of operators logging in at once added in user-service's own
+  session, after its fix.
