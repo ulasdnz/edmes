@@ -678,9 +678,9 @@ compose limits).
   operators' names once, with no login burst.
 - **The main cause is performance's own event loop.** It held for up to 5,214 ms in these runs, and a call in flight
   during a hold is seen as at least the hold, whatever the callee does.
-- **Rule (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Ruling 52):** each deadline is twice the largest of three
-  figures, rounded up to two figures, and never lowered:
-  - (a) the slowest call performance saw in these runs;
+- **Rule (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Rulings 52 and 53):** each deadline is twice the largest of
+  three figures, rounded up to two figures, and never lowered:
+  - (a) the slowest uncut call performance saw, in these runs and in the earlier re-measure on mains power;
   - (b) the calls cut in the earlier concurrent runs, as lower bounds;
   - (c) performance's longest event-loop hold on mains power.
 
@@ -700,18 +700,20 @@ compose limits).
 
 | Service | Old deadline | Slowest call performance saw (a) | Cut earlier (b) | Slowest inside the callee, performance's calls | New deadline, and what set it |
 |---|---|---|---|---|---|
-| production | 31,000 ms | 17,161 ms (the production chart's `last7Days`, (c′), `prove-2`) | none | 10,507 ms (`job-order-records:batch`) | **35,000 ms**, (a) |
-| telemetry | 21,000 ms | 11,884 ms (the same request) | none | 11,509 ms (`historian/summaries:batch`, the same (c′)) | **24,000 ms**, (a) |
+| production | 31,000 ms | 19,510 ms (the production chart's `last30Days`, the earlier re-measure); 17,161 ms in these runs | none | 10,507 ms (`job-order-records:batch`) | **40,000 ms**, (a) |
+| telemetry | 21,000 ms | 11,884 ms (the production chart's `last7Days`, (c′), `prove-2`) | none | 11,509 ms (`historian/summaries:batch`, the same (c′)) | **24,000 ms**, (a) |
 | work-center | 2,400 ms | 1,912 ms (`last7Days`, (c′), `measure-c2`) | 2,604 ms (`last7Days`, concurrent re-measure (c)) | 673 ms (`operators/active:batch`) | **11,000 ms**, (c) |
-| user | 190 ms | 888 ms (the operators' names, a warm-up, `measure-c2`) | 367 ms | 7 ms (`users/names:batch`) | **11,000 ms**, (c) |
+| user | 190 ms | 888 ms (the operators' names, a warm-up, `measure-c2`) | 378 ms (the operators' names, concurrent re-measure (c′)) | 7 ms (`users/names:batch`) | **11,000 ms**, (c) |
 
 - **Performance's longest event-loop hold:**
   - 5,214 ms in `prove-2`'s (c′), the production chart's `last7Days`, which is (c). It is the request in which
     performance saw production's 17,161 ms and telemetry's 11,884 ms.
   - 3,735 ms in `red-c`, 3,563 / 3,118 / 2,054 ms in the lifted runs, 2,116 ms in `prove-1`.
   - 4,924 ms in the earlier mains re-measure.
-- **Production in the earlier re-measure:** its slowest call there was 19,510 ms, uncut. Ruling 52 takes (a) from
-  these runs only, so that call does not enter the value.
+- **Production's (a) comes from the earlier re-measure (Ruling 53).**
+  - Its slowest call there was 19,510 ms: the 30-day chart at 12:53:40 UTC in the second run, uncut, with no other
+    session's containers running.
+  - 2 × 19,510 = 39,020, so 40,000 ms. In these runs production's slowest call was 17,161 ms.
 - **Inside the callees, work-center and user stay fast.**
   - Work-center answered performance's calls in at most 673 ms, and user's names call in at most 7 ms.
   - Performance saw them at up to 1,912 and 888 ms. The difference is time spent waiting on its own event loop.
