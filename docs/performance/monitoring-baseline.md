@@ -476,16 +476,97 @@ its own), on the same harness, plant and history as above (460 work centers, 30 
 (`traceGcServices`), which gives its heap after each full garbage collection; the measure config that sets spec
 section 8's budgets runs without either. The raw numbers are in `e2e/logs/<run>/concurrent-measure.json`.
 
+**Scenarios.** Every request starts cold: five-minute caches filled, passes dropped.
+- Two `last30Days` requests are sent 3 s before and 1 s after a 30-second boundary, so they share no pass; a third
+  goes 1 s after the next boundary.
+- (c) sends the second `last30Days` together with a `last7Days`, the Live floor at 400 and, since the lane, the
+  Overview's own four requests (urgency rows, the 8 most urgent rows, the plant card, the chart at `currentShift`) and
+  its chart switched to `today`.
+- (c′) repeats (c) while 50 machines publish 10 tags a second each at QoS 1 (500 messages a second, the capacity
+  suite's load model) to tags bound to no work center, so the plant stays 460.
+
+### With the current shift's lane, on mains power
+
+Measured on 30 November 2026, code 821c42d (the lane, owner 2026-11-30, spec section 5), on mains power throughout.
+The runs are `final-fix3-remeasure-concurrent`, then `final-fix3-remeasure-c-again`, a second run of (c) and (c′).
+
+**Conditions.**
+- One cold `last30Days` alone took 105.4 s here, and 78.6 s in the measure config's run that followed. A2 to A4 took
+  52.6 to 54.0 s, so this machine ran slower than then, on mains too.
+- Another session's load-test containers ran on the same Docker VM from 12:11 to 12:28 UTC, during the reference,
+  (a), (b) and (c) of the first run, at about half a core. None ran during (c′) or the second run.
+- Durations compare within these runs.
+
+**Reserve and history budget.** With every work center's 8-hour shift read, the reserve is 460 × 8 ÷ 24 = 153.3 work
+center-days, so history may hold 3,646.7.
+
+**First run:**
+
+| Scenario | Durations (client) | Weight held at once, max: all / history | Heap at a load's start / end (`oee.loaded`), max | Heap after a full GC, max | Performance peak RSS | Production peak RSS / calls in flight | Exits |
+|---|---|---|---|---|---|---|---|
+| Reference: one `last30Days` | 105.4 s | 3,645 / 3,645 | 129 / 123 MB | 119.8 MB | 260 MB | 220 MB / 73 | none |
+| (a) two `last30Days` | 192.0, 206.4 s | 3,645 / 3,645 | 135 / 131 MB | 125.6 MB | 260 MB | 193 MB / 38 | none |
+| (b) three `last30Days` | 232.4, 267.9, 257.1 s | 3,646 / 3,646 | 140 / 140 MB | **134.6 MB** | 276 MB | 194 MB / 51 | none |
+| (c) | `last30Days` 184.7, 197.5 s; `last7Days` 78.5 s; **Live floor 11.0 s**; Overview 66.7 s; chart `today` 69.6 s | 3,729 / 3,646 | 147 / 143 MB | 126.8 MB | 286 MB | 221 MB / 88 | none |
+| (c′) | `last30Days` 173.5, 187.2 s; `last7Days` **503** at 2.5 s; Live floor 4.7 s; Overview **503** on its chart at 2.6 s; chart `today` 58.2 s | 3,648 / 3,646 | 134 / 138 MB | 129.2 MB | 300 MB | 209 MB / 67 | none |
+
+**Second run:**
+
+| Scenario | Durations (client) | Weight held at once, max: all / history | Heap after a full GC, max | Exits |
+|---|---|---|---|---|
+| (c) | `last30Days` 163.3, 174.3 s; `last7Days` **503** at 3.7 s; **Live floor 22.1 s**; Overview 66.4 s; chart `today` 65.9 s | 3,795 / 3,648 | 126.6 MB | none |
+| (c′) | `last30Days` 203.6, 216.5 s; `last7Days` 83.4 s; **Live floor 18.9 s**; Overview 76.5 s; chart `today` 78.7 s | 3,778 / 3,619 | 131.2 MB | none |
+
+The second run's (c′) published for 280 s, a median of 20 ms a second, and telemetry stored every one of the first
+counter's 280 samples. The first run's (c′) failed before it recorded that.
+
+- **The lane holds.** The Live floor never waited for weight. Its load started within about a second of its request,
+  by its `oee.loaded` line, in every (c) and (c′) run, beside a history chunk of about 3,646.
+  - First run, (c): its load (400 work centers, 72.1 work center-days) began at once and the request took 11.0 s.
+  - First run, (c′): its passes were in flight from the plant card's current passes, so it computed none, in 4.7 s.
+  - Second run: 22.1 s in (c) and 18.9 s in (c′). Its own load took 19.8 s and 16.1 s, because its production calls
+    took up to 12.2 s while production (0.5 CPU) also served the history chunks' calls.
+  - So the Live floor waited neither behind history nor behind the Overview. It missed spec section 8's 19,000 ms
+    cold budget once, in the second (c), because the services it calls were busy.
+  - The Overview's chart at `currentShift`, the second plant-wide current-shift load, did wait for room once: its load
+    started about 10 s after its request, until the Live floor's load ended. That is the reserve filling as expected.
+- **Totals.**
+  - The loads open at once never weighed more than 3,795, within the bound.
+  - History held at most 3,646 in the first run, within its 3,646.7.
+  - In the second run's (c) it held 3,648. Its first chunk was cut while only the 400 work centers of the warm-up's
+    Live floor had their shifts read (a reserve of 133.3), before the plant card read the other 60. This is the limit
+    spec section 5 states.
+- **No exits.** No container exited or was killed. Production held at most 88 calls at once.
+- **Heap after a full GC** (the live heap, `--trace-gc`).
+  - It peaked at 134.6 MB in (b), three `last30Days` at once: 50.2 % of Node's 268 MB, at the bound's 134 MB.
+  - Everywhere else it stayed at 119.8 to 131.2 MB.
+  - The `oee.loaded` readings, garbage included, peaked at 129 to 156 MB.
+- **The Overview waits behind long loads.** Its plant card and its 8 rows read their previous shift's passes, which
+  are history loads, so in (c) and (c′) they took 63 to 76 s.
+  - Its urgency rows took 1.3 to 3.1 s.
+  - Its chart at `currentShift` (a current-shift load) took 18.9 to 21.7 s.
+  - The chart at `today`, a history load, took 58 to 79 s.
+  - This is report only (Ruling 45).
+- **Work-center's 2,400 ms deadline is crossed when (c)'s requests arrive together.**
+  - In the first run's (c′) and the second run's (c), work-center's `shift-occurrences:batch` and `shifts:batch`
+    timed out at 2.4 s. So `last7Days`, and once the Overview's chart at `currentShift`, answered 503
+    `monitoring.section_unavailable`.
+  - Work-center ran at its 0.5 CPU then, and no other session's containers were running.
+  - The user names call also hit its 190 ms deadline once.
+  - The work-center deadline was sized from requests sent one at a time (slowest 1,192 ms).
+- **Viewers still take turns.** Three `last30Days` viewers took 232 to 268 s, and all three answered.
+- **Telemetry's slowest call while ingesting** was 9,781 ms in the second run's (c′), under half of its 21,000 ms
+  deadline, so that deadline stays. Production's slowest call was 19,510 ms, within its 31,000 ms.
+
+### Before the lane, on battery
+
 - **Code:** the process-wide load limit (9bcade6): the work center-days of every load holding contexts, summed, stay
   within the 3,800 of spec section 5, in arrival order.
 - **Conditions:** the machine ran on battery throughout (charge 55 % to 35 %) and was about 2.2 times slower than in
   A2 to A4: one cold `last30Days` alone took 120.4 s here against 52.6 to 54.0 s there. Durations compare within this
   run, not with the tables above.
-- **Scenarios:** every request starts cold (five-minute caches filled, passes dropped). Two `last30Days` requests are
-  sent 3 s before and 1 s after a 30-second boundary, so they share no pass; a third goes 1 s after the next boundary.
-  (c) sends the second `last30Days`, a `last7Days` and the Live floor at 400 together. (c′) repeats (c) while 50
-  machines publish 10 tags a second each at QoS 1 (500 messages a second, the capacity suite's load model) to tags
-  bound to no work center, so the plant stays 460; telemetry stored every second of the first counter.
+- **Scenarios:** as above, without the Overview's requests; telemetry stored every second of the first counter in
+  (c′).
 
 | Scenario | Durations | Load weight held at once, max | Performance heap at a load's start / end, max | Performance peak RSS | Production peak RSS / calls in flight | Exits |
 |---|---|---|---|---|---|---|
@@ -520,6 +601,28 @@ section 8's budgets runs without either. The raw numbers are in `e2e/logs/<run>/
 
 ### One request at a time, with the limit
 
+**With the lane, on mains power.** Run `final-fix3-remeasure-single`: the measure config's `monitoring/monitoring`
+file, which set spec section 8's budgets, at code 821c42d.
+
+| Request | First | Cold | Warm | A2 to A4 cold / warm | Budget cold / warm |
+|---|---|---|---|---|---|
+| Live floor, 10 tiles | 374 ms | 247 ms | 104 ms | 144 to 147 / 11 to 53 ms | 820 / 600 ms |
+| Live floor, 50 tiles | 1,073 ms | 475 ms | 16 ms | 385 to 597 / 14 to 73 ms | 3,200 / 150 ms |
+| Live floor, 400 tiles | 7,526 ms | 6,682 ms | 228 ms | 4,115 to 4,192 / 185 to 378 ms | 19,000 / 1,100 ms |
+| Overview, 4 requests | 13.7 s | 17.4 s | 0.84 s | 11.0 to 11.5 / 0.45 to 0.52 s | none |
+| `production` `last30Days` | 80.0 s | 78.6 s | 74.8 s (recomputed) | 52.6 to 54.0 s | none |
+| GET /oee, past day, physical | 84 ms | | | 31 to 57 ms (first) | 600 ms |
+
+- All of them are within spec section 8's budgets.
+- The cold ones are slower than A2 to A4: about 1.6 times at 400 tiles, 1.5 times for `last30Days`. They stay within
+  A1's 9.4 s and 90.0 s.
+- The lane cannot add to a request that comes alone. Its loads are either current-shift loads, which never wait
+  behind history, or history loads with nothing else held. As everywhere in these runs, the machine was slower than in
+  A2 to A4.
+- Spec section 8's budgets are unchanged.
+
+**Before the lane, on battery:**
+
 | Request | First | Cold | Warm |
 |---|---|---|---|
 | Live floor, 10 tiles | 551 ms | 179 ms | 127 ms |
@@ -529,8 +632,7 @@ section 8's budgets runs without either. The raw numbers are in `e2e/logs/<run>/
 
 These ran on battery and are slower than A2 to A4, as everything in this run is, so they cannot show a difference by
 themselves. The logs show that the limit had nothing to do here: the loads open at once in this pass weighed at most
-310 work center-days, so no load waited, and a load that does not wait passes one addition and one comparison. Spec
-section 8's budgets are unchanged.
+310 work center-days, so no load waited, and a load that does not wait passes one addition and one comparison.
 
 ## A login burst at shift change
 
