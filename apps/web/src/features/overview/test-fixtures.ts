@@ -1,4 +1,9 @@
-import type { PlantAnswer, WorkCenterEntry } from '@mes/frontend/data/performance/monitoring-types'
+import type {
+  PlantAnswer,
+  ProductionAnswer,
+  ProductionSeries,
+  WorkCenterEntry,
+} from '@mes/frontend/data/performance/monitoring-types'
 import { expect } from 'vitest'
 import { type ApiAnswer, type ApiRequest, serveApi } from '../../test/fake-api'
 import { createTestCore } from '../../test/render'
@@ -268,6 +273,203 @@ export function plant(): PlantAnswer {
   }
 }
 
+// The answer's now: 10:42 in the plant
+export const CHART_NOW = '2026-12-01T07:42:00.000Z'
+
+const addMinutes = (instant: string, minutes: number) =>
+  new Date(Date.parse(instant) + minutes * 60_000).toISOString()
+
+type Totals = ProductionSeries['totals']
+
+// The canvas's current shift, 06:00–14:00 in 20-minute steps: 14 buckets of 750 good and 800 plan
+// and the 2 minutes to now add up to its totals
+export function shiftSeries(totals: Partial<Totals> = {}): ProductionSeries {
+  return {
+    uom: 'pcs',
+    buckets: Array.from({ length: 15 }, (_, index) => ({
+      from: addMinutes(SHIFT.startedAt, index * 20),
+      to: index === 14 ? CHART_NOW : addMinutes(SHIFT.startedAt, (index + 1) * 20),
+      label: null,
+      good: index === 14 ? 120 : 750,
+      plan: index === 14 ? 80 : 800,
+      scrap: index === 14 ? 25 : 35,
+    })),
+    totals: {
+      good: 10620,
+      plan: 11280,
+      scrap: 515,
+      planMinutes: 282,
+      planAtEnd: 19200,
+      forecastAtEnd: 18077,
+      ...totals,
+    },
+  }
+}
+
+// The same shift measured in metres: more planned time than the pieces
+export function metreSeries(): ProductionSeries {
+  return {
+    uom: 'm',
+    buckets: Array.from({ length: 15 }, (_, index) => ({
+      from: addMinutes(SHIFT.startedAt, index * 20),
+      to: index === 14 ? CHART_NOW : addMinutes(SHIFT.startedAt, (index + 1) * 20),
+      label: null,
+      good: index === 14 ? 12 : 222,
+      plan: index === 14 ? 10 : 235,
+      scrap: 0,
+    })),
+    totals: {
+      good: 3120,
+      plan: 3300,
+      scrap: 0,
+      planMinutes: 410,
+      planAtEnd: 5600,
+      forecastAtEnd: 5295,
+    },
+  }
+}
+
+export function shiftProduction(series: ProductionSeries[] = [shiftSeries()]): ProductionAnswer {
+  return {
+    data: {
+      range: { name: 'currentShift', from: SHIFT.startedAt, to: CHART_NOW, end: SHIFT.endsAt },
+      step: { kind: 'time', seconds: 1200 },
+      series,
+      asOf: CHART_NOW,
+      errors: [],
+    },
+  }
+}
+
+// Plant midnight to midnight by hour: eleven hours to 10:42
+export function todayProduction(series?: ProductionSeries[]): ProductionAnswer {
+  const from = '2026-11-30T21:00:00.000Z'
+  const buckets = Array.from({ length: 11 }, (_, index) => ({
+    from: addMinutes(from, index * 60),
+    to: index === 10 ? CHART_NOW : addMinutes(from, (index + 1) * 60),
+    label: null,
+    good: 1900,
+    plan: 2000,
+    scrap: 50,
+  }))
+  return {
+    data: {
+      range: { name: 'today', from, to: CHART_NOW, end: '2026-12-01T21:00:00.000Z' },
+      step: { kind: 'time', seconds: 3600 },
+      series: series ?? [
+        {
+          uom: 'pcs',
+          buckets,
+          totals: {
+            good: 20900,
+            plan: 22000,
+            scrap: 550,
+            planMinutes: 600,
+            planAtEnd: null,
+            forecastAtEnd: null,
+          },
+        },
+      ],
+      asOf: CHART_NOW,
+      errors: [],
+    },
+  }
+}
+
+// Each shift's own figures; the morning of 1 December runs now
+export function weekProduction(asOf = CHART_NOW): ProductionAnswer {
+  const shifts = [
+    ['Morning 30 Nov', '2026-11-30T03:00:00.000Z', '2026-11-30T11:00:00.000Z', 18800],
+    ['Afternoon 30 Nov', '2026-11-30T11:00:00.000Z', '2026-11-30T19:00:00.000Z', 18100],
+    ['Night 30 Nov', '2026-11-30T19:00:00.000Z', '2026-12-01T03:00:00.000Z', 17600],
+    ['Morning 1 Dec', '2026-12-01T03:00:00.000Z', asOf, 10620],
+  ] as const
+  return {
+    data: {
+      range: {
+        name: 'last7Days',
+        from: '2026-11-24T21:00:00.000Z',
+        to: asOf,
+        end: '2026-12-01T21:00:00.000Z',
+      },
+      step: { kind: 'shift' },
+      series: [
+        {
+          uom: 'pcs',
+          buckets: shifts.map(([label, from, to, good]) => ({
+            from,
+            to,
+            label,
+            good,
+            plan: label === 'Morning 1 Dec' ? 11280 : 19200,
+            scrap: 300,
+          })),
+          totals: {
+            good: 65120,
+            plan: 68880,
+            scrap: 1200,
+            planMinutes: 1500,
+            planAtEnd: null,
+            forecastAtEnd: null,
+          },
+        },
+      ],
+      asOf,
+      errors: [],
+    },
+  }
+}
+
+// Each plant day's own figures; 1 December runs now
+export function monthProduction(): ProductionAnswer {
+  const days = [
+    ['2026-11-28T21:00:00.000Z', '2026-11-29T21:00:00.000Z', 55100],
+    ['2026-11-29T21:00:00.000Z', '2026-11-30T21:00:00.000Z', 54500],
+    ['2026-11-30T21:00:00.000Z', CHART_NOW, 20900],
+  ] as const
+  return {
+    data: {
+      range: {
+        name: 'last30Days',
+        from: '2026-11-01T21:00:00.000Z',
+        to: CHART_NOW,
+        end: '2026-12-01T21:00:00.000Z',
+      },
+      step: { kind: 'day' },
+      series: [
+        {
+          uom: 'pcs',
+          buckets: days.map(([from, to, good]) => ({
+            from,
+            to,
+            label: null,
+            good,
+            plan: to === CHART_NOW ? 22000 : 57600,
+            scrap: 400,
+          })),
+          totals: {
+            good: 130500,
+            plan: 137200,
+            scrap: 1200,
+            planMinutes: 4000,
+            planAtEnd: null,
+            forecastAtEnd: null,
+          },
+        },
+      ],
+      asOf: CHART_NOW,
+      errors: [],
+    },
+  }
+}
+
+export function productionAnswer(range: string | null): ProductionAnswer {
+  if (range === 'today') return todayProduction()
+  if (range === 'last7Days') return weekProduction()
+  if (range === 'last30Days') return monthProduction()
+  return shiftProduction()
+}
+
 // An answer of its own, or undefined for the usual one
 type Answer = (request: ApiRequest) => ApiAnswer | Promise<ApiAnswer> | undefined
 
@@ -280,6 +482,7 @@ export function serve(
     permissions?: string[]
     listAnswer?: Answer
     rowsAnswer?: Answer
+    productionAnswer?: Answer
   } = {},
 ) {
   const list = options.list ?? tenWorkCenters()
@@ -298,6 +501,13 @@ export function serve(
       return { body: { data, meta } }
     }
     if (request.path === '/monitoring/plant') return { body: plant() }
+    if (request.path === '/monitoring/production') {
+      return (
+        options.productionAnswer?.(request) ?? {
+          body: productionAnswer(request.query.get('range')),
+        }
+      )
+    }
     return {
       body: {
         data: ME,

@@ -49,13 +49,14 @@ describe('overview page', () => {
   })
 
   // scenario: OverviewPage / happy path / a Viewer's requests
-  it('asks a Viewer for the list, the eight most urgent rows and the plant, nothing else', async () => {
+  it('asks a Viewer for the list, the eight most urgent rows, the plant and the chart, nothing else', async () => {
     const asked = serve()
     const screen = await show()
     await has(row(screen, 'INJ-03'), 'JO-INJ-03')
     await expect.element(screen.getByRole('region', { name: 'OEE', exact: true })).toBeVisible()
     await expect.element(screen.getByRole('region', { name: 'Open stops' })).toBeVisible()
     await expect.element(screen.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    await has(screen.getByRole('region', { name: 'Production', exact: true }), '10,620')
 
     const requests = monitoringRequests(asked)
     const list = requests.filter(
@@ -75,10 +76,14 @@ describe('overview page', () => {
       'shift,job,production,operators,oee,oeePrevious,timeline,signal',
     )
     expect(plantRequests).toHaveLength(1)
-    expect(requests).toHaveLength(3)
+    const chartRequests = requests.filter(request => request.path === '/monitoring/production')
+    expect(chartRequests).toHaveLength(1)
+    expect(chartRequests[0]?.query.toString()).toBe('range=currentShift')
+    expect(requests).toHaveLength(4)
   })
 
-  // scenario: OverviewPage / authorization / no readPlantMetrics → no plant request, no cards
+  // scenario: OverviewPage / authorization / no readPlantMetrics → no plant or production request,
+  // no cards, no chart
   it('asks nothing of the plant and draws no plant parts without readPlantMetrics', async () => {
     const asked = serve({
       permissions: ['accessWebApp', 'readJobOrders', 'readUnplannedStops', 'readPlannedStops'],
@@ -88,6 +93,8 @@ describe('overview page', () => {
     await has(row(screen, 'INJ-03'), 'JO-INJ-03')
     const requests = monitoringRequests(asked)
     expect(requests.filter(request => request.path === '/monitoring/plant')).toHaveLength(0)
+    expect(requests.filter(request => request.path === '/monitoring/production')).toHaveLength(0)
+    expect(screen.getByRole('region', { name: 'Production' }).elements()).toHaveLength(0)
     const rows = requests.filter(request => request.query.has('workCenterIds'))
     expect(rows[0]?.query.get('include')).toBe('job,timeline')
     expect(screen.getByRole('region', { name: 'OEE', exact: true }).elements()).toHaveLength(0)

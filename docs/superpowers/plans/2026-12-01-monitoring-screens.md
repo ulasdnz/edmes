@@ -269,4 +269,9 @@ Tests (each opens the page signed in as `monitor`, waits for the connection indi
 
 ## Measurements
 
-(filled by Task 10, Step 1)
+Task 10, Step 1 (2026-12-01). `apps/web/src/features/overview/chart-measure.browser.test.tsx` mounts `production-chart-canvas` with six line series of 30 points (time axis, the now line, two end labels, no animation) in headless Chromium (Vitest browser mode, Playwright) and times each mount to ECharts' `finished` event, five times in a row:
+
+- The committed canvas: 261.3, 32.8, 18.7, 17.6, 16.0 ms. Three earlier runs while it was built: 396.8, 45.3, 34.0, 26.5, 27.7 ms; 322.3, 40.7, 29.4, 23.1, 22.5 ms; 399.2, 40.7, 28.1, 29.3, 24.7 ms. The first mount is the first chart the page draws (261-399 ms); the mounts after it take 16-45 ms.
+- Built chunk (`pnpm --filter web-app build`): `production-chart-canvas-*.js` 514.27 kB minified, 174.34 kB gzip (ECharts core with `LineChart`, `GridComponent`, `TooltipComponent`, `MarkLineComponent`, `CanvasRenderer`). Only the `_app` route chunk imports it, dynamically, when the chart mounts; `index-*.js` (332.76 kB) holds no ECharts code. Vite's 500 kB chunk warning names this chunk; its limit is left unchanged.
+
+Times are shown with `pnpm --filter web-app exec vitest run --project browser src/features/overview/chart-measure --silent=false` (Vitest hides a passing test's console output otherwise).

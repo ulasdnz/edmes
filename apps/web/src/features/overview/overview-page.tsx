@@ -18,6 +18,7 @@ import { ConnectionBanner } from '../monitoring/connection-banner'
 import { OpenStops } from './open-stops'
 import { OverviewHeader } from './overview-header'
 import { PlantCards } from './plant-cards'
+import { ProductionChart } from './production-chart'
 import { WorkCenterRows } from './work-center-rows'
 
 type WorkCentersAnswer = { data: WorkCenterEntry[] }
@@ -89,12 +90,13 @@ export function WorkCenters(props: {
   )
 }
 
-// The production chart (Task 10) reads `range` and reports a change through `onRangeChange`
-export function OverviewPage(_props: {
+// The production chart reads `range` and reports a change through `onRangeChange`
+export function OverviewPage(props: {
   range: ProductionRange
   onRangeChange: (range: ProductionRange) => void
 }): ReactNode {
   const { api } = useAppCore()
+  const { user } = useSession()
   const can = useCan()
   useRealtimeRooms(MONITORING_ROOMS)
   const canReadPlant = can('readPlantMetrics')
@@ -111,6 +113,13 @@ export function OverviewPage(_props: {
       <OverviewHeader plant={plant.data} canReadPlant={canReadPlant} />
       <ConnectionBanner />
       {canReadPlant && <PlantCards query={plant} openStopsAnchor={openStopsShown} />}
+      {canReadPlant && (
+        <ProductionChart
+          range={props.range}
+          onRangeChange={props.onRangeChange}
+          userId={user?._id ?? ''}
+        />
+      )}
       {include.length > 0 && <WorkCenters query={list} include={include} />}
     </>
   )
