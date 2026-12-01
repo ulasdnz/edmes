@@ -151,12 +151,12 @@ describe('monitoring queries', () => {
     const queryClient = new QueryClient()
     await seed(api, queryClient)
     const answer = await queryClient.fetchQuery(
-      overviewRowsOptions(api, queryClient, ['a', 'b', 'c'], ['state']),
+      overviewRowsOptions(api, queryClient, ['c', 'a', 'b'], ['state']),
     )
     expect(asked).toHaveLength(1)
     expect(asked[0]?.searchParams.get('workCenterIds')).toBe('c')
     expect(asked[0]?.searchParams.get('include')).toBe('state')
-    expect(ids(answer)).toEqual(['a', 'b', 'c'])
+    expect(ids(answer)).toEqual(['c', 'a', 'b'])
   })
 
   it('asks nothing when every id is cached and answers the reused meta', async () => {
@@ -164,10 +164,10 @@ describe('monitoring queries', () => {
     const queryClient = new QueryClient()
     await seed(api, queryClient)
     const answer = await queryClient.fetchQuery(
-      overviewRowsOptions(api, queryClient, ['a', 'b'], ['state']),
+      overviewRowsOptions(api, queryClient, ['b', 'a'], ['state']),
     )
     expect(asked).toHaveLength(0)
-    expect(ids(answer)).toEqual(['a', 'b'])
+    expect(ids(answer)).toEqual(['b', 'a'])
     expect(answer.meta.serverTime).toBe('2026-12-01T10:00:03.000Z')
   })
 
