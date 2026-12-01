@@ -51,6 +51,7 @@ import {
   getPasses,
   type PassOutcome,
   type PassPart,
+  passBatches,
   passLoadLimits,
   passTtlSeconds,
 } from './pass.cache.js'
@@ -1399,5 +1400,39 @@ describe('kept passes', () => {
     await getPasses([closedRequest(id as string), shiftRequest(id as string, { keepUntil })], PARTS)
     expect(await KeptPass.countDocuments()).toBe(0)
     expect(await raw.keys('performance:pass:*')).toHaveLength(8)
+  })
+})
+
+describe('the weight of kept pieces', () => {
+  const dayPiece = (d: number, keepUntil?: Date): PassRequest => ({
+    workCenterId: 'a'.repeat(24),
+    from: new Date(Date.UTC(2026, 0, d)),
+    to: new Date(Date.UTC(2026, 0, d + 1)),
+    end: new Date(Date.UTC(2026, 0, d + 1)),
+    step: 'day',
+    variant: 'production',
+    ...(keepUntil ? { keepUntil } : {}),
+  })
+  const keepUntil = new Date(Date.now() + 24 * 60 * 60_000)
+
+  it('[HIGH] a kept piece weighs its period and its own share; any other pass only its period', () => {
+    expect(oeeLoad.workCenterDaysOf(dayPiece(1))).toBe(1)
+    expect(oeeLoad.workCenterDaysOf(dayPiece(1, keepUntil))).toBe(
+      1 + oeeLoad.passLoadWeights.keptPiece,
+    )
+    expect(oeeLoad.passLoadWeights.keptPiece).toBeGreaterThan(0)
+  })
+
+  it('[HIGH] a batch of kept day pieces holds as many as fit the bound with their shares', () => {
+    const limits = { ...passLoadLimits }
+    try {
+      passLoadLimits.workCenterDays = 13
+      const pieces = Array.from({ length: 20 }, (_, i) => dayPiece(i + 1, keepUntil))
+      const perBatch = Math.floor(13 / (1 + oeeLoad.passLoadWeights.keptPiece))
+      expect(passBatches(pieces).map(b => b.length)).toEqual([perBatch, 20 - perBatch])
+      expect(perBatch).toBeLessThan(13)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+    }
   })
 })
