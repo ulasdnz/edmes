@@ -741,9 +741,10 @@ describe('GET /monitoring/production: edge cases', () => {
 
     await answer(range)
 
-    expect(passes).toHaveBeenCalledOnce()
-    const lanes = passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))
-    expect(lanes?.length).toBeGreaterThan(0)
+    const lanes = passes.mock.calls.flatMap(([requests]) =>
+      requests.map(r => passCache.passLoadOf(r)),
+    )
+    expect(lanes.length).toBeGreaterThan(0)
     expect(new Set(lanes)).toEqual(new Set([load]))
   })
 
@@ -1084,7 +1085,7 @@ describe('GET /monitoring/production: closed periods kept', () => {
   it.each([
     ['last30Days', 30],
     ['last7Days', 5],
-  ] as const)('[HIGH] %s heavier than the load bound is read a batch at a time, none heavier than the bound and each answered before the next is asked for, and equals the chart read at once', async (range, bound) => {
+  ] as const)('[HIGH] %s heavier than the load bound is read in batches none heavier than the bound, a kept one and one of the others at a time, and equals the chart read at once', async (range, bound) => {
     history()
     const once = await answer(range)
     await redisClient.flushall()
@@ -1111,7 +1112,7 @@ describe('GET /monitoring/production: closed periods kept', () => {
       expect(batched).toEqual(once)
       expect(passes.mock.calls.length).toBeGreaterThan(1)
       expect(Math.max(...weights)).toBeLessThanOrEqual(bound)
-      expect(mostOpen).toBe(1)
+      expect(mostOpen).toBeLessThanOrEqual(2)
     } finally {
       Object.assign(passLoadLimits, limits)
     }

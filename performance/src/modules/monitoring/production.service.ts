@@ -13,7 +13,7 @@ import type {
   PassSummary,
   UnitFigures,
 } from '../oee/oee.compute.js'
-import { getPasses, passBatches } from '../oee/pass.cache.js'
+import { getPasses, isKeptPass, passBatches } from '../oee/pass.cache.js'
 import { excludedOf, logFailure } from './failure-log.js'
 import type { ProductionRange } from './production.validators.js'
 import {
@@ -215,6 +215,8 @@ function weekPieces(
   return pieces
 }
 
+type ChartPass = { summary: PassSummary; buckets: PassBucket[] }
+
 type UnitSums = { totals: UnitFigures & { toEnd: number }; buckets: Map<string, UnitFigures> }
 
 const zero = (): UnitFigures => ({ good: 0, plan: 0, scrap: 0, planMinutes: 0 })
@@ -265,7 +267,7 @@ function seriesSums(plan: ChartPlan, withEnd: boolean) {
   }
 
   return {
-    add({ summary, buckets }: { summary: PassSummary; buckets: PassBucket[] }): void {
+    add({ summary, buckets }: ChartPass): void {
       const p = summary.production
       for (const [uom, figures] of Object.entries(p.byUom)) add(unit(uom).totals, figures)
       if (withEnd && p.planToEnd !== null && p.planToEndUom !== null) {
@@ -367,24 +369,42 @@ export async function readProduction(
 
       const sums = seriesSums(plan, name === 'currentShift')
       const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []
-      // A batch at a time, each added into the sums before the next is asked for (passBatches); the
-      // current shift loads in its own lane, the other ranges as history (passLoadOf). An outage
-      // fails the chart whole, so the batches after it are never asked for.
-      for (const batch of passBatches(plan.requests)) {
-        const outcomes = await getPasses(batch, ['summary', 'buckets'])
-        for (const request of batch) {
-          const outcome = outcomes.get(request)
-          if (!outcome) throw new Error('A production pass is missing')
-          if (!outcome.ok) failed.push({ workCenterId: request.workCenterId, ...outcome })
-          else {
-            sums.add({
-              summary: outcome.parts.summary as PassSummary,
-              buckets: outcome.parts.buckets ?? [],
-            })
+      // A batch at a time, each taken before the next is asked for (passBatches); the current shift
+      // loads in its own lane, the other ranges as history (passLoadOf). An outage fails the chart
+      // whole, so the batches after it are never asked for.
+      let outage = false
+      const read = async (requests: PassRequest[], take: (pass: ChartPass) => void) => {
+        for (const batch of passBatches(requests)) {
+          if (outage) return
+          const outcomes = await getPasses(batch, ['summary', 'buckets'])
+          for (const request of batch) {
+            const outcome = outcomes.get(request)
+            if (!outcome) throw new Error('A production pass is missing')
+            if (!outcome.ok) {
+              failed.push({ workCenterId: request.workCenterId, ...outcome })
+              outage ||= outcome.outage
+            } else {
+              take({
+                summary: outcome.parts.summary as PassSummary,
+                buckets: outcome.parts.buckets ?? [],
+              })
+            }
           }
         }
-        if (failed.some(f => f.outage)) break
       }
+      // The kept passes and the others are read side by side, so a refresh reads its closed periods
+      // from the store while the period running is computed. The kept ones go into the sums batch by
+      // batch; the others, one live pass a work center, wait and go in after them, so the sums add
+      // up in one order whichever read ends first.
+      const live: ChartPass[] = []
+      await Promise.all([
+        read(
+          plan.requests.filter(r => !isKeptPass(r)),
+          pass => live.push(pass),
+        ),
+        read(plan.requests.filter(isKeptPass), sums.add),
+      ])
+      for (const pass of live) sums.add(pass)
       const { failure, excluded } = excludedOf(failed)
       if (failure) throw failure.error
       for (const { workCenterIds, cause } of excluded) {

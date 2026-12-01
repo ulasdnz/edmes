@@ -55,6 +55,9 @@ const isLive = (r: PassRequest, now: number): boolean =>
 const isKept = (r: PassRequest, now: number): boolean =>
   r.keepUntil !== undefined && !isLive(r, now)
 
+/** Whether the pass is read from the kept store, as of now. */
+export const isKeptPass = (r: PassRequest): boolean => isKept(r, Date.now())
+
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 // The passes this process is computing, by key, until their parts are written
