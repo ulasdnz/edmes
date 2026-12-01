@@ -91,3 +91,26 @@ describe('request timeouts', () => {
     ).rejects.toSatisfy(isAbortError)
   })
 })
+
+// Node's fetch follows a Request's signal through a weak reference to the Request it came from.
+// The client wraps each request in a second Request, so a full collection between the two could
+// drop the first one and, with it, the caller's signal.
+describe('the caller’s signal across a garbage collection', () => {
+  it('still ends a request when the collector runs before the signal fires', async () => {
+    const v8 = await import('node:v8')
+    const vm = await import('node:vm')
+    v8.setFlagsFromString('--expose-gc')
+    const collect = vm.runInNewContext('gc') as () => void
+
+    const c = client(await serve(1000))
+    const answer = c.GET('/users', { signal: AbortSignal.timeout(50) }).then(
+      () => 'answered',
+      (error: unknown) => (error as { kind?: string }).kind,
+    )
+    for (let i = 0; i < 5; i++) {
+      collect()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    expect(await answer).toBe('timeout')
+  })
+})
