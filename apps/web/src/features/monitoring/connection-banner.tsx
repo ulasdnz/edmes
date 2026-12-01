@@ -2,7 +2,7 @@ import { useAppCore, useConnection, useSession } from '@mes/frontend/core'
 import { formatInstant } from '@mes/frontend/time'
 import { Banner } from '@mes/ui/components/banner'
 import { Button } from '@mes/ui/components/button'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 export function ConnectionBanner(): ReactNode {
@@ -18,7 +18,11 @@ function LostNotice(props: { since: Date | null }): ReactNode {
   const { realtime } = useAppCore()
   const { plantTimezone, serverClock } = useSession()
   const [appeared] = useState(() => serverClock?.now() ?? new Date())
-  const time = formatInstant((props.since ?? appeared).toISOString(), {
+  // The outage began at the earliest moment known while not live; a later status never moves it
+  const earliest = useRef<Date | null>(null)
+  const candidate = props.since ?? appeared
+  if (!earliest.current || candidate < earliest.current) earliest.current = candidate
+  const time = formatInstant(earliest.current.toISOString(), {
     timeZone: plantTimezone ?? 'UTC',
     locale: i18n.language,
     style: 'time',

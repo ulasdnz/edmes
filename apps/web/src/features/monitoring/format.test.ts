@@ -33,6 +33,12 @@ describe('formatPercent', () => {
     expect(formatPercent(0.714, 'tr')).toBe('%71,4')
     expect(formatPercent(1, 'en')).toBe('100.0%')
   })
+
+  it('never prints a negative zero', () => {
+    expect(formatPercent(-0.0004, 'en')).toBe('0.0%')
+    expect(formatPercent(-0.0004, 'tr')).toBe('%0,0')
+    expect(formatPercent(-0, 'en')).toBe('0.0%')
+  })
 })
 
 describe('formatQuantity', () => {
@@ -47,6 +53,11 @@ describe('formatPoints', () => {
     expect(formatPoints(1.6, 'en')).toBe('1.6')
     expect(formatPoints(2, 'en')).toBe('2.0')
     expect(formatPoints(1.6, 'tr')).toBe('1,6')
+  })
+
+  it('formats the magnitude: the sign is the arrow of the UI', () => {
+    expect(formatPoints(-1.6, 'en')).toBe('1.6')
+    expect(formatPoints(-1.6, 'tr')).toBe('1,6')
   })
 
   it('never prints a negative zero', () => {

@@ -16,22 +16,23 @@ export function formatDuration(seconds: number, t: TFunction): string {
 }
 
 export function formatPercent(ratio: number, language: string): string {
+  // a ratio that rounds to zero has no sign
+  const shown = Math.abs(ratio) < 0.0005 ? 0 : ratio
   return new Intl.NumberFormat(language, {
     style: 'percent',
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
-  }).format(ratio)
+  }).format(shown)
 }
 
 export function formatQuantity(value: number, language: string): string {
   return new Intl.NumberFormat(language).format(value)
 }
 
-// One decimal; the UI shows the direction by an arrow. A value that rounds to zero has no sign.
+// The magnitude with one decimal; the UI draws the direction as an arrow from the sign
 export function formatPoints(points: number, language: string): string {
-  const rounded = Math.round(points * 10) / 10 || 0
   return new Intl.NumberFormat(language, {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
-  }).format(rounded)
+  }).format(Math.abs(points))
 }

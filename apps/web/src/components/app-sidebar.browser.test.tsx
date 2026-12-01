@@ -93,7 +93,7 @@ describe('AppSidebar active item', () => {
     await page.viewport(414, 896)
   })
 
-  async function renderAt(path: string) {
+  async function renderAt(path: string, width = 1280) {
     serveApi(() => ({
       body: {
         data: {
@@ -112,7 +112,7 @@ describe('AppSidebar active item', () => {
     }))
     const core = createTestCore()
     await signIn(core, fakeToken(new Date()))
-    await page.viewport(1280, 900)
+    await page.viewport(width, 900)
     return renderInApp(<AppSidebar userId={USER} />, { core, router: true, path })
   }
 
@@ -135,5 +135,20 @@ describe('AppSidebar active item', () => {
     await expect
       .element(screen.getByRole('link', { name: 'Overview' }))
       .not.toHaveAttribute('aria-current')
+  })
+
+  // the collapsed rail links a group by its first item, which for Monitoring is /
+  it('marks the Monitoring rail link active on / and on /live-floor, not on /users', async () => {
+    for (const [path, active] of [
+      ['/', true],
+      ['/live-floor', true],
+      ['/users', false],
+    ] as const) {
+      const screen = await renderAt(path, 1000)
+      const link = screen.getByRole('link', { name: 'Monitoring' })
+      if (active) await expect.element(link).toHaveAttribute('aria-current', 'page')
+      else await expect.element(link).not.toHaveAttribute('aria-current')
+      screen.unmount()
+    }
   })
 })

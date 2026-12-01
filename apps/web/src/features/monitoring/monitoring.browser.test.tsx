@@ -69,6 +69,7 @@ describe('Elapsed', () => {
 
 describe('ConnectionBanner', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -87,6 +88,30 @@ describe('ConnectionBanner', () => {
     await expect.element(screen.getByText(/Values below are frozen/)).toBeVisible()
     await screen.getByRole('button', { name: 'Retry now' }).click()
     expect(retry).toHaveBeenCalledOnce()
+  })
+
+  // The browser cannot host the Socket.io server, so a recovered session stays "reconnecting": the
+  // banner must keep dating the outage from its first moment through every status change
+  it('keeps the first moment of the outage while the status changes', async () => {
+    let up = true
+    serveApi(() => (up ? { body: { data: ME, meta: meta() } } : 'network-error'))
+    const core = createTestCore()
+    await signIn(core, fakeToken(new Date()))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T09:00:30.000Z'))
+    const screen = await renderInApp(<ConnectionBanner />, { core })
+    await expect.element(screen.getByText(/since 12:00\./)).toBeVisible()
+
+    vi.setSystemTime(new Date('2026-12-01T09:10:30.000Z'))
+    up = false
+    await core.session.refresh()
+    await expect.element(screen.getByText(/since 12:00\./)).toBeVisible()
+
+    vi.setSystemTime(new Date('2026-12-01T09:20:30.000Z'))
+    up = true
+    await core.session.refresh()
+    await expect.element(screen.getByText(/since 12:00\./)).toBeVisible()
+    await expect.element(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
   })
 
   // scenario: Elapsed and ConnectionBanner / happy path / live shows no banner
