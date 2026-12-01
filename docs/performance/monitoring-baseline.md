@@ -891,5 +891,29 @@ Measured on 2026-12-01 with `e2e/src/monitoring/closed-periods.measure.test.ts` 
 | Heap after a full GC (`--trace-gc`), max | 128.8 MB | 157.4 MB |
 
 - The Live floor stays within spec 2026-11-25 section 8's 19,000 ms cold budget in every step, before and after.
-- **Cost:** a fill holds the heap and the event loop longer. It happens after a start, a gap in the events or a deploy: one request then holds 13,340 kept day pieces' results where it held 460 passes, and the chunk bound counts loaded contexts, not results held. The peak, 157.4 MB, is 59 % of Node's 268 MB heap. Holding a fill's results within the bound is a follow-up.
+- **Cost in that first measurement:** a fill held the heap and the event loop longer: one request held 13,340 kept day pieces' results where it held 460 passes, and the peak was 157.4 MB, 59 % of Node's 268 MB heap. The fill is bounded since; see below.
 - **The store at plant 460** after both long charts and the Overview: 23,000 kept passes (13,340 days, 9,200 shift pieces, 460 previous shifts), 26.0 MB of data (1.1 KB a pass), 2.7 MB on disk compressed, 2.7 MB of indexes.
+
+**The fill bounded, and compared with `main`.** The table above is the first measurement (eec42c5), where a fill held every piece's result. Since then:
+
+- a chart asks for its passes in batches no heavier than the load bound and adds each into its sums before the next (`passBatches`);
+- a kept piece weighs its period plus 0.3 work center-days (`passLoadWeights`), from the 0.0056 MB a piece measured while 3,666 pieces were held;
+- the kept passes and the ones computed are read side by side, sharing one outage state: after an outage in either, the other sends no load and the chart answers within the failed call's deadline.
+
+Scenario (c) of the concurrent harness (two `last30Days`, a `last7Days`, the Live floor at 400, the Overview, `today` and two `GET /oee`), store empty, on 2026-12-01, mains power, two runs each back to back on `main` at 202898c and on this branch at 3d2b8d4:
+
+| (c), store empty | `main` 1 | `main` 2 | Branch 1 | Branch 2 |
+|---|---|---|---|---|
+| Heap after a full GC, max | 129.5 MB | 133.2 MB | 132.6 MB | 137.9 MB |
+| `last30Days` | 163.5 / 172.9 s | 175.9 / 183.5 s | 108.0 / 104.0 s | 104.4 / 100.4 s |
+| `last7Days` | 79.8 s | 82.2 s | 71.5 s | 54.0 s |
+| Live floor at 400 | 21.2 s | 22.4 s | 13.0 s | 7.0 s |
+| The Overview | 62.8 s | 58.8 s | 37.5 s | 47.7 s |
+| Chart `today` | 64.7 s | 59.6 s | 39.1 s | 33.2 s |
+| Exits, failed sections | none | none | none | none |
+
+- **(c) runs at the bound on `main` too:** 129.5 and 133.2 MB against the bound's 134 MB. The branch is 3 to 5 MB above it, within the spread between two runs of one build (the same branch code gave 140.0, 143.4 and 151.1 MB in three earlier runs), and one branch run is over 134 MB.
+- Two and three `last30Days` at once, store empty (488cf72): 130.6 and 128.6 MB, fills in 84 to 89 s.
+- **A refresh on the branch** (3d2b8d4, the closed-periods measurement, one run): `last30Days` 2.5 s, `last7Days` 3.7 s, the Overview 10.5 s; the screens together: Live floor 9.5 s, Overview 10.9 s, `last30Days` 5.5 s, `last7Days` 9.7 s. Filling the store: `last30Days` 70.5 s, `last7Days` 15.3 s.
+- **Where the heap goes at the peak of (c)** (sampling heap profile after the major GC that left the highest heap, `e2e/src/support/heap-hook.cjs`): 26.9 MB is the data loaded from the other services, which the bound counts; no other site holds 8 MB, and about 55 MB is spread over sites under 2 MB each.
+- **Follow-up:** the weight counts loaded days and kept pieces, not the working memory each request in flight needs. With many requests at once, as in (c), that part decides whether the heap ends just under or just over the bound, on `main` as on the branch.

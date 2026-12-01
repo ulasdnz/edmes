@@ -13,7 +13,7 @@ import type {
   PassSummary,
   UnitFigures,
 } from '../oee/oee.compute.js'
-import { getPasses, isKeptPass, passBatches } from '../oee/pass.cache.js'
+import { getPasses, isKeptPass, type PassRead, passBatches } from '../oee/pass.cache.js'
 import { excludedOf, logFailure } from './failure-log.js'
 import type { ProductionRange } from './production.validators.js'
 import {
@@ -372,17 +372,21 @@ export async function readProduction(
       // A batch at a time, each taken before the next is asked for (passBatches); the current shift
       // loads in its own lane, the other ranges as history (passLoadOf). An outage fails the chart
       // whole, so the batches after it are never asked for.
-      let outage = false
+      // Both reads share one PassRead: after an outage in either, the other's load, which may be
+      // waiting for room, sends no call, and the chart answers at once, within the failed call's
+      // deadline (N3).
+      const passRead: PassRead = { outage: null }
+      const stopped = new Error('The chart met an outage')
       const read = async (requests: PassRequest[], take: (pass: ChartPass) => void) => {
         for (const batch of passBatches(requests)) {
-          if (outage) return
-          const outcomes = await getPasses(batch, ['summary', 'buckets'])
+          if (passRead.outage) throw stopped
+          const outcomes = await getPasses(batch, ['summary', 'buckets'], passRead)
           for (const request of batch) {
             const outcome = outcomes.get(request)
             if (!outcome) throw new Error('A production pass is missing')
             if (!outcome.ok) {
               failed.push({ workCenterId: request.workCenterId, ...outcome })
-              outage ||= outcome.outage
+              if (outcome.outage) passRead.outage ??= { error: outcome.error }
             } else {
               take({
                 summary: outcome.parts.summary as PassSummary,
@@ -390,6 +394,7 @@ export async function readProduction(
               })
             }
           }
+          if (passRead.outage) throw stopped
         }
       }
       // The kept passes and the others are read side by side, so a refresh reads its closed periods
@@ -403,7 +408,9 @@ export async function readProduction(
           pass => live.push(pass),
         ),
         read(plan.requests.filter(isKeptPass), sums.add),
-      ])
+      ]).catch(error => {
+        if (error !== stopped) throw error
+      })
       for (const pass of live) sums.add(pass)
       const { failure, excluded } = excludedOf(failed)
       if (failure) throw failure.error

@@ -931,6 +931,37 @@ describe('GET /monitoring/production: edge cases', () => {
     }
   })
 
+  it('[HIGH] production stops answering the 30-day chart while its other read waits for room → 503 within one production deadline, and the waiting read sends no load', async () => {
+    const limits = { ...passLoadLimits }
+    const deadlines = { ...callDeadlineMs }
+    const DEADLINE_MS = 1000
+    try {
+      // The kept days and the day running are read side by side, and do not fit the bound together
+      passLoadLimits.workCenterDays = 30
+      callDeadlineMs.production = DEADLINE_MS
+      for (let i = 0; i < 4; i++) running()
+      // Production accepts every call and never answers
+      floor.hanging.add('/internal/v1/job-order-windows:batch')
+      floor.hanging.add('/internal/v1/work-center-jobs:batch')
+      const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+      const started = performance.now()
+      const res = await get('last30Days')
+      const tookMs = performance.now() - started
+      // What a load let through after the answer would send its calls now
+      await new Promise(resolve => setTimeout(resolve, 300))
+
+      expect(res.status).toBe(503)
+      expect(res.body.error.code).toBe('monitoring.section_unavailable')
+      expect(tookMs).toBeLessThan(2 * DEADLINE_MS)
+      expect(loads).toHaveBeenCalledOnce()
+      expect(callsTo('/internal/v1/job-order-windows:batch')).toHaveLength(1)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+      Object.assign(callDeadlineMs, deadlines)
+    }
+  })
+
   it('the work center ids failing → 503 monitoring.section_unavailable', async () => {
     running()
     floor.failing.set('/internal/v1/work-centers/active-physical', 503)

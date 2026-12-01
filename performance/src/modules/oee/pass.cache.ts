@@ -65,6 +65,14 @@ const inflight = new Map<string, Promise<Settled>>()
 
 type Computed = Map<PassRequest, Settled>
 
+// One read that asks for its passes in several getPasses calls, some side by side: the first outage
+// any of them meets. A load of the read checks it before it cuts a chunk and again once the chunk has
+// room, so after an outage no further load of the read sends a call to the struggling service; its
+// passes fail with the same outage.
+export interface PassRead {
+  outage: { error: unknown } | null
+}
+
 // The asked parts of each pass that Redis holds whole, read with one MGET. A pass missing any of
 // them, or holding one that cannot be parsed, is not cached. A failed read is no cache, as a failed
 // cacheGet is.
@@ -291,6 +299,7 @@ async function computeChunk(
   computed: Computed,
   load: PassLoad,
   budget: number,
+  read: PassRead | undefined,
 ): Promise<{ error: unknown } | undefined> {
   const passes: Array<[PassRequest, PassResult]> = []
   // The tag each computed pass read, for a kept one's late samples
@@ -301,6 +310,13 @@ async function computeChunk(
   let since: number | null = null
   try {
     await withLoadWeight(load, weight, budget, async () => {
+      // Another load of the read met an outage while this one waited for room
+      if (read?.outage) {
+        const { error } = read.outage
+        for (const request of chunk) computed.set(request, { ok: false, error, outage: true })
+        outage = read.outage
+        return
+      }
       since = beginKeptLoad()
       try {
         const contexts = await loadContexts(chunk)
@@ -321,11 +337,14 @@ async function computeChunk(
             const isOutage = failure !== undefined && error === failure
             computed.set(request, { ok: false, error, outage: isOutage })
             if (isOutage && !outage) outage = { error }
+            // Before the weight is released: the read's load waiting for it starts at once
+            if (isOutage && read) read.outage ??= outage as { error: unknown }
           }
         }
       } catch (error) {
         for (const request of chunk) computed.set(request, { ok: false, error, outage: true })
         outage = { error }
+        if (read) read.outage ??= outage
       }
     })
     countPass(passes.length)
@@ -356,16 +375,28 @@ async function computeChunk(
 // passed and sends the struggling service nothing more. The reads that come in chunks, the long
 // chart ranges and GET /oee over long periods, fail whole on any outage anyway (Ruling 32); a Live
 // floor's current shift stays one chunk.
-async function loadAndCompute(requests: PassRequest[], load: PassLoad): Promise<Computed> {
+async function loadAndCompute(
+  requests: PassRequest[],
+  load: PassLoad,
+  read: PassRead | undefined,
+): Promise<Computed> {
   const computed: Computed = new Map()
   for (let start = 0; start < requests.length; ) {
     if (start > 0) await new Promise(setImmediate)
+    if (read?.outage) {
+      const { error } = read.outage
+      for (const request of requests.slice(start)) {
+        computed.set(request, { ok: false, error, outage: true })
+      }
+      break
+    }
     const budget =
       passLoadLimits.workCenterDays - (load === 'history' ? currentShiftReserve(new Date()) : 0)
     const chunk = nextChunk(requests, start, budget)
     start += chunk.length
-    const outage = await computeChunk(chunk, computed, load, budget)
+    const outage = await computeChunk(chunk, computed, load, budget, read)
     if (outage) {
+      if (read) read.outage ??= outage
       for (const request of requests.slice(start)) {
         computed.set(request, { ok: false, error: outage.error, outage: true })
       }
@@ -378,9 +409,13 @@ async function loadAndCompute(requests: PassRequest[], load: PassLoad): Promise<
 // Starts the passes and holds each in the in-flight map, from before the load's first await until
 // its parts are written or it failed. Requests reach here only for keys not in flight. The entries
 // leave in the load's own chain, so every promise it makes is one a caller awaits.
-function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promise<Settled>> {
+function startPasses(
+  requests: PassRequest[],
+  kind: PassLoad,
+  read: PassRead | undefined,
+): Map<string, Promise<Settled>> {
   const keys = requests.map(passKey)
-  const load = loadAndCompute(requests, kind).finally(() => {
+  const load = loadAndCompute(requests, kind, read).finally(() => {
     for (const key of keys) inflight.delete(key)
   })
   const started = new Map<string, Promise<Settled>>()
@@ -407,11 +442,13 @@ function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promi
  *    and read from there in queries of at most keptReadLimits.keysPerQuery keys;
  * 5. countPass gets the number computed.
  * A failed pass is never cached; the requests waiting on it get the same error, and the other
- * passes of the call are answered.
+ * passes of the call are answered. A read that asks in several calls passes them one PassRead: after
+ * an outage in any of them, none of its loads sends a further call.
  */
 export async function getPasses(
   requests: PassRequest[],
   parts: PassPart[],
+  read?: PassRead,
 ): Promise<Map<PassRequest, PassOutcome>> {
   const byKey = new Map<string, PassRequest[]>()
   for (const request of requests) {
@@ -456,7 +493,7 @@ export async function getPasses(
   for (const request of missing) lanes[passLoadOf(request, now)].push(request)
   for (const load of ['currentShift', 'history'] as const) {
     if (lanes[load].length === 0) continue
-    for (const [key, pass] of startPasses(lanes[load], load)) pending.set(key, pass)
+    for (const [key, pass] of startPasses(lanes[load], load, read)) pending.set(key, pass)
   }
 
   const outcomes = new Map<string, PassOutcome>(
