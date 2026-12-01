@@ -61,3 +61,8 @@ catalog:
   lucide-react: ^1.75.0
   echarts: ^6.1.0
   sonner: ^2.0.8
+
+# engine.io-client and socket.io-adapter pin ws ~8.21.0, which GHSA-37g9-w4hg-h9qr covers (fixed
+# in 8.23.0, the version engine.io already resolves). Remove once both allow it.
+overrides:
+  'ws@>=8.0.0 <8.23.0': ^8.23.0
