@@ -1,0 +1,127 @@
+import type { WorkCenterEntry } from '@mes/frontend/data/performance/monitoring-types'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { unavailable } from '../../test/fake-api'
+import { renderInApp } from '../../test/render'
+import { OverviewPage } from './overview-page'
+import {
+  has,
+  monitoringRequests,
+  rowEntry,
+  serve,
+  signedInCore,
+  URGENT_CODES,
+} from './test-fixtures'
+
+async function show() {
+  const core = await signedInCore()
+  return renderInApp(<OverviewPage range='currentShift' onRangeChange={() => {}} />, {
+    core,
+    router: true,
+    path: '/',
+  })
+}
+
+type Screen = Awaited<ReturnType<typeof show>>
+
+const row = (screen: Screen, code: string) =>
+  screen.getByRole('listitem', { name: new RegExp(`^Press ${code},`) })
+
+// What the server answers to a holder of the job and stop permissions only
+function jobAndTimeline(code: string): WorkCenterEntry {
+  const { workCenterId, name, job, timeline } = rowEntry(code)
+  return { workCenterId, code, name, job, timeline, errors: [] }
+}
+
+describe('overview page', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  // scenario: OverviewPage / happy path / a Viewer's requests
+  it('asks a Viewer for the list, the eight most urgent rows and the plant, nothing else', async () => {
+    const asked = serve()
+    const screen = await show()
+    await has(row(screen, 'INJ-03'), 'JO-INJ-03')
+    await expect.element(screen.getByRole('region', { name: 'OEE', exact: true })).toBeVisible()
+    await expect.element(screen.getByRole('region', { name: 'Open stops' })).toBeVisible()
+    await expect.element(screen.getByRole('heading', { name: 'Overview' })).toBeVisible()
+
+    const requests = monitoringRequests(asked)
+    const list = requests.filter(
+      request => request.path === '/monitoring/work-centers' && !request.query.has('workCenterIds'),
+    )
+    const rows = requests.filter(request => request.query.has('workCenterIds'))
+    const plantRequests = requests.filter(request => request.path === '/monitoring/plant')
+    expect(list).toHaveLength(1)
+    expect(list[0]?.query.get('include')).toBe('state,stops')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.query.get('workCenterIds')).toBe(
+      URGENT_CODES.map(code => `id-${code}`)
+        .sort()
+        .join(','),
+    )
+    expect(rows[0]?.query.get('include')).toBe(
+      'shift,job,production,operators,oee,oeePrevious,timeline,signal',
+    )
+    expect(plantRequests).toHaveLength(1)
+    expect(requests).toHaveLength(3)
+  })
+
+  // scenario: OverviewPage / authorization / no readPlantMetrics → no plant request, no cards
+  it('asks nothing of the plant and draws no plant parts without readPlantMetrics', async () => {
+    const asked = serve({
+      permissions: ['accessWebApp', 'readJobOrders', 'readUnplannedStops', 'readPlannedStops'],
+      details: jobAndTimeline,
+    })
+    const screen = await show()
+    await has(row(screen, 'INJ-03'), 'JO-INJ-03')
+    const requests = monitoringRequests(asked)
+    expect(requests.filter(request => request.path === '/monitoring/plant')).toHaveLength(0)
+    const rows = requests.filter(request => request.query.has('workCenterIds'))
+    expect(rows[0]?.query.get('include')).toBe('job,timeline')
+    expect(screen.getByRole('region', { name: 'OEE', exact: true }).elements()).toHaveLength(0)
+    expect(screen.getByRole('region', { name: 'Work centers' }).elements()).toHaveLength(0)
+    const text = screen.container.textContent ?? ''
+    expect(text).not.toContain('Plant OEE')
+    expect(text).not.toContain('Could not load')
+    expect(text).not.toContain('No operator')
+    expect(text).not.toContain('Operators')
+    expect(text).not.toMatch(/\d%/)
+    await expect.element(screen.getByRole('region', { name: 'Open stops' })).toBeVisible()
+  })
+
+  // scenario: OverviewPage / authorization / user with no work center
+  it('says no work center is assigned where the rows are, and keeps the cards', async () => {
+    const asked = serve({ list: [] })
+    const screen = await show()
+    await expect
+      .element(screen.getByText('No work centers are assigned to you', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByRole('region', { name: 'OEE', exact: true })).toBeVisible()
+    expect(screen.getByRole('listitem').elements()).toHaveLength(0)
+    expect(monitoringRequests(asked).filter(r => r.query.has('workCenterIds'))).toHaveLength(0)
+    expect(screen.getByRole('region', { name: 'Open stops' }).elements()).toHaveLength(0)
+  })
+
+  it('shows an error with Try again where the rows are when the list fails, and keeps the cards', async () => {
+    let failing = true
+    serve({ listAnswer: () => (failing ? unavailable : undefined) })
+    const screen = await show()
+    await expect
+      .element(screen.getByRole('alert').getByText('The work centers could not be loaded'))
+      .toBeVisible()
+    await expect.element(screen.getByRole('region', { name: 'OEE', exact: true })).toBeVisible()
+    failing = false
+    await screen.getByRole('button', { name: 'Try again' }).click()
+    await has(row(screen, 'INJ-02'), 'JO-INJ-02')
+  })
+
+  it('shows skeleton rows, no numbers, while the list loads', async () => {
+    serve({ listAnswer: () => new Promise<never>(() => {}) })
+    const screen = await show()
+    await expect
+      .element(screen.getByRole('status', { name: 'Loading work centers…' }))
+      .toBeVisible()
+    expect(screen.getByRole('listitem').elements()).toHaveLength(0)
+  })
+})

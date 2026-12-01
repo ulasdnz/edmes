@@ -10,9 +10,8 @@ import { memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Elapsed } from '../monitoring/elapsed'
 import { formatDuration, formatPercent, formatQuantity } from '../monitoring/format'
+import { initials, Missing, whyMissing } from '../monitoring/sections'
 import { type PillState, pillState, stateLabelKey } from '../monitoring/state'
-
-type Section = WorkCenterEntry['errors'][number]['section']
 
 const BAND: Record<PillState, string> = {
   running: 'bg-state-running-bg text-state-running-fg',
@@ -26,36 +25,6 @@ const FILL: Record<PillState, string> = {
   unplanned: 'bg-state-unplanned',
   planned: 'bg-state-planned',
   idle: 'bg-state-idle',
-}
-
-// A section answered null: the reason the answer lacks it, or nothing when null is the answer
-// (no job order is running)
-function whyMissing(
-  entry: WorkCenterEntry,
-  section: Section,
-): 'no_context' | 'unavailable' | 'hidden' | null {
-  const error = entry.errors.find(item => item.section === section)
-  if (!error) return null
-  if (error.code === 'monitoring.no_context') return 'no_context'
-  if (error.code === 'auth.insufficient_permissions') return 'hidden'
-  return 'unavailable'
-}
-
-function Missing(props: { why: 'no_context' | 'unavailable' }): ReactNode {
-  const { t } = useTranslation()
-  return (
-    <span className='text-text-3'>
-      {props.why === 'no_context' ? t('monitoring.noContext') : t('monitoring.couldNotLoad')}
-    </span>
-  )
-}
-
-function initials(name: string | null): string {
-  const words = (name ?? '').split(/\s+/).filter(Boolean)
-  if (words.length === 0) return '?'
-  const first = words[0] as string
-  const last = words.length > 1 ? (words[words.length - 1] as string) : ''
-  return `${[...first][0] ?? ''}${[...last][0] ?? ''}`.toLocaleUpperCase()
 }
 
 function Operators(props: { entry: WorkCenterEntry }): ReactNode {
@@ -105,7 +74,7 @@ function JobBlock(props: { entry: WorkCenterEntry }): ReactNode {
     const since = entry.state?.value === 'idle' ? entry.state.since : null
     return (
       <>
-        <div className='text-text-3'>{t('liveFloor.noJob')}</div>
+        <div className='text-text-3'>{t('monitoring.noJob')}</div>
         {since && (
           <div className='text-[13px] text-text-3'>
             {t('liveFloor.lastJobEnded', {

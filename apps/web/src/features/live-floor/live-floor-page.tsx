@@ -136,7 +136,10 @@ export function LiveFloorPage(props: {
     return (
       <>
         {title}
-        <EmptyState title={t('liveFloor.empty')} message={t('liveFloor.emptyMessage')} />
+        <EmptyState
+          title={t('monitoring.noWorkCenters')}
+          message={t('monitoring.noWorkCentersMessage')}
+        />
       </>
     )
   }

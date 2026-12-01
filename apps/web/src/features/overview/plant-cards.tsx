@@ -367,7 +367,7 @@ function SkeletonCards(): ReactNode {
 }
 
 export function PlantCards(props: {
-  query: UseQueryResult<PlantAnswer>
+  query: UseQueryResult<PlantAnswer, unknown>
   openStopsAnchor: boolean
 }): ReactNode {
   const { t } = useTranslation()
