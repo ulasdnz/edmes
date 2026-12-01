@@ -29,7 +29,7 @@ const csv = z.string().transform(v =>
 export const monitoringWorkCentersQuerySchema = z.object({
   workCenterIds: csv.pipe(z.array(objectIdSchema).min(1)).optional().meta({
     description:
-      'Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see.',
+      'Comma-separated work center ids. Ids the caller cannot see, virtual work centers and archived work centers are left out; without it, every active physical work center the caller can see.',
   }),
   include: csv
     .pipe(z.array(z.enum(SECTIONS)).min(1))

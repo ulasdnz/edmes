@@ -651,7 +651,8 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 
 ### happy path
 - no `include` → each entry has `workCenterId`, `code`, `name`, `state`, `job` and `errors`; no other section key is present
-- no `workCenterIds` → every physical work center the caller can see
+- CHANGED (Ruling 56): no `workCenterIds` → every active physical work center the caller can see
+- [Ruling 56] no `workCenterIds`, an archived work center among the caller's `workCenterIds` → left out of the answer
 - a caller who sees no work center → 200 with `data: []`
 - 400 visible work centers → 400 answered (no cap)
 - `state` → `{ value, since, asOf }`, derived as `deriveState` says
@@ -704,6 +705,7 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 ### authorization
 - [CRITICAL] an id outside the caller's `workCenterIds`, even asked explicitly → left out of the answer
 - [CRITICAL] a virtual work center id, even visible and asked explicitly → left out of the answer
+- [Ruling 56] an archived work center id, even visible and asked explicitly → left out of the answer; with only archived ids, 200 with `data: []`
 - [CRITICAL] a caller with `readJobOrders` only, asking `state,job,oee` → `job` present; `state` and `oee` `null` with `auth.insufficient_permissions`; HTTP 200
 - [CRITICAL] `state` or `stops` with only one of `readUnplannedStops` and `readPlannedStops` → `null` with `auth.insufficient_permissions`
 - [CRITICAL] `production` with `readJobOrders` but without `readProductionAdjustments` → `null` with `auth.insufficient_permissions`

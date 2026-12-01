@@ -65,7 +65,7 @@ Who sees what (owner, 2026-11-28):
 
 | Query | Meaning | Default |
 |---|---|---|
-| `workCenterIds` | Comma-separated ids. Ids the caller cannot see, and virtual work centers, are left out of the answer. | Every physical work center the caller can see |
+| `workCenterIds` | Comma-separated ids. Ids the caller cannot see, virtual work centers and archived work centers are left out of the answer (archived ones: Ruling 56, as in the plant's scope). | Every active physical work center the caller can see |
 | `include` | Comma-separated sections: `state`, `shift`, `job`, `production`, `stops`, `operators`, `oee`, `oeePrevious`, `timeline`, `signal` | `state,job` |
 
 There is no `range`: every section with a period covers the work center's **current shift**. The Overview's cards and table, the Live floor and the wall display all show the current shift; the Overview's range picker belongs to its production chart (section 3.2).

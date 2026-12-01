@@ -326,6 +326,38 @@ describe('GET /monitoring/work-centers: scope and defaults', () => {
     expect(res.body.data.map((r: Row) => r.workCenterId)).not.toContain(archived)
   })
 
+  it('[Ruling 56] no workCenterIds, an archived work center among the caller workCenterIds → left out of the answer', async () => {
+    const [a, b] = [workCenter(), workCenter()]
+    const archived = workCenter({ snapshot: { status: 'archived' } })
+
+    const res = await get(caller({ workCenterIds: [b, archived, a] }), { include: ALL_SECTIONS })
+
+    expect(res.status).toBe(200)
+    expect(res.body.data.map((r: Row) => r.workCenterId)).toEqual([b, a])
+  })
+
+  it('[Ruling 56] an archived work center the caller can see, asked explicitly → left out of the answer', async () => {
+    const wc = workCenter()
+    const archived = workCenter({ snapshot: { status: 'archived' } })
+
+    const res = await get(caller({ workCenterIds: [wc, archived] }), {
+      workCenterIds: `${archived},${wc}`,
+      include: ALL_SECTIONS,
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.body.data.map((r: Row) => r.workCenterId)).toEqual([wc])
+  })
+
+  it('[Ruling 56] workCenterIds with only an archived id → 200 with data: []', async () => {
+    const archived = workCenter({ snapshot: { status: 'archived' } })
+
+    const res = await get(caller({ workCenterIds: [archived] }), { include: ALL_SECTIONS })
+
+    expect(res.body.data).toEqual([])
+    expect(res.body.meta.shifts).toEqual([])
+  })
+
   it('a caller who sees no work center → 200 with data: [] and nothing read', async () => {
     workCenter()
 

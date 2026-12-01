@@ -459,7 +459,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see. */
+                    /** @description Comma-separated work center ids. Ids the caller cannot see, virtual work centers and archived work centers are left out; without it, every active physical work center the caller can see. */
                     workCenterIds?: string;
                     /** @description Comma-separated sections of state, shift, job, production, stops, operators, oee, oeePrevious, timeline, signal. Default state,job. */
                     include?: string;

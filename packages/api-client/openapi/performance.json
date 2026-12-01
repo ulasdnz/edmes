@@ -1480,10 +1480,10 @@
             "in": "query",
             "name": "workCenterIds",
             "schema": {
-              "description": "Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see.",
+              "description": "Comma-separated work center ids. Ids the caller cannot see, virtual work centers and archived work centers are left out; without it, every active physical work center the caller can see.",
               "type": "string"
             },
-            "description": "Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see."
+            "description": "Comma-separated work center ids. Ids the caller cannot see, virtual work centers and archived work centers are left out; without it, every active physical work center the caller can see."
           },
           {
             "in": "query",

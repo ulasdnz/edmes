@@ -215,7 +215,7 @@ export function groupShifts(ids: string[], shifts: Record<string, WorkCenterShif
 /**
  * The asked sections of many work centers, each over its current shift:
  * 1. the scope: the visible ids asked, or every one the caller sees;
- * 2. the snapshots once, which leave out virtual and unknown work centers;
+ * 2. the snapshots once, which leave out virtual, archived and unknown work centers;
  * 3. the sections the caller may see, together under timeSection. The reads they share run once:
  *    the shifts, the stops, the jobs, and one getPasses call for the current shift (`full`, hourly
  *    buckets, the key GET /oee and the series use) and one for the previous (`full`, no buckets,
@@ -239,7 +239,12 @@ export async function readWorkCenters(input: {
   const snapshots = scope.length > 0 ? await workCenterClient.getWorkCentersByIds(scope) : {}
   const ids = scope.filter(id => {
     const snapshot = snapshots[id]
-    return snapshot !== null && snapshot !== undefined && snapshot.type !== 'virtual'
+    return (
+      snapshot !== null &&
+      snapshot !== undefined &&
+      snapshot.type !== 'virtual' &&
+      snapshot.status !== 'archived'
+    )
   })
   const meta: WorkCentersAnswer['meta'] = { serverTime: now.toISOString() }
   if (ids.length === 0) {
