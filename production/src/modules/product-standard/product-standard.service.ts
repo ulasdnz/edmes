@@ -8,6 +8,7 @@ import {
 } from '../../jobs/events.js'
 import { getWorkCenterInfo } from '../../lib/internal-api.js'
 import { logger } from '../../lib/logger.js'
+import { type Affected, affectedOf } from '../../utils/affected.js'
 import { limitToVisibleWorkCenters } from '../../utils/visibility.js'
 import { Product } from '../product/product.model.js'
 import { type IProductStandard, ProductStandard } from './product-standard.model.js'
@@ -115,6 +116,29 @@ async function isApplied(standardId: string): Promise<boolean> {
   return measuredFrom(standard.productId, standard.workCenterId, standard.validFrom)
 }
 
+// What the standard's events name: the standard and the work center and product it is for
+const refOf = (standard: Pick<IProductStandard, '_id' | 'workCenterId' | 'productId'>) => ({
+  standardId: standard._id.toString(),
+  workCenterId: standard.workCenterId.toString(),
+  productId: standard.productId.toString(),
+})
+
+// The standard's validity: from its validFrom to the next standard's of the product on the work
+// center, or open
+async function validityOf(
+  standard: Pick<IProductStandard, '_id' | 'workCenterId' | 'productId' | 'validFrom'>,
+): Promise<Affected> {
+  const next = await ProductStandard.findOne({
+    productId: standard.productId,
+    workCenterId: standard.workCenterId,
+    validFrom: { $gt: standard.validFrom },
+  })
+    .sort({ validFrom: 1 })
+    .select('validFrom')
+    .lean()
+  return affectedOf({ from: standard.validFrom, to: next?.validFrom ?? null })
+}
+
 export async function create(
   data: CreateProductStandardInput,
   userId: string,
@@ -126,7 +150,7 @@ export async function create(
     validFrom: data.validFrom ?? new Date(),
     createdBy: userId,
   })
-  emitProductStandardCreated(doc._id.toString())
+  emitProductStandardCreated(refOf(doc), await validityOf(doc))
   return doc
 }
 
@@ -197,7 +221,7 @@ export async function update(
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitProductStandardUpdated(id)
+  emitProductStandardUpdated(refOf(doc), await validityOf(doc))
   return doc
 }
 
@@ -230,9 +254,11 @@ export async function remove(id: string): Promise<IProductStandard> {
     if (joCount > 0) throw new CustomError(409, 'error.product_standard_last_revision')
   }
 
+  // What it covered while it existed
+  const covered = await validityOf(standard)
   const doc = await ProductStandard.findOneAndDelete({ _id: id })
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitProductStandardDeleted(id)
+  emitProductStandardDeleted(refOf(doc), covered)
   return doc
 }
 

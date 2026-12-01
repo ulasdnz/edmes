@@ -23,11 +23,14 @@ const { redis } = await vi.hoisted(async () => {
 import type { RequestHandler } from 'express'
 import { initI18n } from '../../core/loaders/i18n.js'
 import { callDeadlineMs } from '../../lib/internal-api/deadlines.js'
-import { forgetCurrentShifts } from '../../lib/internal-api/shift.client.js'
+import { forgetCurrentShifts, getShiftOccurrences } from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
-import { counterOf, type Floor, occurrence } from '../oee/_test-floor.js'
+import { counterOf, type Floor, occurrence, oid } from '../oee/_test-floor.js'
+import { KeptPass } from '../oee/kept-pass.model.js'
+import { dropAllKept } from '../oee/kept-passes.js'
+import type { PassRequest } from '../oee/oee.compute.js'
 import * as oeeLoad from '../oee/oee.load.js'
 import * as passCache from '../oee/pass.cache.js'
 import { passLoadLimits } from '../oee/pass.cache.js'
@@ -58,6 +61,7 @@ import {
 } from './_test-plant.js'
 import productionRoutes from './production.routes.js'
 import { readProduction } from './production.service.js'
+import { type MonitoringRange, resolveRange } from './range.js'
 
 const IDEAL = 30
 
@@ -135,6 +139,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   floor = startFloor()
   await redisClient.flushall()
+  await dropAllKept('test')
   await bootstrapSystemReasons()
   now(local('10:42:11'))
 })
@@ -736,9 +741,10 @@ describe('GET /monitoring/production: edge cases', () => {
 
     await answer(range)
 
-    expect(passes).toHaveBeenCalledOnce()
-    const lanes = passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))
-    expect(lanes?.length).toBeGreaterThan(0)
+    const lanes = passes.mock.calls.flatMap(([requests]) =>
+      requests.map(r => passCache.passLoadOf(r)),
+    )
+    expect(lanes.length).toBeGreaterThan(0)
     expect(new Set(lanes)).toEqual(new Set([load]))
   })
 
@@ -925,6 +931,37 @@ describe('GET /monitoring/production: edge cases', () => {
     }
   })
 
+  it('[HIGH] production stops answering the 30-day chart while its other read waits for room → 503 within one production deadline, and the waiting read sends no load', async () => {
+    const limits = { ...passLoadLimits }
+    const deadlines = { ...callDeadlineMs }
+    const DEADLINE_MS = 1000
+    try {
+      // The kept days and the day running are read side by side, and do not fit the bound together
+      passLoadLimits.workCenterDays = 30
+      callDeadlineMs.production = DEADLINE_MS
+      for (let i = 0; i < 4; i++) running()
+      // Production accepts every call and never answers
+      floor.hanging.add('/internal/v1/job-order-windows:batch')
+      floor.hanging.add('/internal/v1/work-center-jobs:batch')
+      const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+      const started = performance.now()
+      const res = await get('last30Days')
+      const tookMs = performance.now() - started
+      // What a load let through after the answer would send its calls now
+      await new Promise(resolve => setTimeout(resolve, 300))
+
+      expect(res.status).toBe(503)
+      expect(res.body.error.code).toBe('monitoring.section_unavailable')
+      expect(tookMs).toBeLessThan(2 * DEADLINE_MS)
+      expect(loads).toHaveBeenCalledOnce()
+      expect(callsTo('/internal/v1/job-order-windows:batch')).toHaveLength(1)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+      Object.assign(callDeadlineMs, deadlines)
+    }
+  })
+
   it('the work center ids failing → 503 monitoring.section_unavailable', async () => {
     running()
     floor.failing.set('/internal/v1/work-centers/active-physical', 503)
@@ -957,6 +994,173 @@ describe('GET /monitoring/production: edge cases', () => {
       }),
     ])
     expect(logged(warn, 'monitoring.section_failed')).toEqual([])
+  })
+})
+
+// ── Closed periods kept (closed-period figures spec) ────────────────────────
+
+describe('GET /monitoring/production: closed periods kept', () => {
+  const adjust = (jobOrderId: string, amount: number, time: Date) => {
+    const records = floor.records.get(jobOrderId) ?? { scrap: [], adjustments: [] }
+    records.adjustments.push({ _id: oid(), jobOrderId, amount, time: iso(time) })
+    floor.records.set(jobOrderId, records)
+  }
+
+  // Three days on two work centers: Morning and Evening shifts with time between them, a job running
+  // outside the shifts, one across midnight with scrap across it, one running since yesterday, and
+  // adjustments on the plant midnight, a shift's end and a shift's start
+  function history(): string[] {
+    const occurrences = ['21', '22', '23'].flatMap(d => [
+      occurrence(local('06:00', `2026-11-${d}`), local('14:00', `2026-11-${d}`), 'Morning'),
+      occurrence(local('16:00', `2026-11-${d}`), local('23:00', `2026-11-${d}`), 'Evening'),
+    ])
+    const wc = workCenter({ occurrences })
+    const a = job(wc, local('05:00', '2026-11-21'), local('15:00', '2026-11-21'))
+    const b = job(wc, local('20:00', '2026-11-21'), local('03:00', '2026-11-22'))
+    const c = job(wc, local('06:00', '2026-11-22'), null)
+    scrap(b, 12, local('23:30', '2026-11-21'), local('00:30', '2026-11-22'))
+    adjust(b, 7, local('00:00', '2026-11-22'))
+    adjust(a, 5, local('14:00', '2026-11-21'))
+    adjust(c, 3, local('06:00', '2026-11-23'))
+    const other = workCenter({ occurrences })
+    job(other, local('06:00', '2026-11-22'), local('12:00', '2026-11-22'))
+    return [wc, other]
+  }
+
+  // The chart as it was computed before pieces: one pass per work center over the whole range
+  async function whole(range: 'last30Days' | 'last7Days', ids: string[]) {
+    const r = resolveRange(range, new Date(), null) as MonitoringRange
+    const occurrences = range === 'last7Days' ? await getShiftOccurrences(ids, r.from, r.to) : {}
+    const requests: PassRequest[] = ids.map(id => ({
+      workCenterId: id,
+      from: r.from,
+      to: r.to,
+      end: r.end,
+      step: range === 'last30Days' ? 'day' : 'shift',
+      variant: 'production',
+      shiftOccurrences: occurrences[id] ?? [],
+    }))
+    const outcomes = await passCache.getPasses(requests, ['summary', 'buckets'])
+    const totals = { good: 0, plan: 0, scrap: 0 }
+    const buckets = new Map<string, { good: number; plan: number; scrap: number }>()
+    for (const request of requests) {
+      const outcome = outcomes.get(request)
+      if (!outcome?.ok) throw new Error('whole pass failed')
+      const pcs = outcome.parts.summary?.production.byUom.pcs
+      if (pcs) for (const f of ['good', 'plan', 'scrap'] as const) totals[f] += pcs[f]
+      for (const b of outcome.parts.buckets ?? []) {
+        const f = b.production.byUom.pcs
+        if (!f) continue
+        const key = `${b.from}|${b.label}`
+        const known = buckets.get(key) ?? { good: 0, plan: 0, scrap: 0 }
+        for (const field of ['good', 'plan', 'scrap'] as const) known[field] += f[field]
+        buckets.set(key, known)
+      }
+    }
+    return { totals, buckets }
+  }
+
+  async function expectSameAsWhole(range: 'last30Days' | 'last7Days', ids: string[]) {
+    const pcs = seriesOf(await answer(range), 'pcs')
+    await redisClient.flushall()
+    const expected = await whole(range, ids)
+    for (const field of ['good', 'plan', 'scrap'] as const) {
+      expect(pcs.totals[field]).toBeCloseTo(expected.totals[field], 9)
+    }
+    for (const b of pcs.buckets) {
+      const want = expected.buckets.get(`${b.from}|${b.label}`) ?? { good: 0, plan: 0, scrap: 0 }
+      expect([b.good, b.plan, b.scrap].map(v => Math.round(v * 1e9))).toEqual(
+        [want.good, want.plan, want.scrap].map(v => Math.round(v * 1e9)),
+      )
+    }
+  }
+
+  // The work center-days a request loads, over every load it makes
+  function loaded() {
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+    return () =>
+      loads.mock.calls
+        .flatMap(([requests]) => requests)
+        .reduce((days, r) => days + oeeLoad.workCenterDaysOf(r), 0)
+  }
+
+  it('[HIGH] the 30-day chart built from kept days equals the chart computed whole', async () => {
+    await expectSameAsWhole('last30Days', history())
+  })
+
+  it('[HIGH] the 7-day chart built from kept shifts and the time between them equals the chart computed whole, production outside shifts in the totals', async () => {
+    await expectSameAsWhole('last7Days', history())
+  })
+
+  it('[HIGH] once Redis forgot them, a 30-day chart computes only the day running', async () => {
+    const ids = history()
+    await answer('last30Days')
+    await redisClient.flushall()
+    const days = loaded()
+    await answer('last30Days')
+    // 00:00 to 10:42 of today, for each work center
+    expect(days()).toBeCloseTo(ids.length * (10.7 / 24), 2)
+  })
+
+  it('[HIGH] once Redis forgot them, a 7-day chart computes only the piece holding now', async () => {
+    const ids = history()
+    await answer('last7Days')
+    await redisClient.flushall()
+    const days = loaded()
+    await answer('last7Days')
+    // The Morning shift from 06:00 to 10:42, for each work center
+    expect(days()).toBeCloseTo(ids.length * (4.7 / 24), 2)
+  })
+
+  // last30Days weighs about 29.4 work center-days a work center, last7Days 7
+  it.each([
+    ['last30Days', 30],
+    ['last7Days', 5],
+  ] as const)('[HIGH] %s heavier than the load bound is read in batches none heavier than the bound, a kept one and one of the others at a time, and equals the chart read at once', async (range, bound) => {
+    history()
+    const once = await answer(range)
+    await redisClient.flushall()
+    await dropAllKept('test')
+
+    const limits = { ...passLoadLimits }
+    const getPasses = passCache.getPasses
+    const weights: number[] = []
+    let open = 0
+    let mostOpen = 0
+    const passes = vi.spyOn(passCache, 'getPasses').mockImplementation(async (requests, parts) => {
+      weights.push(requests.reduce((days, r) => days + oeeLoad.workCenterDaysOf(r), 0))
+      mostOpen = Math.max(mostOpen, ++open)
+      try {
+        return await getPasses(requests, parts)
+      } finally {
+        open -= 1
+      }
+    })
+    try {
+      passLoadLimits.workCenterDays = bound
+      const batched = await answer(range)
+
+      expect(batched).toEqual(once)
+      expect(passes.mock.calls.length).toBeGreaterThan(1)
+      expect(Math.max(...weights)).toBeLessThanOrEqual(bound)
+      expect(mostOpen).toBeLessThanOrEqual(2)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+    }
+  })
+
+  it('a kept day is kept until it leaves the 30 days, a kept shift until it leaves the 7', async () => {
+    history()
+    await answer('last30Days')
+    await answer('last7Days')
+    const day = await KeptPass.findOne({
+      key: { $regex: `:day:${iso(local('00:00', '2026-11-21'))}` },
+    })
+    expect(day?.expiresAt).toEqual(local('00:00', '2026-12-21'))
+    const shift = await KeptPass.findOne({
+      key: { $regex: `:shift:${iso(local('06:00', '2026-11-21'))}` },
+    })
+    expect(shift?.expiresAt).toEqual(local('00:00', '2026-11-28'))
   })
 })
 

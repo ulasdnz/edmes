@@ -33,11 +33,22 @@ const WINDOWS_PER_ITEM = 500
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// What a request weighs in a load: its work center's measured period, in days. At a given density of
+// What a request weighs in a load: its work center's measured period, in days, and for a kept piece
+// its own share (passLoadWeights). At a given density of
 // history (job orders, stops, scrap and adjustments a day; see passLoadLimits) the memory a load takes
 // grows with the sum, the work center-days of history it holds
+// What a kept piece adds to its period, in work center-days. A chart's closed days and shifts are
+// passes of their own, thousands in a load where a whole range was one pass a work center, and each
+// holds its context and its result while its chunk and its reader's batch last. Measured with the
+// store empty at plant 460 (docs/performance/monitoring-baseline.md, "Closed periods kept"): with
+// pieces weighed by their period alone, the heap after a full GC stood 20.4 MB above the whole-range
+// loads' while 3,666 pieces were held, 0.0056 MB a piece, the highest of the three scenarios; at
+// passLoadLimits' 0.0200 MB a work center-day that is 0.28 work center-days, rounded up.
+export const passLoadWeights = { keptPiece: 0.3 }
+
 export const workCenterDaysOf = (r: PassRequest): number =>
-  Math.max(0, r.to.getTime() - r.from.getTime()) / DAY_MS
+  Math.max(0, r.to.getTime() - r.from.getTime()) / DAY_MS +
+  (r.keepUntil === undefined ? 0 : passLoadWeights.keptPiece)
 
 const heapUsedMb = () => Math.round(process.memoryUsage().heapUsed / 2 ** 20)
 

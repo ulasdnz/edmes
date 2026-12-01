@@ -522,6 +522,21 @@ describe('JobOrderService', () => {
       expect(emitJobOrderEnded).toHaveBeenCalledTimes(1)
     })
 
+    it('announces the start and the end it was given, in the past', async () => {
+      const jo = await service.create(buildInput(), userId)
+      const startTime = new Date('2026-03-01T06:00:00Z')
+      const endTime = new Date('2026-03-01T10:00:00Z')
+      vi.mocked(emitJobOrderStarted).mockClear()
+      vi.mocked(emitJobOrderEnded).mockClear()
+
+      await service.start(jo._id.toString(), { startTime }, userId)
+      await service.end(jo._id.toString(), { endTime }, userId)
+
+      const ids = [jo._id.toString(), jo.workCenterId.toString()]
+      expect(emitJobOrderStarted).toHaveBeenCalledWith(...ids, startTime)
+      expect(emitJobOrderEnded).toHaveBeenCalledWith(...ids, endTime)
+    })
+
     it('rejects endTime before startTime', async () => {
       const jo = await service.create(buildInput(), userId)
       await service.start(jo._id.toString(), { startTime: new Date('2026-03-10') }, userId)

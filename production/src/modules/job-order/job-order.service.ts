@@ -264,7 +264,7 @@ export async function start(
     throw err
   }
   if (!updated) throw new CustomError(409, 'error.job_order_already_started')
-  emitJobOrderStarted(id, jo.workCenterId.toString())
+  emitJobOrderStarted(id, jo.workCenterId.toString(), actualStart)
   return updated
 }
 
@@ -304,7 +304,7 @@ export async function end(
     { returnDocument: 'after', runValidators: true },
   )
   if (!updated) throw new CustomError(409, 'error.job_order_already_ended')
-  emitJobOrderEnded(id, jo.workCenterId.toString())
+  emitJobOrderEnded(id, jo.workCenterId.toString(), actualEnd)
   return updated
 }
 

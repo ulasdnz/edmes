@@ -165,6 +165,32 @@ const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
 // ── Production ────────────────────────────────────────────────────────────────
 
 describe('computePass production figures', () => {
+  it('a kept piece (day or shift step) counts an adjustment at its from, never at its to', () => {
+    // A job across the two pieces 06:00–08:00 and 08:00–10:00, adjusted at 06:00, 08:00 and 10:00
+    const f = facts({
+      jobWindows: [job('jo-1', at('06:00'), at('10:00'))],
+      standards: { 'jo-1': [standard(40)] },
+      quantityAdjustmentsByJobOrderId: {
+        'jo-1': [
+          adjustment('qa-a', 1, at('06:00')),
+          adjustment('qa-b', 10, at('08:00')),
+          adjustment('qa-c', 100, at('10:00')),
+        ],
+      },
+    })
+    const adjustmentsOf = (r: PassRequest) =>
+      computePass(measured(f, r, steady), r).summary.production.adjustments
+    for (const step of ['day', 'shift'] as const) {
+      const piece = (from: string, to: string) =>
+        request({ from: at(from), to: at(to), end: at(to), step, variant: 'production' })
+      expect(adjustmentsOf(piece('06:00', '08:00'))).toBe(1)
+      expect(adjustmentsOf(piece('08:00', '10:00'))).toBe(10)
+    }
+    // A pass read whole still counts one at its end, as it always did
+    const whole = request({ from: at('06:00'), to: at('10:00'), end: at('10:00'), step: 'hour' })
+    expect(adjustmentsOf({ ...whole, variant: 'production' })).toBe(111)
+  })
+
   it('plannedSeconds is the job time in the period minus the planned stops: 7,200 − 600 = 6,600', () => {
     const r = request()
     const { production } = computePass(measured(shiftFacts(), r, steady), r).summary

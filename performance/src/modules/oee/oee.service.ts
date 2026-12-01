@@ -125,8 +125,8 @@ export async function readPasses(
   for (const id of ids) {
     const period = periods.get(id)
     if (!period) continue
-    const { from, to, end } = period
-    requests.set(id, { workCenterId: id, from, to, end, step, variant: 'full' })
+    const { from, to, end, keepUntil } = period
+    requests.set(id, { workCenterId: id, from, to, end, step, variant: 'full', keepUntil })
   }
   const outcomes = await getPasses([...requests.values()], parts)
 

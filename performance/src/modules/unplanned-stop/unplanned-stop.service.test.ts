@@ -12,7 +12,7 @@ const { redis } = await vi.hoisted(async () => {
 })
 
 import * as events from '../../jobs/events.js'
-import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
+import { closeRedis, initRedis, redisClient, streamClient } from '../../lib/redis.js'
 import { PlannedStop } from '../planned-stop/planned-stop.model.js'
 import * as policyService from '../policy/policy.service.js'
 import { bootstrapSystemReasons, MICRO_STOP_CODE } from '../reason/reason.bootstrap.js'
@@ -151,8 +151,16 @@ describe('UnplannedStopService', () => {
       expect(stops[0].source).toBe('run_mode')
       expect(stops[0].startAt.toISOString()).toBe(startAt.toISOString())
       expect(stops[0].endAt?.toISOString()).toBe(endAt.toISOString())
-      expect(stopEvents.opened).toHaveBeenCalledExactlyOnceWith(recorded._id.toString(), wcId)
-      expect(stopEvents.closed).toHaveBeenCalledExactlyOnceWith(recorded._id.toString(), wcId)
+      expect(stopEvents.opened).toHaveBeenCalledExactlyOnceWith(
+        recorded._id.toString(),
+        wcId,
+        recorded.startAt,
+      )
+      expect(stopEvents.closed).toHaveBeenCalledExactlyOnceWith(
+        recorded._id.toString(),
+        wcId,
+        recorded.startAt,
+      )
       expect(stopEvents.opened.mock.invocationCallOrder[0]).toBeLessThan(
         stopEvents.closed.mock.invocationCallOrder[0],
       )
@@ -277,7 +285,11 @@ describe('UnplannedStopService', () => {
       expect(await UnplannedStop.findById(manual._id).lean()).toEqual(manualBefore)
       expect(manualBefore?.endAt).toBeNull()
       expect(await stopsOf(wcId)).toHaveLength(2)
-      expect(stopEvents.closed).toHaveBeenCalledExactlyOnceWith(recorded._id.toString(), wcId)
+      expect(stopEvents.closed).toHaveBeenCalledExactlyOnceWith(
+        recorded._id.toString(),
+        wcId,
+        recorded.startAt,
+      )
     })
 
     it('records a run-mode stop that starts when a manual stop started', async () => {
@@ -290,6 +302,25 @@ describe('UnplannedStopService', () => {
 
       expect(recorded.source).toBe('run_mode')
       expect(await stopsOf(wcId)).toHaveLength(2)
+    })
+  })
+
+  describe('the time its events say a write can change', () => {
+    it('runs from the stop start to now, through its micro-stop tagging', async () => {
+      const wcId = new Types.ObjectId().toString()
+      const startAt = new Date('2026-06-15T10:00:00.000Z')
+      await service.openFromRunMode(wcId, startAt)
+      await service.closeIfOpen(wcId, new Date(startAt.getTime() + 60_000), { closedBy: userId })
+
+      const entries = await streamClient.xrange('events.performance', '-', '+')
+      const affected = entries
+        .map(([, f]) => ({ type: f[f.indexOf('type') + 1], data: f[f.indexOf('data') + 1] }))
+        .filter(e => e.type?.startsWith('unplanned_stop.'))
+        .map(e => [e.type, JSON.parse(e.data as string).affected])
+      expect(affected).toEqual([
+        ['unplanned_stop.opened', { from: '2026-06-15T10:00:00.000Z', to: null }],
+        ['unplanned_stop.closed', { from: '2026-06-15T10:00:00.000Z', to: null }],
+      ])
     })
   })
 
@@ -367,8 +398,13 @@ describe('UnplannedStopService', () => {
       await service.remove(manual._id.toString(), userId)
 
       expect(stopEvents.updated).toHaveBeenCalledTimes(2)
-      expect(stopEvents.updated).toHaveBeenNthCalledWith(1, stop._id.toString(), wcId)
-      expect(stopEvents.updated).toHaveBeenNthCalledWith(2, manual._id.toString(), manualWcId)
+      expect(stopEvents.updated).toHaveBeenNthCalledWith(1, stop._id.toString(), wcId, stop.startAt)
+      expect(stopEvents.updated).toHaveBeenNthCalledWith(
+        2,
+        manual._id.toString(),
+        manualWcId,
+        manual.startAt,
+      )
       expect(stopEvents.closed).not.toHaveBeenCalled()
     })
 
@@ -449,7 +485,11 @@ describe('UnplannedStopService', () => {
       const stops = await stopsOf(wcId)
       expect(stops).toHaveLength(1)
       expect(stops[0].endAt?.toISOString()).toBe('2026-06-15T10:01:00.000Z')
-      expect(stopEvents.closed).toHaveBeenCalledExactlyOnceWith(stop._id.toString(), wcId)
+      expect(stopEvents.closed).toHaveBeenCalledExactlyOnceWith(
+        stop._id.toString(),
+        wcId,
+        stop.startAt,
+      )
       expect(stopEvents.updated).not.toHaveBeenCalled()
     })
 
@@ -533,7 +573,11 @@ describe('UnplannedStopService', () => {
       await service.remove(stop._id.toString(), userId)
 
       expect(await stopsOf(wcId)).toHaveLength(0)
-      expect(stopEvents.updated).toHaveBeenCalledExactlyOnceWith(stop._id.toString(), wcId)
+      expect(stopEvents.updated).toHaveBeenCalledExactlyOnceWith(
+        stop._id.toString(),
+        wcId,
+        stop.startAt,
+      )
     })
 
     it('rejects with 404 when the stop does not exist', async () => {

@@ -50,6 +50,9 @@ export interface PassRequest {
   shiftOccurrences?: ShiftOccurrence[]
   // `production` computes production and plan only: no unplanned stops, no OEE factor
   variant: 'full' | 'production'
+  // Until when the pass is kept once its period has closed (closed-period figures spec, section 3):
+  // the moment the range that reads it can no longer ask for it. Not part of the key.
+  keepUntil?: Date
 }
 
 export interface TelemetryFacts {
@@ -920,7 +923,11 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
   const n = normalized(ctx, range)
   const passJobs = n.clippedJobWindows as UnitJobWindow[]
   const plannedStops = mergeIntervals(n.calculationStops.filter(s => s.source === 'planned'))
-  const passFigures = productionOf(ctx, workCenter, passJobs, plannedStops, range, true)
+  // A day or a shift of the production chart is a piece of a longer range, read beside the next one:
+  // an adjustment on the boundary belongs to the piece that starts there, never to both
+  const piece =
+    request.variant === 'production' && (request.step === 'day' || request.step === 'shift')
+  const passFigures = productionOf(ctx, workCenter, passJobs, plannedStops, range, !piece)
 
   const running = ctx.runningJob
   const runningBeforeTo = running && running.startTime.getTime() < request.to.getTime()
@@ -941,7 +948,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
   const buckets =
     bucketRanges(request)?.map((bucket): PassBucket => {
       const bucketOutput = full ? computeOee(ctx, bucket) : null
-      const closedEnd = bucket.to.getTime() === request.to.getTime()
+      const closedEnd = !piece && bucket.to.getTime() === request.to.getTime()
       return {
         from: bucket.from.toISOString(),
         to: bucket.to.toISOString(),

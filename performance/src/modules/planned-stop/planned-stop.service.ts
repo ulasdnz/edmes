@@ -100,6 +100,15 @@ async function assertReasonAllows(
   }
 }
 
+// The earliest start a planned stop had, before or after a write, planned or actual: its events say
+// what the write can change from there on (jobs/events.ts)
+export function earliestStart(
+  ...stops: Array<Pick<IPlannedStop, 'plannedStartAt' | 'actualStartAt'>>
+): Date {
+  const starts = stops.flatMap(s => [s.plannedStartAt, s.actualStartAt ?? s.plannedStartAt])
+  return new Date(Math.min(...starts.map(d => d.getTime())))
+}
+
 export async function create(data: CreatePlannedStopInput, userId: string): Promise<IPlannedStop> {
   if (data.plannedEndAt <= data.plannedStartAt) {
     throw new CustomError(400, 'error.planned_stop_invalid_window')
@@ -138,7 +147,7 @@ export async function create(data: CreatePlannedStopInput, userId: string): Prom
       props: data.props,
       createdBy: new Types.ObjectId(userId),
     })
-    emitPlannedStopCreated(doc._id.toString(), data.workCenterId)
+    emitPlannedStopCreated(doc._id.toString(), data.workCenterId, earliestStart(doc))
     return doc
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -224,7 +233,11 @@ export async function update(
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitPlannedStopUpdated(doc._id.toString(), doc.workCenterId.toString())
+  emitPlannedStopUpdated(
+    doc._id.toString(),
+    doc.workCenterId.toString(),
+    earliestStart(existing, doc),
+  )
   return doc
 }
 
@@ -263,7 +276,11 @@ export async function start(
       { returnDocument: 'after', runValidators: true },
     )
     if (!updated) throw new CustomError(409, 'error.planned_stop_state_conflict')
-    emitPlannedStopStarted(updated._id.toString(), workCenterId.toString())
+    emitPlannedStopStarted(
+      updated._id.toString(),
+      workCenterId.toString(),
+      earliestStart(existing, updated),
+    )
     return updated
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -306,7 +323,11 @@ export async function close(
 
   await maybeOpenUnplannedAfterClose(doc, actualEndAt)
 
-  emitPlannedStopClosed(doc._id.toString(), doc.workCenterId.toString())
+  emitPlannedStopClosed(
+    doc._id.toString(),
+    doc.workCenterId.toString(),
+    earliestStart(existing, doc),
+  )
   return doc
 }
 
@@ -378,7 +399,11 @@ export async function cancel(id: string, userId: string): Promise<IPlannedStop> 
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(409, 'error.planned_stop_state_conflict')
-  emitPlannedStopCancelled(doc._id.toString(), doc.workCenterId.toString())
+  emitPlannedStopCancelled(
+    doc._id.toString(),
+    doc.workCenterId.toString(),
+    earliestStart(existing, doc),
+  )
   return doc
 }
 
@@ -391,6 +416,6 @@ export async function remove(id: string): Promise<IPlannedStop> {
 
   const doc = await PlannedStop.findOneAndDelete({ _id: id })
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitPlannedStopDeleted(doc._id.toString(), doc.workCenterId.toString())
+  emitPlannedStopDeleted(doc._id.toString(), doc.workCenterId.toString(), earliestStart(doc))
   return doc
 }

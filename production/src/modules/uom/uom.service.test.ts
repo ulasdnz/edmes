@@ -1,5 +1,6 @@
 import { Types } from 'mongoose'
 import { describe, expect, it, vi } from 'vitest'
+import { emitUomUpdated } from '../../jobs/events.js'
 import { Product } from '../product/product.model.js'
 import { Uom } from './uom.model.js'
 import * as uomService from './uom.service.js'
@@ -93,6 +94,19 @@ describe('UomService', () => {
   })
 
   describe('update', () => {
+    it('announces whether the symbol changed', async () => {
+      const created = await uomService.create(buildUom({ code: `UOM-S-${Date.now()}` }))
+      vi.mocked(emitUomUpdated).mockClear()
+
+      await uomService.update(created._id.toString(), { name: 'Kilo' })
+      await uomService.update(created._id.toString(), { symbol: 'kgs' })
+
+      expect(vi.mocked(emitUomUpdated).mock.calls).toEqual([
+        [created._id.toString(), false],
+        [created._id.toString(), true],
+      ])
+    })
+
     it('updates fields via patch', async () => {
       const created = await uomService.create(buildUom())
       const updated = await uomService.update(created._id.toString(), { name: 'Gram' })

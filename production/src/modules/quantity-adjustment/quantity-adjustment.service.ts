@@ -6,6 +6,7 @@ import {
   emitQuantityAdjustmentUpdated,
 } from '../../jobs/events.js'
 import { assertShiftExists } from '../../lib/internal-api.js'
+import { affectedOf } from '../../utils/affected.js'
 import { limitToVisibleWorkCenters } from '../../utils/visibility.js'
 import { JobOrder } from '../job-order/job-order.model.js'
 import { type IQuantityAdjustment, QuantityAdjustment } from './quantity-adjustment.model.js'
@@ -14,6 +15,11 @@ import type {
   PatchQuantityAdjustmentInput,
   QuantityAdjustmentListInput,
 } from './quantity-adjustment.validators.js'
+
+const instantOf = (adjustment: Pick<IQuantityAdjustment, 'time'>) => ({
+  from: adjustment.time,
+  to: adjustment.time,
+})
 
 function assertVisible(workCenterId: string, visibleIds?: string[]): void {
   if (!visibleIds) return
@@ -49,6 +55,7 @@ export async function create(
     doc._id.toString(),
     doc.jobOrderId.toString(),
     doc.workCenterId.toString(),
+    affectedOf(instantOf(doc)),
   )
   return doc
 }
@@ -123,7 +130,12 @@ export async function update(
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitQuantityAdjustmentUpdated(id, qa.jobOrderId.toString(), qa.workCenterId.toString())
+  emitQuantityAdjustmentUpdated(
+    id,
+    qa.jobOrderId.toString(),
+    qa.workCenterId.toString(),
+    affectedOf(instantOf(qa), instantOf(doc)),
+  )
   return doc
 }
 
@@ -132,6 +144,11 @@ export async function remove(id: string, visibleIds?: string[]): Promise<IQuanti
   if (!doc) throw new CustomError(404, 'error.not_found')
   assertVisible(doc.workCenterId.toString(), visibleIds)
   await QuantityAdjustment.deleteOne({ _id: id })
-  emitQuantityAdjustmentDeleted(id, doc.jobOrderId.toString(), doc.workCenterId.toString())
+  emitQuantityAdjustmentDeleted(
+    id,
+    doc.jobOrderId.toString(),
+    doc.workCenterId.toString(),
+    affectedOf(instantOf(doc)),
+  )
   return doc
 }

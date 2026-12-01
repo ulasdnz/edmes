@@ -4,6 +4,20 @@ import type { Redis } from 'ioredis'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type EventHandler = (data: any, type: string) => Promise<void>
 
+/**
+ * Entries the consumer may never handle: a publisher's `seq` skipped (an XADD that failed, or
+ * entries trimmed before the group read them), a publisher new to a stream on which another was
+ * seen (a restart: what it published before it stopped is unknown), or an entry dead-lettered
+ * after its handler kept failing.
+ */
+export interface StreamGap {
+  stream: string
+  publisher: string
+  reason: 'missed' | 'publisher_restarted' | 'dead_lettered'
+  /** For `missed`: how many sequence numbers were skipped */
+  missed?: number
+}
+
 export interface StreamConsumerConfig {
   /** Redis client dedicated to consuming (no keyPrefix). */
   redis: Redis
@@ -38,4 +52,10 @@ export interface StreamConsumerConfig {
   deadLetterSuffix?: string
   /** Max entries per stream before trimming. Default: 10000. */
   maxLen?: number
+  /**
+   * Called before the handler of the entry that reveals a gap, and after an entry is dead-lettered.
+   * The first entry of each stream after start() is never a gap: the consumer cannot know what came
+   * before it. An error it throws is logged and the entry is still handled.
+   */
+  onGap?: (gap: StreamGap) => Promise<void> | void
 }

@@ -405,6 +405,20 @@ export default async function setup(project: TestProject) {
     if (options.traceGcServices?.includes(name)) {
       image.withCommand(['dumb-init', 'node', '--trace-gc', 'dist/app.js'])
     }
+    if (process.env.E2E_HEAP_HOOK && name === 'performance') {
+      image
+        .withCopyFilesToContainer([
+          { source: process.env.E2E_HEAP_HOOK, target: '/tmp/heap-hook.cjs' },
+        ])
+        .withCommand([
+          'dumb-init',
+          'node',
+          '--trace-gc',
+          '--require',
+          '/tmp/heap-hook.cjs',
+          'dist/app.js',
+        ])
+    }
     const container = await image
       .withNetwork(network)
       .withNetworkAliases(name)

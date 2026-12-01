@@ -1,5 +1,9 @@
 import { CustomError } from '@mes/core'
-import { getShiftOccurrences, getShifts } from '../../lib/internal-api/shift.client.js'
+import {
+  getShiftOccurrences,
+  getShifts,
+  type ShiftOccurrence,
+} from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type {
@@ -9,7 +13,7 @@ import type {
   PassSummary,
   UnitFigures,
 } from '../oee/oee.compute.js'
-import { getPasses, type PassOutcome } from '../oee/pass.cache.js'
+import { getPasses, isKeptPass, type PassRead, passBatches } from '../oee/pass.cache.js'
 import { excludedOf, logFailure } from './failure-log.js'
 import type { ProductionRange } from './production.validators.js'
 import {
@@ -17,6 +21,7 @@ import {
   bucketsOf,
   fixedBuckets,
   type MonitoringRange,
+  plantMidnightOf,
   resolveRange,
 } from './range.js'
 
@@ -78,9 +83,10 @@ interface ChartPlan {
  * The passes each range reads:
  * - currentShift: each work center with a shift now, over its own shift, on one grid of 24 steps
  *   from the earliest current-shift start to the latest end; none without a shift now;
- * - today: plant hours; last30Days: plant days; both over the same period for every work center;
- * - last7Days: each work center's own shift occurrences, read for the range's from and to, the
- *   period the pass key holds, and the parts of the range they leave uncovered.
+ * - today: plant hours over the same period for every work center;
+ * - last30Days: each closed plant day as a kept pass, and the day running as today's pass;
+ * - last7Days: each work center's own shift occurrences and the parts of the range they leave
+ *   uncovered, read for the range's from and to, as kept pieces and the live one (weekPieces).
  */
 async function chartPlan(
   name: ProductionRange,
@@ -128,38 +134,90 @@ async function chartPlan(
     return {
       range,
       step: { kind: 'shift' },
-      requests: ids.map(id => ({ ...over(id, 'shift'), shiftOccurrences: occurrences[id] ?? [] })),
+      requests: ids.flatMap(id => weekPieces(id, occurrences[id] ?? [], range)),
       buckets: null,
     }
   }
-  const step = name === 'today' ? 'hour' : 'day'
+  if (name === 'last30Days') {
+    const days = bucketsOf(range, 'day')
+    const today = resolveRange('today', now, null) as MonitoringRange
+    return {
+      range,
+      step: { kind: 'day' },
+      requests: ids.flatMap(id => [
+        // Each closed plant day, kept until it leaves the 30 days (closed-period figures spec, 3)
+        ...days
+          .filter(d => d.to.getTime() <= today.from.getTime())
+          .map(
+            (d): PassRequest => ({
+              workCenterId: id,
+              from: d.from,
+              to: d.to,
+              end: d.to,
+              step: 'day',
+              variant: 'production',
+              keepUntil: plantMidnightOf(d.from, 30),
+            }),
+          ),
+        // The day running is the today chart's own pass, so the two charts share it
+        { ...over(id, 'hour'), from: today.from, to: today.to, end: today.end },
+      ]),
+      buckets: days.map(b => ({ ...b, label: null })),
+    }
+  }
+  const step = 'hour'
   return {
     range,
-    step: step === 'hour' ? { kind: 'time', seconds: 3600 } : { kind: 'day' },
+    step: { kind: 'time', seconds: 3600 },
     requests: ids.map(id => over(id, step)),
     buckets: bucketsOf(range, step).map(b => ({ ...b, label: null })),
   }
 }
 
-// The distinct steps of the work centers' shift buckets, by start, label and whether they lie
-// outside the shifts, in time order. Work centers' steps outside the shifts that start at the same
-// time on the same plant date are one, as their occurrences of one shift are.
-function occurrenceBuckets(passBuckets: PassBucket[]): LabelledBucket[] {
-  const byKey = new Map<string, LabelledBucket>()
-  for (const b of passBuckets) {
-    const outsideShifts = b.outsideShifts === true
-    const key = `${b.from}|${b.label}|${outsideShifts}`
-    const known = byKey.get(key)
-    const to = new Date(b.to)
-    if (!known) byKey.set(key, { from: new Date(b.from), to, label: b.label, outsideShifts })
-    else if (to.getTime() > known.to.getTime()) known.to = to
+/**
+ * A work center's 7 days as pieces: each shift occurrence, and the time between two, so production
+ * outside shifts still counts in the totals; a piece begun before the range is cut at its start. An
+ * ended piece is kept until it leaves the range, the plant midnight seven days after the day it starts
+ * in (a piece cut at the range's start goes at the next midnight). The piece holding now is live: it
+ * ends with its occurrence, or, after the last occurrence, with the range.
+ */
+function weekPieces(
+  workCenterId: string,
+  occurrences: ShiftOccurrence[],
+  range: MonitoringRange,
+): PassRequest[] {
+  const pieces: PassRequest[] = []
+  const add = (from: Date, end: Date, occurrence: ShiftOccurrence | null) => {
+    const to = end.getTime() < range.to.getTime() ? end : range.to
+    if (to.getTime() <= from.getTime()) return
+    const closed = end.getTime() <= range.to.getTime()
+    pieces.push({
+      workCenterId,
+      from,
+      to,
+      end: closed ? to : end,
+      step: 'shift',
+      shiftOccurrences: occurrence ? [occurrence] : [],
+      variant: 'production',
+      ...(closed ? { keepUntil: plantMidnightOf(from, 7) } : {}),
+    })
   }
-  return [...byKey.values()].sort(
-    (a, b) => a.from.getTime() - b.from.getTime() || (a.label ?? '').localeCompare(b.label ?? ''),
-  )
+  let cursor = range.from
+  const sorted = [...occurrences].sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime())
+  for (const occurrence of sorted) {
+    const start = occurrence.startedAt.getTime() > cursor.getTime() ? occurrence.startedAt : cursor
+    if (start.getTime() >= range.to.getTime()) break
+    if (start.getTime() > cursor.getTime()) add(cursor, start, null)
+    add(start, occurrence.endsAt, occurrence)
+    if (occurrence.endsAt.getTime() > cursor.getTime()) cursor = occurrence.endsAt
+  }
+  if (cursor.getTime() < range.to.getTime()) add(cursor, range.end, null)
+  return pieces
 }
 
-type UnitSums = { totals: UnitFigures & { toEnd: number }; buckets: UnitFigures[] }
+type ChartPass = { summary: PassSummary; buckets: PassBucket[] }
+
+type UnitSums = { totals: UnitFigures & { toEnd: number }; buckets: Map<string, UnitFigures> }
 
 const zero = (): UnitFigures => ({ good: 0, plan: 0, scrap: 0, planMinutes: 0 })
 
@@ -171,98 +229,119 @@ const add = (into: UnitFigures, figures: UnitFigures) => {
 }
 
 /**
- * One series per unit: each work center's buckets added into the plant bucket holding their start
- * (by start, label and outsideShifts for shift buckets), the totals from the passes' whole periods.
- * The end of the period is planned for currentShift only. Steps outside the shifts with nothing in
- * any unit are left out of every series.
+ * The sums of one chart, which its passes are added into a batch at a time, so a long range holds
+ * only one batch's passes (passBatches); series() then gives one series per unit. Each work center's
+ * buckets go into the plant bucket holding their start; the totals come from the passes' whole
+ * periods. A shift step has no plant buckets of its own: they are the work centers' distinct steps,
+ * by start, label and whether they lie outside the shifts, in time order. Work centers' steps outside
+ * the shifts that start at the same time on the same plant date are one, as their occurrences of one
+ * shift are. The end of the period is planned for currentShift only. Steps outside the shifts with
+ * nothing in any unit are left out of every series.
  */
-function seriesOf(
-  plan: ChartPlan,
-  passes: Array<{ summary: PassSummary; buckets: PassBucket[] }>,
-  withEnd: boolean,
-): ChartSeries[] {
-  const plantBuckets = plan.buckets ?? occurrenceBuckets(passes.flatMap(p => p.buckets))
-  const indexOf = (b: PassBucket): number => {
+function seriesSums(plan: ChartPlan, withEnd: boolean) {
+  // A shift step's plant buckets, as the passes bring them
+  const steps = new Map<string, LabelledBucket>()
+  const keyOf = (b: PassBucket): string => {
+    if (plan.buckets === null) {
+      const outsideShifts = b.outsideShifts === true
+      const key = `${b.from}|${b.label}|${outsideShifts}`
+      const known = steps.get(key)
+      const to = new Date(b.to)
+      if (!known) steps.set(key, { from: new Date(b.from), to, label: b.label, outsideShifts })
+      else if (to.getTime() > known.to.getTime()) known.to = to
+      return key
+    }
     const from = Date.parse(b.from)
-    const index =
-      plan.buckets === null
-        ? plantBuckets.findIndex(
-            p =>
-              p.from.getTime() === from &&
-              p.label === b.label &&
-              p.outsideShifts === (b.outsideShifts === true),
-          )
-        : plantBuckets.findIndex(p => p.from.getTime() <= from && from < p.to.getTime())
+    const index = plan.buckets.findIndex(p => p.from.getTime() <= from && from < p.to.getTime())
     if (index < 0) throw new Error(`A bucket from ${b.from} lies in no plant bucket`)
-    return index
+    return String(index)
   }
 
   const units = new Map<string, UnitSums>()
   const unit = (uom: string): UnitSums => {
     const known = units.get(uom)
     if (known) return known
-    const created = { totals: { ...zero(), toEnd: 0 }, buckets: plantBuckets.map(zero) }
+    const created = { totals: { ...zero(), toEnd: 0 }, buckets: new Map<string, UnitFigures>() }
     units.set(uom, created)
     return created
   }
 
-  for (const { summary, buckets } of passes) {
-    const p = summary.production
-    for (const [uom, figures] of Object.entries(p.byUom)) add(unit(uom).totals, figures)
-    if (withEnd && p.planToEnd !== null && p.planToEndUom !== null) {
-      unit(p.planToEndUom).totals.toEnd += p.planToEnd
-    }
-    for (const bucket of buckets) {
-      const index = indexOf(bucket)
-      for (const [uom, figures] of Object.entries(bucket.production.byUom)) {
-        add(unit(uom).buckets[index] as UnitFigures, figures)
+  return {
+    add({ summary, buckets }: ChartPass): void {
+      const p = summary.production
+      for (const [uom, figures] of Object.entries(p.byUom)) add(unit(uom).totals, figures)
+      if (withEnd && p.planToEnd !== null && p.planToEndUom !== null) {
+        unit(p.planToEndUom).totals.toEnd += p.planToEnd
       }
-    }
-  }
+      for (const bucket of buckets) {
+        const key = keyOf(bucket)
+        for (const [uom, figures] of Object.entries(bucket.production.byUom)) {
+          const sums = unit(uom).buckets
+          const known = sums.get(key) ?? zero()
+          add(known, figures)
+          sums.set(key, known)
+        }
+      }
+    },
 
-  // A step outside the shifts whose good, plan and scrap are zero in every unit is left out, such as
-  // a night with no job order (Ruling 57); one with plan and no good stays, a loss to see. Every
-  // shift occurrence keeps its step, empty or not, as the canvas draws one bar per occurrence.
-  const shown = plantBuckets.map(
-    (b, i) =>
-      b.outsideShifts !== true ||
-      [...units.values()].some(({ buckets }) => {
-        const figures = buckets[i] as UnitFigures
-        return figures.good !== 0 || figures.plan !== 0 || figures.scrap !== 0
-      }),
-  )
+    series(): ChartSeries[] {
+      const plantBuckets: Array<[string, LabelledBucket]> =
+        plan.buckets === null
+          ? [...steps].sort(
+              ([, a], [, b]) =>
+                a.from.getTime() - b.from.getTime() || (a.label ?? '').localeCompare(b.label ?? ''),
+            )
+          : plan.buckets.map((b, i) => [String(i), b])
+      const figuresOf = (sums: UnitSums, key: string) => sums.buckets.get(key) ?? zero()
 
-  return [...units.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([uom, { totals, buckets }]) => {
-      const planAtEnd = withEnd ? totals.plan + totals.toEnd : null
-      return {
-        uom: uom === '' ? null : uom,
-        buckets: plantBuckets.flatMap((b, i) => {
-          if (!shown[i]) return []
-          const figures = buckets[i] as UnitFigures
+      // A step outside the shifts whose good, plan and scrap are zero in every unit is left out, such
+      // as a night with no job order (Ruling 57); one with plan and no good stays, a loss to see.
+      // Every shift occurrence keeps its step, empty or not, as the canvas draws one bar per
+      // occurrence.
+      const shown = plantBuckets.filter(
+        ([key, b]) =>
+          b.outsideShifts !== true ||
+          [...units.values()].some(sums => {
+            const figures = figuresOf(sums, key)
+            return figures.good !== 0 || figures.plan !== 0 || figures.scrap !== 0
+          }),
+      )
+
+      return [...units.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([uom, sums]) => {
+          const { totals } = sums
+          const planAtEnd = withEnd ? totals.plan + totals.toEnd : null
           return {
-            from: b.from.toISOString(),
-            to: b.to.toISOString(),
-            label: b.label,
-            ...(b.outsideShifts !== undefined && { outsideShifts: b.outsideShifts }),
-            good: figures.good,
-            plan: figures.plan,
-            scrap: figures.scrap,
+            uom: uom === '' ? null : uom,
+            buckets: shown.map(([key, b]) => {
+              const figures = figuresOf(sums, key)
+              return {
+                from: b.from.toISOString(),
+                to: b.to.toISOString(),
+                label: b.label,
+                ...(b.outsideShifts !== undefined && { outsideShifts: b.outsideShifts }),
+                good: figures.good,
+                plan: figures.plan,
+                scrap: figures.scrap,
+              }
+            }),
+            totals: {
+              good: totals.good,
+              plan: totals.plan,
+              scrap: totals.scrap,
+              planMinutes: totals.planMinutes,
+              planAtEnd,
+              // No pace to carry forward while nothing is planned yet
+              forecastAtEnd:
+                planAtEnd !== null && totals.plan > 0
+                  ? (planAtEnd * totals.good) / totals.plan
+                  : null,
+            },
           }
-        }),
-        totals: {
-          good: totals.good,
-          plan: totals.plan,
-          scrap: totals.scrap,
-          planMinutes: totals.planMinutes,
-          planAtEnd,
-          // No pace to carry forward while nothing is planned yet
-          forecastAtEnd:
-            planAtEnd !== null && totals.plan > 0 ? (planAtEnd * totals.good) / totals.plan : null,
-        },
-      }
-    })
+        })
+    },
+  }
 }
 
 /**
@@ -288,25 +367,51 @@ export async function readProduction(
         }
       }
 
-      const outcomes =
-        plan.requests.length > 0
-          ? // The current shift loads in its own lane, the other ranges as history (passLoadOf)
-            await getPasses(plan.requests, ['summary', 'buckets'])
-          : new Map<PassRequest, PassOutcome>()
-      const passes: Array<{ summary: PassSummary; buckets: PassBucket[] }> = []
+      const sums = seriesSums(plan, name === 'currentShift')
       const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []
-      for (const request of plan.requests) {
-        const outcome = outcomes.get(request)
-        if (!outcome) throw new Error('A production pass is missing')
-        if (!outcome.ok) {
-          failed.push({ workCenterId: request.workCenterId, ...outcome })
-          continue
+      // A batch at a time, each taken before the next is asked for (passBatches); the current shift
+      // loads in its own lane, the other ranges as history (passLoadOf). An outage fails the chart
+      // whole, so the batches after it are never asked for.
+      // Both reads share one PassRead: after an outage in either, the other's load, which may be
+      // waiting for room, sends no call, and the chart answers at once, within the failed call's
+      // deadline (N3).
+      const passRead: PassRead = { outage: null }
+      const stopped = new Error('The chart met an outage')
+      const read = async (requests: PassRequest[], take: (pass: ChartPass) => void) => {
+        for (const batch of passBatches(requests)) {
+          if (passRead.outage) throw stopped
+          const outcomes = await getPasses(batch, ['summary', 'buckets'], passRead)
+          for (const request of batch) {
+            const outcome = outcomes.get(request)
+            if (!outcome) throw new Error('A production pass is missing')
+            if (!outcome.ok) {
+              failed.push({ workCenterId: request.workCenterId, ...outcome })
+              if (outcome.outage) passRead.outage ??= { error: outcome.error }
+            } else {
+              take({
+                summary: outcome.parts.summary as PassSummary,
+                buckets: outcome.parts.buckets ?? [],
+              })
+            }
+          }
+          if (passRead.outage) throw stopped
         }
-        passes.push({
-          summary: outcome.parts.summary as PassSummary,
-          buckets: outcome.parts.buckets ?? [],
-        })
       }
+      // The kept passes and the others are read side by side, so a refresh reads its closed periods
+      // from the store while the period running is computed. The kept ones go into the sums batch by
+      // batch; the others, one live pass a work center, wait and go in after them, so the sums add
+      // up in one order whichever read ends first.
+      const live: ChartPass[] = []
+      await Promise.all([
+        read(
+          plan.requests.filter(r => !isKeptPass(r)),
+          pass => live.push(pass),
+        ),
+        read(plan.requests.filter(isKeptPass), sums.add),
+      ]).catch(error => {
+        if (error !== stopped) throw error
+      })
+      for (const pass of live) sums.add(pass)
       const { failure, excluded } = excludedOf(failed)
       if (failure) throw failure.error
       for (const { workCenterIds, cause } of excluded) {
@@ -327,7 +432,7 @@ export async function readProduction(
             end: range.end.toISOString(),
           },
           step: plan.step,
-          series: seriesOf(plan, passes, name === 'currentShift'),
+          series: sums.series(),
           asOf: range.to.toISOString(),
           errors: excluded.map(({ code, workCenterIds }) => ({
             part: 'production' as const,

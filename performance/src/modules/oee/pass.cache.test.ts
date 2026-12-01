@@ -32,7 +32,17 @@ import { sliceLimits } from '../../lib/slices.js'
 import { type MonitoringRange, resolveRange } from '../monitoring/range.js'
 import { readWorkCenters } from '../monitoring/work-centers.service.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
-import { countBased, type Floor, occurrence, oid, rawJob, stubFloor } from './_test-floor.js'
+import {
+  countBased,
+  counterOf,
+  type Floor,
+  occurrence,
+  oid,
+  rawJob,
+  stubFloor,
+} from './_test-floor.js'
+import { KeptPass } from './kept-pass.model.js'
+import { dropAllKept } from './kept-passes.js'
 import type { OeeContext, PassRequest } from './oee.compute.js'
 import * as oeeCompute from './oee.compute.js'
 import * as oeeLoad from './oee.load.js'
@@ -41,6 +51,7 @@ import {
   getPasses,
   type PassOutcome,
   type PassPart,
+  passBatches,
   passLoadLimits,
   passTtlSeconds,
 } from './pass.cache.js'
@@ -1344,5 +1355,85 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
       await Promise.all(loads)
       expect(starts(events)).toEqual(['start A1', 'start G1', 'start B', 'start C'])
     })
+  })
+})
+
+describe('kept passes', () => {
+  const keepUntil = new Date(Date.now() + 3_600_000)
+
+  beforeEach(async () => {
+    await dropAllKept('test')
+  })
+
+  it('a kept closed pass is read from MongoDB and not computed again once Redis forgot it', async () => {
+    const [id] = seed(1)
+    const first = await getPasses([closedRequest(id as string, { keepUntil })], PARTS)
+    await redisClient.flushall()
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+    const request = closedRequest(id as string, { keepUntil })
+    const second = await getPasses([request], PARTS)
+
+    expect(loads).not.toHaveBeenCalled()
+    expect(second.get(request)).toEqual([...first.values()][0])
+    expect(await raw.keys('performance:pass:*')).toEqual([])
+    const stored = await KeptPass.find({}).lean()
+    expect(stored.map(s => s.expiresAt)).toEqual([keepUntil])
+    expect(stored[0]?.tagIds).toEqual([counterOf(id as string)])
+  })
+
+  it('keeps a pass until the latest keepUntil its requests ask', async () => {
+    const [id] = seed(1)
+    const later = new Date(keepUntil.getTime() + 60_000)
+    await getPasses(
+      [
+        closedRequest(id as string, { keepUntil }),
+        closedRequest(id as string, { keepUntil: later }),
+      ],
+      PARTS,
+    )
+    expect((await KeptPass.find({}).lean()).map(s => s.expiresAt)).toEqual([later])
+  })
+
+  it('keeps no pass without keepUntil, nor a live one: those stay in Redis as before', async () => {
+    const [id] = seed(1)
+    await getPasses([closedRequest(id as string), shiftRequest(id as string, { keepUntil })], PARTS)
+    expect(await KeptPass.countDocuments()).toBe(0)
+    expect(await raw.keys('performance:pass:*')).toHaveLength(8)
+  })
+})
+
+describe('the weight of kept pieces', () => {
+  const dayPiece = (d: number, keepUntil?: Date): PassRequest => ({
+    workCenterId: 'a'.repeat(24),
+    from: new Date(Date.UTC(2026, 0, d)),
+    to: new Date(Date.UTC(2026, 0, d + 1)),
+    end: new Date(Date.UTC(2026, 0, d + 1)),
+    step: 'day',
+    variant: 'production',
+    ...(keepUntil ? { keepUntil } : {}),
+  })
+  const keepUntil = new Date(Date.now() + 24 * 60 * 60_000)
+
+  it('[HIGH] a kept piece weighs its period and its own share; any other pass only its period', () => {
+    expect(oeeLoad.workCenterDaysOf(dayPiece(1))).toBe(1)
+    expect(oeeLoad.workCenterDaysOf(dayPiece(1, keepUntil))).toBe(
+      1 + oeeLoad.passLoadWeights.keptPiece,
+    )
+    expect(oeeLoad.passLoadWeights.keptPiece).toBeGreaterThan(0)
+  })
+
+  it('[HIGH] a batch of kept day pieces holds as many as fit the bound with their shares', () => {
+    const limits = { ...passLoadLimits }
+    try {
+      // Half a day of room, so the sum's rounding never decides the cut
+      passLoadLimits.workCenterDays = 13.5
+      const pieces = Array.from({ length: 20 }, (_, i) => dayPiece(i + 1, keepUntil))
+      const perBatch = Math.floor(13.5 / (1 + oeeLoad.passLoadWeights.keptPiece))
+      expect(passBatches(pieces).map(b => b.length)).toEqual([perBatch, 20 - perBatch])
+      expect(perBatch).toBeLessThan(13)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+    }
   })
 })

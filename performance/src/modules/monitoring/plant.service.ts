@@ -222,6 +222,7 @@ export async function readPlant(): Promise<{
             end: p.end,
             step: null,
             variant: 'full',
+            keepUntil: p.keepUntil,
           })
         }
       }
