@@ -32,7 +32,7 @@ export function createTestCore(): AppCore {
 // A rerender keeps the providers: they are the wrapper, not part of the node
 export function renderInApp(
   node: ReactNode,
-  options: { language?: Language; core?: AppCore; router?: boolean } = {},
+  options: { language?: Language; core?: AppCore; router?: boolean; path?: string } = {},
 ) {
   const i18n = createI18n({ language: options.language ?? 'en', resources: { en, tr } })
   const core = options.core ?? createTestCore()
@@ -44,7 +44,7 @@ export function renderInApp(
   if (!options.router) return render(node, { wrapper })
   const router = createRouter({
     routeTree: createRootRoute({ component: () => node }),
-    history: createMemoryHistory({ initialEntries: ['/users'] }),
+    history: createMemoryHistory({ initialEntries: [options.path ?? '/users'] }),
   })
   return render(<RouterProvider router={router} />, { wrapper })
 }

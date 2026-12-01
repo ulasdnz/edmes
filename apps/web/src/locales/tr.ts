@@ -7,6 +7,9 @@ export const tr: typeof en = {
     main: 'Ana menü',
     collapse: 'Menüyü daralt',
     expand: 'Menüyü genişlet',
+    monitoring: 'İzleme',
+    overview: 'Genel bakış',
+    liveFloor: 'Canlı saha',
     system: 'Sistem',
     users: 'Kullanıcılar',
   },
@@ -40,9 +43,28 @@ export const tr: typeof en = {
     noPageTitle: '{{page}} sayfasına erişiminiz yok',
     noPage:
       'Bu sayfa için {{permission}} izni gerekiyor. Bir yönetici bu izni rollerinizden birine ekleyebilir.',
+    noPageMonitoring:
+      'Bu sayfa için en az bir izleme izni gerekiyor, örneğin iş emirlerini okuma. Bir yönetici bu izni rollerinizden birine ekleyebilir.',
   },
   privileges: {
     readUsers: 'Kullanıcıları görüntüle',
+  },
+  monitoring: {
+    state: {
+      running: 'Çalışıyor',
+      unplanned_stop: 'Plansız duruş',
+      planned_stop: 'Planlı duruş',
+      idle: 'Boşta',
+    },
+    duration: {
+      seconds: '{{seconds}} sn',
+      minutesSeconds: '{{minutes}} dk {{seconds}} sn',
+      hoursMinutes: '{{hours}} sa {{minutes}} dk',
+    },
+    connection: {
+      lost: 'Saat {{time}} itibarıyla canlı bağlantı yok. Aşağıdaki değerler bilinen son durumunda donmuştur.',
+      retry: 'Şimdi dene',
+    },
   },
   home: {
     emptyTitle: 'Henüz gösterilecek bir şey yok',

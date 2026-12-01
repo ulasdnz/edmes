@@ -29,17 +29,20 @@ test.describe('signing in to the web app', () => {
     expect(await page.evaluate(() => localStorage.getItem('edmes.web.token'))).toBeNull()
   })
 
-  test('the admin signs in, sees Users, and is still signed in after a reload', async ({
+  test('the admin signs in, sees the Overview, and is still signed in after a reload', async ({
     page,
     seed,
   }) => {
     await signInToWeb(page, seed.admin)
-    await expect(page).toHaveURL(/\/users/)
-    await expect(page.getByRole('heading', { name: 'Users', level: 1 })).toBeVisible()
-    await expect(usersTable(page)).toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible()
 
     await page.reload()
-    await expect(page).toHaveURL(/\/users/)
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible()
+
+    await page.goto('/users')
+    await expect(page.getByRole('heading', { name: 'Users', level: 1 })).toBeVisible()
     await expect(usersTable(page)).toBeVisible()
   })
 

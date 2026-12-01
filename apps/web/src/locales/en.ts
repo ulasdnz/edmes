@@ -6,6 +6,9 @@ export const en = {
     main: 'Main navigation',
     collapse: 'Collapse menu',
     expand: 'Expand menu',
+    monitoring: 'Monitoring',
+    overview: 'Overview',
+    liveFloor: 'Live floor',
     system: 'System',
     users: 'Users',
   },
@@ -39,10 +42,29 @@ export const en = {
     noPageTitle: 'You don’t have access to {{page}}',
     noPage:
       'This page needs the {{permission}} permission. An administrator can add it to one of your roles.',
+    noPageMonitoring:
+      'This page needs at least one monitoring permission, such as Read Job Orders. An administrator can add it to one of your roles.',
   },
   // The names of the permissions a page asks for, as @mes/privileges names them
   privileges: {
     readUsers: 'Read Users',
+  },
+  monitoring: {
+    state: {
+      running: 'Running',
+      unplanned_stop: 'Unplanned stop',
+      planned_stop: 'Planned stop',
+      idle: 'Idle',
+    },
+    duration: {
+      seconds: '{{seconds}} s',
+      minutesSeconds: '{{minutes}} min {{seconds}} s',
+      hoursMinutes: '{{hours}} h {{minutes}} min',
+    },
+    connection: {
+      lost: 'No live connection since {{time}}. Values below are frozen at their last known state.',
+      retry: 'Retry now',
+    },
   },
   home: {
     emptyTitle: 'Nothing to show yet',
