@@ -1,0 +1,110 @@
+{
+  "label": "bcryptjs-r1",
+  "commit": "40500f114931832afd44c598b58e3218db215ece",
+  "power": {
+    "atStart": "2",
+    "beforeBurst": "2",
+    "afterBurst": "2"
+  },
+  "env": {},
+  "limits": {
+    "cpu": 0.5,
+    "memory": 0.5
+  },
+  "operators": 400,
+  "seedMs": 65129,
+  "loginStatuses": {
+    "200": 400
+  },
+  "clearedMs": 52097,
+  "loginMs": {
+    "n": 400,
+    "min": 2883,
+    "median": 30552,
+    "p95": 51657,
+    "max": 52054
+  },
+  "names": {
+    "before": {
+      "n": 20,
+      "min": 9,
+      "median": 12,
+      "p95": 87,
+      "max": 87
+    },
+    "encoding": "gzip",
+    "duringFirst": {
+      "ms": 196,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 1
+    },
+    "duringPeak": {
+      "ms": 51656,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 229
+    },
+    "duringLast": {
+      "ms": 282,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 51880
+    },
+    "during": {
+      "n": 4,
+      "min": 32,
+      "median": 282,
+      "p95": 51656,
+      "max": 51656
+    },
+    "duringFailed": 0,
+    "after": {
+      "n": 20,
+      "min": 6,
+      "median": 10,
+      "p95": 72,
+      "max": 72
+    }
+  },
+  "live": {
+    "duringPeak": {
+      "ms": 30754,
+      "status": 200,
+      "atMs": 228
+    },
+    "during": {
+      "n": 6,
+      "min": 218,
+      "median": 8032,
+      "p95": 30754,
+      "max": 30754
+    },
+    "duringFailed": 0
+  },
+  "eventLoop": {
+    "longestHoldMs": 3005,
+    "longestHoldEndedAtMs": 33993,
+    "holdsPerSecond": [
+      41, 1472, 1893, 1062, 1190, 1182, 1405, 1502, 1399, 1458, 1623, 1661,
+      1598, 1899, 2207, 2052, 2114, 2589, 2272, 3005, 2765, 2534, 2751, 2790,
+      2514, 2766, 1690, 213, 79
+    ]
+  },
+  "cpu": {
+    "cgroupCpuMs": 26404,
+    "throttledMs": 28415,
+    "throttledPeriods": 527,
+    "processCpuMs": 26404,
+    "windowMs": 53704
+  },
+  "memory": {
+    "peakMb": 184,
+    "maxCurrentMb": 181,
+    "rssMaxMb": 146
+  },
+  "errorLines": 0
+}
