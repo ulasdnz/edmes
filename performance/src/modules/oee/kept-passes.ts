@@ -29,6 +29,11 @@ export interface KeptWrite {
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+// The keys one find asks for. A pass key is about 130 bytes, so 5,000 keep a query near 0.7 MB, far
+// below MongoDB's 16 MB command limit, which a 30-day chart over a plant of about 5,000 work centers
+// would cross in one query (29 keys a work center). Tests shorten it.
+export const keptReadLimits = { keysPerQuery: 5000 }
+
 // False after a drop failed: a pass it should have deleted may still be there, so nothing is read or
 // written until a drop of everything succeeds
 let trusted = true
@@ -83,7 +88,17 @@ export async function readKept(
   if (!trusted || keys.length === 0 || parts.length === 0) return found
   let docs: Array<{ key: string; parts: string }>
   try {
-    docs = await KeptPass.find({ key: { $in: keys } }, { key: 1, parts: 1, _id: 0 }).lean()
+    const batches: string[][] = []
+    for (let i = 0; i < keys.length; i += keptReadLimits.keysPerQuery) {
+      batches.push(keys.slice(i, i + keptReadLimits.keysPerQuery))
+    }
+    docs = (
+      await Promise.all(
+        batches.map(batch =>
+          KeptPass.find({ key: { $in: batch } }, { key: 1, parts: 1, _id: 0 }).lean(),
+        ),
+      )
+    ).flat()
   } catch (error) {
     logger.warn('Kept passes could not be read, computing without them', {
       event: 'oee.kept.read_failed',

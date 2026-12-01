@@ -9,6 +9,7 @@ import {
   dropKept,
   endKeptLoad,
   type KeptWrite,
+  keptReadLimits,
   lateSampleDrop,
   readKept,
   workCenterOfKeptTag,
@@ -72,6 +73,21 @@ describe('kept passes', () => {
     expect(found.has('missing')).toBe(false)
     const stored = await KeptPass.findOne({ key: a1.key }).lean()
     expect(stored?.expiresAt).toEqual(day(9))
+  })
+
+  it('reads many keys in queries of a bounded size, and finds them all', async () => {
+    const passes = [1, 2, 3].flatMap(d => [keptDay(A, d), keptDay(B, d)])
+    await write(...passes)
+    keptReadLimits.keysPerQuery = 2
+    const find = vi.spyOn(KeptPass, 'find')
+    try {
+      const found = await readKept(keys(...passes), ['summary'])
+      expect([...found.keys()].sort()).toEqual(keys(...passes).sort())
+      expect(find).toHaveBeenCalledTimes(3)
+    } finally {
+      keptReadLimits.keysPerQuery = 5000
+      find.mockRestore()
+    }
   })
 
   it('drops only the passes of the work center that overlap the span', async () => {
