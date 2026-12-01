@@ -63,7 +63,9 @@ describe('internal-api user-service contract review', () => {
       json: async () => ({}),
     })
 
-    await addWorkCenterToUser('507f1f77bcf86cd799439023', '507f1f77bcf86cd799439024')
+    expect(await addWorkCenterToUser('507f1f77bcf86cd799439023', '507f1f77bcf86cd799439024')).toBe(
+      true,
+    )
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
@@ -73,5 +75,18 @@ describe('internal-api user-service contract review', () => {
       method: 'POST',
       body: JSON.stringify({ workCenterId: '507f1f77bcf86cd799439024' }),
     })
+  })
+
+  // The create undoes itself without the grant, so a lost grant must not read as one that landed
+  it('reports a grant user-service rejected or never received as not landed', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) })
+    expect(await addWorkCenterToUser('507f1f77bcf86cd799439023', '507f1f77bcf86cd799439024')).toBe(
+      false,
+    )
+
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'))
+    expect(await addWorkCenterToUser('507f1f77bcf86cd799439023', '507f1f77bcf86cd799439024')).toBe(
+      false,
+    )
   })
 })

@@ -8,7 +8,7 @@ import helmet from 'helmet'
 import mongoose from 'mongoose'
 import { config } from '../../config/index.js'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
-import { sharedCacheWrapDedup } from '../../lib/cache.js'
+import { sharedCacheWrapVersioned } from '../../lib/cache.js'
 import { httpLoggerMiddleware, logger, morganMiddleware } from '../../lib/logger.js'
 import { openApiDocument } from '../../lib/openapi/document.js'
 import { redisClient } from '../../lib/redis.js'
@@ -38,7 +38,7 @@ export const initExpress = async () => {
     jwtSecret: config.JWT_SECRET,
     userServiceInternalUrl: config.INTERNAL_API_USER,
     internalApiToken: config.INTERNAL_API_TOKEN,
-    cacheWrapDedup: sharedCacheWrapDedup,
+    cacheWrapVersioned: sharedCacheWrapVersioned,
   })
 
   const i18nMiddleware = await initI18n()

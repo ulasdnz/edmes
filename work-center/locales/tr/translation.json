@@ -30,6 +30,7 @@
     "virtual_contributor_no_composition": "Sanal katkida bulunan gecerli metrik bilesimine sahip olmalidir",
     "archive_blocked_open_checkins": "Arsivlenemez: acik operator giris kayitlari mevcut",
     "archive_blocked_composition_ref": "Arsivlenemez: is merkezi baska bir bilesimde referans aliniyor",
+    "create_unavailable": "İş merkezi şu anda oluşturulamadı. Lütfen tekrar deneyin.",
     "delete_blocked_composition_ref": "Silinemez: is merkezi baska bir bilesimde referans aliniyor",
     "delete_blocked_active_calendars": "Silinemez: aktif takvimler mevcut",
     "delete_blocked_user_reference": "Silinemez: is merkezi kullanicilar tarafindan referans aliniyor",

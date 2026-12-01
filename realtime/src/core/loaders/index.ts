@@ -1,6 +1,6 @@
 import { configureAuth } from '@mes/auth'
 import { config } from '../../config/index.js'
-import { sharedCacheWrapDedup } from '../../lib/cache.js'
+import { sharedCacheWrapVersioned } from '../../lib/cache.js'
 import { logger } from '../../lib/logger.js'
 import { initRedis } from '../../lib/redis.js'
 import { initExpress } from './express.js'
@@ -16,7 +16,7 @@ export const initLoaders = async () => {
       jwtSecret: config.JWT_SECRET,
       userServiceInternalUrl: config.INTERNAL_API_USER,
       internalApiToken: config.INTERNAL_API_TOKEN,
-      cacheWrapDedup: sharedCacheWrapDedup,
+      cacheWrapVersioned: sharedCacheWrapVersioned,
     })
 
     const app = await initExpress()

@@ -1,8 +1,8 @@
 import { buildAuthContextCacheKey } from '@mes/auth'
-import { sharedCacheDel } from '../lib/cache.js'
+import { sharedCacheInvalidate } from '../lib/cache.js'
 
 export const invalidateAuthCache = async (userId: string): Promise<void> => {
-  await sharedCacheDel(buildAuthContextCacheKey(userId))
+  await sharedCacheInvalidate(buildAuthContextCacheKey(userId))
 }
 
 export const invalidateAuthCacheMany = async (userIds: string[]): Promise<void> => {

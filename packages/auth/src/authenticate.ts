@@ -58,7 +58,7 @@ const fetchAuthContext = async (userId: string): Promise<AuthContext> => {
  * Shared by the HTTP middleware and non-HTTP transports such as WebSocket handshakes.
  */
 export const resolveAuthUser = async (token: string): Promise<AuthUser> => {
-  const { jwtSecret, cacheWrapDedup } = getAuthConfig()
+  const { jwtSecret, cacheWrapVersioned } = getAuthConfig()
 
   let decoded: { id: string; iat?: number }
   try {
@@ -70,7 +70,7 @@ export const resolveAuthUser = async (token: string): Promise<AuthUser> => {
     throw error
   }
 
-  const ctx = await cacheWrapDedup<AuthContext>(
+  const ctx = await cacheWrapVersioned<AuthContext>(
     buildAuthContextCacheKey(decoded.id),
     AUTH_CONTEXT_CACHE_TTL,
     () => fetchAuthContext(decoded.id),

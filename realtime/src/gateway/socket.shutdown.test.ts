@@ -38,7 +38,7 @@ beforeAll(async () => {
     jwtSecret: JWT_SECRET,
     userServiceInternalUrl: urlOf(userService),
     internalApiToken: 'test-internal-api-token-at-least-32-chars',
-    cacheWrapDedup: (_key, _ttl, fetcher) => fetcher(),
+    cacheWrapVersioned: (_key, _ttl, fetcher) => fetcher(),
   })
 })
 
