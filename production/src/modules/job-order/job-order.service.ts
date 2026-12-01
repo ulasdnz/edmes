@@ -233,11 +233,13 @@ export async function start(
   })
   if (activeJo) throw new CustomError(409, 'error.job_order_active_exists')
 
+  // Ended orders only. A running order gets active exists: from the check above, or from the
+  // unique index when it starts after that check read.
   const overlapping = await JobOrder.findOne({
     workCenterId: jo.workCenterId,
     _id: { $ne: jo._id },
     startTime: { $ne: null },
-    $or: [{ endTime: null }, { endTime: { $gt: actualStart } }],
+    endTime: { $gt: actualStart },
   })
   if (overlapping) throw new CustomError(409, 'error.job_order_overlap')
 

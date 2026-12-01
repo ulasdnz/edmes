@@ -345,6 +345,32 @@ describe('JobOrderService', () => {
       expect(running).toBe(1)
     })
 
+    it('answers active exists when another start lands between its checks', async () => {
+      const jo1 = await service.create(buildInput({ code: 'JO-RACE-1' }), userId)
+      const jo2 = await service.create(buildInput({ code: 'JO-RACE-2' }), userId)
+      const findJobOrder = JobOrder.findOne.bind(JobOrder)
+      let landed = false
+      const findSpy = vi.spyOn(JobOrder, 'findOne').mockImplementation(((
+        filter: Record<string, unknown>,
+      ) => {
+        if (landed || filter.endTime !== null) return findJobOrder(filter)
+        landed = true
+        // jo2's start finds no running order, then jo1's start lands before jo2 reads again
+        return findJobOrder(filter).then(async running => {
+          await service.start(jo1._id.toString(), {}, userId)
+          return running
+        })
+      }) as never)
+
+      const outcome = await service.start(jo2._id.toString(), {}, userId).catch((err: Error) => err)
+      findSpy.mockRestore()
+
+      expect(landed).toBe(true)
+      expect((outcome as Error).message).toBe('error.job_order_active_exists')
+      const running = await JobOrder.find({ workCenterId, startTime: { $ne: null }, endTime: null })
+      expect(running.map(jo => jo._id.toString())).toEqual([jo1._id.toString()])
+    })
+
     it('starts a job order once when two starts for it arrive together', async () => {
       const jo = await service.create(buildInput(), userId)
       vi.mocked(emitJobOrderStarted).mockClear()
