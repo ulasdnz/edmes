@@ -223,6 +223,7 @@ describe('ranges in a zone with daylight saving time', () => {
 })
 
 describe('shiftBuckets', () => {
+  // Ruling 57: the gap steps before the first occurrence and after the last appear here
   it('makes one bucket per occurrence, whatever its length, labelled with name and plant date', () => {
     const buckets = shiftBuckets(
       [
@@ -231,12 +232,15 @@ describe('shiftBuckets', () => {
       ],
       rangeOf('2026-11-22T21:00:00.000Z', '2026-11-23T21:00:00.000Z'),
     )
-    expect(buckets.map(b => [iso(b.from), iso(b.to), b.label])).toEqual([
-      ['2026-11-23T03:00:00.000Z', '2026-11-23T11:00:00.000Z', 'Morning 2026-11-23'],
-      ['2026-11-23T11:00:00.000Z', '2026-11-23T13:00:00.000Z', 'Short 2026-11-23'],
+    expect(buckets.map(b => [iso(b.from), iso(b.to), b.label, b.outsideShifts])).toEqual([
+      ['2026-11-22T21:00:00.000Z', '2026-11-23T03:00:00.000Z', '2026-11-23', true],
+      ['2026-11-23T03:00:00.000Z', '2026-11-23T11:00:00.000Z', 'Morning 2026-11-23', false],
+      ['2026-11-23T11:00:00.000Z', '2026-11-23T13:00:00.000Z', 'Short 2026-11-23', false],
+      ['2026-11-23T13:00:00.000Z', '2026-11-23T21:00:00.000Z', '2026-11-23', true],
     ])
   })
 
+  // Ruling 57: the gap step after the night shift appears here
   it('a night shift 22:00-06:00 that started before the range starts its bucket at the range start', () => {
     // 22:00 plant time on the 22nd is 19:00Z; the range begins at the plant midnight of the 23rd
     const night = occurrence('2026-11-22T19:00:00.000Z', '2026-11-23T03:00:00.000Z', 'Night')
@@ -244,11 +248,13 @@ describe('shiftBuckets', () => {
       [night],
       rangeOf('2026-11-22T21:00:00.000Z', '2026-11-23T07:42:00.000Z'),
     )
-    expect(buckets.map(b => [iso(b.from), iso(b.to), b.label])).toEqual([
-      ['2026-11-22T21:00:00.000Z', '2026-11-23T03:00:00.000Z', 'Night 2026-11-22'],
+    expect(buckets.map(b => [iso(b.from), iso(b.to), b.label, b.outsideShifts])).toEqual([
+      ['2026-11-22T21:00:00.000Z', '2026-11-23T03:00:00.000Z', 'Night 2026-11-22', false],
+      ['2026-11-23T03:00:00.000Z', '2026-11-23T07:42:00.000Z', '2026-11-23', true],
     ])
   })
 
+  // Ruling 57: the gap step before the first occurrence appears here
   it('clips the last occurrence at the range end and drops one that starts after it', () => {
     const buckets = shiftBuckets(
       [
@@ -257,9 +263,57 @@ describe('shiftBuckets', () => {
       ],
       rangeOf('2026-11-22T21:00:00.000Z', '2026-11-23T07:42:00.000Z'),
     )
-    expect(buckets.map(b => [iso(b.from), iso(b.to)])).toEqual([
-      ['2026-11-23T03:00:00.000Z', '2026-11-23T07:42:00.000Z'],
+    expect(buckets.map(b => [iso(b.from), iso(b.to), b.outsideShifts])).toEqual([
+      ['2026-11-22T21:00:00.000Z', '2026-11-23T03:00:00.000Z', true],
+      ['2026-11-23T03:00:00.000Z', '2026-11-23T07:42:00.000Z', false],
     ])
+  })
+
+  it("[Ruling 57] each part of the range no occurrence covers is one step outside shifts, labelled with its start's plant date, even across midnight", () => {
+    // The range starts at plant midnight of the 22nd; Morning is 06:00-14:00 plant time
+    const buckets = shiftBuckets(
+      [
+        occurrence('2026-11-22T03:00:00.000Z', '2026-11-22T11:00:00.000Z', 'Morning'),
+        occurrence('2026-11-23T03:00:00.000Z', '2026-11-23T11:00:00.000Z', 'Morning'),
+      ],
+      rangeOf('2026-11-21T21:00:00.000Z', '2026-11-23T07:42:00.000Z'),
+    )
+    expect(buckets.map(b => [iso(b.from), iso(b.to), b.label, b.outsideShifts])).toEqual([
+      ['2026-11-21T21:00:00.000Z', '2026-11-22T03:00:00.000Z', '2026-11-22', true],
+      ['2026-11-22T03:00:00.000Z', '2026-11-22T11:00:00.000Z', 'Morning 2026-11-22', false],
+      // 14:00 on the 22nd to 06:00 on the 23rd: one step, labelled with the day it starts
+      ['2026-11-22T11:00:00.000Z', '2026-11-23T03:00:00.000Z', '2026-11-22', true],
+      ['2026-11-23T03:00:00.000Z', '2026-11-23T07:42:00.000Z', 'Morning 2026-11-23', false],
+    ])
+  })
+
+  it('[Ruling 57] no occurrence in the range → the whole range is one step outside shifts', () => {
+    const buckets = shiftBuckets(
+      [],
+      rangeOf('2026-11-21T21:00:00.000Z', '2026-11-23T07:42:00.000Z'),
+    )
+    expect(buckets.map(b => [iso(b.from), iso(b.to), b.label, b.outsideShifts])).toEqual([
+      ['2026-11-21T21:00:00.000Z', '2026-11-23T07:42:00.000Z', '2026-11-22', true],
+    ])
+  })
+
+  it('[Ruling 57] occurrences that touch or overlap leave no step between them, and the steps cover the range end to end', () => {
+    const range = rangeOf('2026-11-22T21:00:00.000Z', '2026-11-23T21:00:00.000Z')
+    const buckets = shiftBuckets(
+      [
+        occurrence('2026-11-23T03:00:00.000Z', '2026-11-23T11:00:00.000Z', 'Morning'),
+        occurrence('2026-11-23T11:00:00.000Z', '2026-11-23T19:00:00.000Z', 'Evening'),
+        occurrence('2026-11-23T10:00:00.000Z', '2026-11-23T12:00:00.000Z', 'Overlap'),
+      ],
+      range,
+    )
+    const gaps = buckets.filter(b => b.outsideShifts).map(b => [iso(b.from), iso(b.to)])
+    expect(gaps).toEqual([
+      ['2026-11-22T21:00:00.000Z', '2026-11-23T03:00:00.000Z'],
+      ['2026-11-23T19:00:00.000Z', '2026-11-23T21:00:00.000Z'],
+    ])
+    expect(iso((buckets[0] as { from: Date }).from)).toBe(iso(range.from))
+    expect(iso((buckets.at(-1) as { to: Date }).to)).toBe(iso(range.to))
   })
 })
 

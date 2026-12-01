@@ -10,7 +10,8 @@ vi.mock('../lib/cache.js', () => ({
   cacheGet: vi.fn(),
   cacheSet: vi.fn(),
   cacheDelPattern: vi.fn(),
-  sharedCacheWrapDedup: vi.fn(),
+  sharedCacheWrapVersioned: vi.fn(),
+  sharedCacheInvalidate: vi.fn(),
   sharedCacheDel: vi.fn(),
 }))
 

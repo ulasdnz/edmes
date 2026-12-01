@@ -410,6 +410,40 @@ describe('computePass OEE summary', () => {
     })
   })
 
+  it('[Ruling 59] composition: a job whose productivity cannot be calculated (no standard) is left out of jobs and counted in notCalculableJobs; plannedMs, runMs and quality are unchanged', () => {
+    const f = shiftFacts({
+      jobWindows: [job('jo-a', at('06:00'), at('08:00')), job('jo-1', at('08:00'), at('10:00'))],
+      standards: { 'jo-a': [], 'jo-1': [standard(40)] },
+    })
+    const r = request()
+    const ctx = measured(f, r, counter(45))
+    const { composition } = computePass(ctx, r).summary
+    const output = computeOee(ctx, { from: r.from, to: r.to })
+
+    expect(output.productivity.jobOrders.map(j => [j.jobOrderId, j.notCalculable])).toEqual([
+      ['jo-a', true],
+      ['jo-1', false],
+    ])
+    const calculable = output.productivity.jobOrders[1]
+    expect(composition?.jobs).toEqual([
+      { runMs: calculable?.productionRunMs, ratio: calculable?.ratio },
+    ])
+    expect(composition?.notCalculableJobs).toBe(1)
+    expect(composition?.plannedMs).toBe(output.availability.oeeEligibleTimeMs)
+    expect(composition?.runMs).toBe(output.availability.effectiveRunTimeMs)
+    expect(composition?.quality).toEqual({
+      status: output.quality.status,
+      ratio: output.quality.ratio,
+    })
+  })
+
+  it('[Ruling 59] composition: every job calculable → notCalculableJobs 0', () => {
+    const r = request()
+    const { composition } = computePass(measured(shiftFacts(), r, steady), r).summary
+
+    expect(composition?.notCalculableJobs).toBe(0)
+  })
+
   // 44 counts a minute against a 40/min standard, with no adjustment: the job runs at 1.10
   const fastJob = (allowProductivityOver100: boolean) => {
     const f = shiftFacts({
@@ -710,6 +744,51 @@ describe('computePass buckets', () => {
       },
     ])
     expect(buckets?.map(b => b.production.byUom.pcs?.plan)).toEqual([40 * 480, 40 * 240])
+  })
+
+  it("[Ruling 57] step 'shift' with job time before the first occurrence, between two and after the last → a step for each of those parts, outsideShifts true and labelled with its start's plant date; the steps add up to the pass", () => {
+    // Plant time is UTC+3: 04:00Z is 07:00 on the 23rd
+    const f = facts({
+      jobWindows: [job('jo-1', at('04:00'), at('20:00'))],
+      standards: { 'jo-1': [standard(40)] },
+      scrapEntriesByJobOrderId: { 'jo-1': [scrap('sc-1', 100, at('11:00'), at('15:00'))] },
+    })
+    const r = request({
+      from: at('04:00'),
+      to: at('20:00'),
+      end: at('22:00'),
+      step: 'shift',
+      variant: 'production',
+      shiftOccurrences: [
+        { shiftId: 's-1', name: 'Morning', startedAt: at('06:00'), endsAt: at('12:00') },
+        { shiftId: 's-2', name: 'Evening', startedAt: at('14:00'), endsAt: at('18:00') },
+      ],
+    })
+    const { buckets, summary } = computePass(measured(f, r, counter(42)), r)
+
+    expect(buckets?.map(b => [b.from, b.to, b.label, b.outsideShifts])).toEqual([
+      [at('04:00').toISOString(), at('06:00').toISOString(), '2026-11-23', true],
+      [at('06:00').toISOString(), at('12:00').toISOString(), 'Morning 2026-11-23', false],
+      [at('12:00').toISOString(), at('14:00').toISOString(), '2026-11-23', true],
+      [at('14:00').toISOString(), at('18:00').toISOString(), 'Evening 2026-11-23', false],
+      [at('18:00').toISOString(), at('20:00').toISOString(), '2026-11-23', true],
+    ])
+    const pcs = (buckets ?? []).map(b => b.production.byUom.pcs)
+    // The production outside the shifts is in the steps: 42 a minute for 2 hours each
+    expect(pcs.map(p => p?.plan)).toEqual([40 * 120, 40 * 360, 40 * 120, 40 * 240, 40 * 120])
+    expect(pcs[0]?.good).toBeCloseTo(42 * 120, 9)
+    expect(pcs[4]?.good).toBeCloseTo(42 * 120, 9)
+    expect(sum(pcs.map(p => p?.good ?? 0))).toBeCloseTo(summary.production.good, 9)
+    expect(sum(pcs.map(p => p?.plan ?? 0))).toBeCloseTo(summary.production.plan, 9)
+    expect(sum(pcs.map(p => p?.scrap ?? 0))).toBeCloseTo(summary.production.scrap, 9)
+  })
+
+  it("[Ruling 57] steps 'hour' and 'day' carry no outsideShifts", () => {
+    const r = request({ step: 'hour' })
+    const { buckets } = computePass(measured(shiftFacts(), r, steady), r)
+
+    expect(buckets?.length).toBeGreaterThan(0)
+    expect(buckets?.every(b => !('outsideShifts' in b))).toBe(true)
   })
 
   it('a pass without a step has no buckets', () => {

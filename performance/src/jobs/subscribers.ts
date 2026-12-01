@@ -34,6 +34,8 @@ const dropAllShifts = async () => {
 
 // The auth context and the cached display name both follow the user record
 const dropUserCaches = async (data: { userId: string }) => {
+  // user-service bumped the generation before it emitted this; a bump here as well would only
+  // split the loads that share one generation, so a plain delete is enough
   await sharedCacheDel(buildAuthContextCacheKey(data.userId))
   await invalidateUserName(data.userId)
   logger.debug('Invalidated auth context and name caches', {

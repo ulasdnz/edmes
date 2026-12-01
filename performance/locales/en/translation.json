@@ -34,7 +34,8 @@
   },
   "monitoring": {
     "section_unavailable": "This information cannot be loaded right now. Please try again shortly.",
-    "no_context": "No shift is running on this work center right now."
+    "no_context": "No shift is running on this work center right now.",
+    "productivity_not_calculable": "The productivity of a job order on these work centers cannot be calculated, for example because no product standard applies to it. It is left out of the plant's productivity; add the missing product standards."
   },
   "diagnostic": {
     "no_job_order_in_range": "No job order found in the requested time range",

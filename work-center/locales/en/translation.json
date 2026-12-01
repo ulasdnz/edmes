@@ -30,6 +30,7 @@
     "virtual_contributor_no_composition": "Virtual contributor must have valid metric composition",
     "archive_blocked_open_checkins": "Cannot archive: open operator check-ins exist",
     "archive_blocked_composition_ref": "Cannot archive: work center is referenced in another composition",
+    "create_unavailable": "The work center could not be created right now. Please try again.",
     "delete_blocked_composition_ref": "Cannot delete: work center is referenced in another composition",
     "delete_blocked_active_calendars": "Cannot delete: active calendars exist",
     "delete_blocked_user_reference": "Cannot delete: work center is referenced by users",

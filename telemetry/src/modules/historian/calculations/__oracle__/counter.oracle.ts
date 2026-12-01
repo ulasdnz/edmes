@@ -6,8 +6,10 @@ import type {
   ProducedWindowResult,
 } from '../counter.calc.js'
 
-// The read-every-sample implementation that counter.calc.ts replaced, kept unchanged as the
-// reference the seek-based calculation is tested against. Never import it from production code.
+// The read-every-sample implementation that counter.calc.ts replaced, kept as the reference the
+// seek-based calculation is tested against; it changes only with the rules (Ruling 58: a first
+// sample with no baseline opens from its own value, a reset counts when its post-drop sample lies
+// after `from`). Never import it from production code.
 
 interface CounterDoc {
   occurredAt: Date
@@ -60,7 +62,7 @@ const computeWindow = (
   const lastDoc = docs[docs.length - 1]
   const resolvedOpening = firstDoc.prevValue ?? baseline?.value ?? null
   if (resolvedOpening == null) flags.push('missing_baseline')
-  const openingValue = resolvedOpening ?? 0
+  const openingValue = resolvedOpening ?? firstDoc.value
 
   let normalDelta: number
   if (docs.length === 1) {
@@ -73,7 +75,7 @@ const computeWindow = (
   let peakSum = 0
   let resetObserved = false
   for (const d of docs) {
-    if (d.reset && d.prev2Value != null && d.prevTs != null && d.prevTs >= from) {
+    if (d.reset && d.prev2Value != null && d.prevTs != null && d.prevTs > from) {
       peakSum += d.prev2Value
       resetObserved = true
     }
