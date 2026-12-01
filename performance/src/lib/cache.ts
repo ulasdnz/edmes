@@ -32,4 +32,8 @@ const counted =
 
 export const cacheWrap = counted(cache.cacheWrap)
 export const cacheWrapDedup = counted(cache.cacheWrapDedup)
-export const { cacheWrapDedup: sharedCacheWrapDedup, cacheDel: sharedCacheDel } = shared
+export const {
+  cacheWrapVersioned: sharedCacheWrapVersioned,
+  cacheInvalidate: sharedCacheInvalidate,
+  cacheDel: sharedCacheDel,
+} = shared

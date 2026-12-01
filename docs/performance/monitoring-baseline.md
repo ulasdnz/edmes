@@ -485,6 +485,57 @@ section 8's budgets runs without either. The raw numbers are in `e2e/logs/<run>/
   its chart switched to `today`.
 - (c′) repeats (c) while 50 machines publish 10 tags a second each at QoS 1 (500 messages a second, the capacity
   suite's load model) to tags bound to no work center, so the plant stays 460.
+- Since the lane follows the pass, (c) and (c′) also send two `GET /oee` for the Live floor's first work center: its
+  current shift, sent just before the Live floor so that its pass is likely the one the Live floor shares, and a
+  `from`/`to` from the previous shift's start to now, a history load with a current part.
+
+### With the lane following the pass, on mains power
+
+Measured on 1 December 2026, 13:23 to 13:35 UTC, code 4465888 (a pass's lane follows its period, spec section 5:
+7750cef; the commits after it change only docs), on mains power throughout (`Win32_Battery` status 2, read every
+30 s), with `-t "\(c\)"`: the seed, then (c) and (c′), nothing else, under the shared measurement lock. The run's
+side log lists every container and every other session's vitest process every 30 s:
+- the only containers were the harness's own;
+- no other test ran during (c);
+- during most of (c′) (13:32:00 to 13:34:46) another session ran three to five vitest processes that started no
+  container.
+
+The raw numbers and service logs are kept with the run (`concurrent-measure.json`, run `2026-12-01T13-23-23-310Z`).
+Two earlier attempts that day are discarded:
+- 12:29 to 12:47 ran beside a 16-container demo stack outside the lock;
+- 13:05 to 13:14 died in the seed on a reused keep-alive connection to work-center, with another session's unit
+  suite running beside it.
+
+**What it measures.** Before, `GET /oee` and `/oee/series` for the current shift loaded their passes as history, so
+they waited behind the long loads' chunks. They share their keys with the Live floor, so a Live floor request that
+found such a pass in flight waited with them (Ruling 47's residual). Now every current-shift pass loads in the lane,
+whoever asks for it.
+
+| Scenario | `GET /oee` current shift | Live floor 400 | `GET /oee` previous shift's start to now | Long loads and the Overview | Weight held at once, max: all / history | Heap after a full GC, max | Exits |
+|---|---|---|---|---|---|---|---|
+| (c) | 2.2 s; computed its pass, load started 0.24 s after the request | 15.6 s; shared that pass, its own 399 started 0.25 s after the request | 44.6 s; its load started 37.8 s after the request | `last30Days` 178.5, 186.4 s; `last7Days` 58.5 s; Overview 50.3 s (its chart at `currentShift` 16.1 s); chart `today` 52.8 s | 3,798 / 3,651 | 129.2 MB | none |
+| (c′) | 13.6 s; shared the plant card's current-shift passes, whose load started within 0.8 s of the request | 13.7 s; shared the same passes | 43.9 s; its load started 39.0 s after the request | `last30Days` 195.7, 207.7 s; `last7Days` 73.4 s; Overview 62.1 s (its chart at `currentShift` 12.1 s); chart `today` 68.2 s | 3,781 / 3,622 | 130.0 MB | none |
+
+- **The lane holds for `GET /oee`.** Its current-shift pass never waited for weight.
+  - In (c) it was the first to ask for its work center's pass and loaded it alone (0.17 work center-day) in 2.0 s,
+    beside the first `last30Days`'s history chunk of 3,651. The Live floor, arriving after it, shared it.
+  - In (c′) the plant card's current-shift load had started first, and both shared it. The two plant-wide
+    current-shift loads (the plant card's and the chart's) took 11.0 and 11.9 s.
+- **The Live floor's passes** were loading within 0.8 s of its request in both (its own load in (c), the plant card's
+  in (c′)). It answered within spec section 8's 19,000 ms cold budget, in 15.6 and 13.7 s.
+- **A request reaching back waits for history's room.** The `from`/`to` from the previous shift's start (12 hours, 0.5
+  work center-day) is a history load (spec section 5).
+  - It waited 37.8 and 39.0 s for room, behind the second `last30Days`'s first chunk, then loaded in 6.8 and 4.9 s.
+  - Only its own request waited: its key is no current-shift reader's.
+- **Totals.**
+  - All loads at once stayed within the 3,800 bound (3,798 and 3,781).
+  - History held at most 3,651 in (c), above its 3,646.7. The first chunks of both `last30Days` (3,651.35 and
+    3,651.39) were cut while only the warm-up Live floor's 400 shifts were known, before the plant card read the
+    other 60. That is the limit spec section 5 states, as in the second run below.
+- **Memory and exits.** The heap after a full GC peaked at 129.2 MB in (c) and 130.0 MB in (c′), within the bound's
+  134 MB. Performance's peak RSS was 307 MB, production's 232 MB; no container exited.
+- **Slowest calls.** Production's slowest call was 14.6 and 17.1 s, telemetry's 9.7 and 8.3 s. Telemetry stored all 260
+  seconds of the first counter while ingesting.
 
 ### With the current shift's lane, on mains power
 
@@ -753,7 +804,11 @@ after it are not slower.
 - Spec section 8's 19,000 ms for the Live floor is not the source: the request took 22,061 ms in one run, and twice
   the budget would be less than the 40,000 ms performance waits for production, after which it still answers, with
   that section's error.
-- `GET /oee` and `/oee/series` keep 15 s. They wait behind history loads, and they were not measured beside long loads.
+- `GET /oee` and `/oee/series` keep 15 s, not derived yet. Since the lane follows the pass (spec section 5), those for
+  the current shift load in the lane. Beside the long loads, `GET /oee` for the current shift answered in 2.2 and
+  13.6 s, under those 15 s, and one from the previous shift's start to now in 44.6 and 43.9 s, over them ("With the
+  lane following the pass" above). By the rule, the current shift's would join the current-shift reads' 45,000 ms (it
+  waits behind production's 40,000 ms deadline), and the others the history reads' 170,000 ms.
 - Viewers of a long chart take turns, so more than three of `last30Days` at once wait longer than any value measured
   here.
 

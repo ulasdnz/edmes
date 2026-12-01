@@ -46,6 +46,12 @@ export function currentShiftsKnown(at: Date): ShiftOccurrence[] {
   return known
 }
 
+// The current shift of the work center this process read last, while it has not ended at `at`
+export function currentShiftKnown(workCenterId: string, at: Date): ShiftOccurrence | null {
+  const shift = knownCurrent.get(workCenterId)
+  return shift && shift.endsAt.getTime() > at.getTime() ? shift : null
+}
+
 // Tests start from a process that has read none
 export function forgetCurrentShifts(): void {
   knownCurrent.clear()

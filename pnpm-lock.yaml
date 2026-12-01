@@ -409,12 +409,18 @@ importers:
 
   packages/cache:
     devDependencies:
+      '@mes/testing':
+        specifier: workspace:*
+        version: link:../testing
       '@types/node':
         specifier: ^26.6.5
         version: 26.6.5
       ioredis:
         specifier: ^5.0.0
         version: 5.10.0
+      testcontainers:
+        specifier: ^11.14.0
+        version: 11.14.0
       typescript:
         specifier: ^5.5.0
         version: 5.9.3

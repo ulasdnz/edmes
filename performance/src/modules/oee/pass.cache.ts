@@ -1,4 +1,4 @@
-import { currentShiftsKnown } from '../../lib/internal-api/shift.client.js'
+import { currentShiftKnown, currentShiftsKnown } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { redisClient } from '../../lib/redis.js'
 import { countCache, countPass } from '../../lib/request-metrics.js'
@@ -138,25 +138,46 @@ async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<voi
  * Today over a plant of 460 (460 work center-days at most) and the last 7 days (about 3,040) stay one
  * load. Tests shorten it.
  *
- * Part of the bound is the current shift's lane (owner, 2026-11-30). History loads (every range but
- * the current shift: the previous shift, today, yesterday, the last 7 and 30 days, GET /oee and
- * /oee/series) hold together at most the bound less the reserve; current-shift loads (the Live floor,
- * the plant's current figures, the chart's current shift) may use any room, the reserve included, and
- * never wait behind history. The reserve is what a current-shift load over the plant weighs at its
- * shift's end: the sum, in days, of the lengths of the current shifts the service has read
- * (currentShiftReserve), which every current-shift reader reads before its passes; the Overview's
- * plant card and the chart's current shift read every active physical work center's. So the Live
- * floor finds room however long the charts being loaded are, and history chunks are cut to what
- * history may hold, at the price of more chunks. Each history chunk is cut when its turn comes, with
- * the reserve as it is then. After a restart, or as a shift changes, the reserve holds only the work
- * centers read since, so a history chunk cut before a current-shift reader has read its shifts may
- * take the room it needs: that reader's load waits for the chunks already cut and holding weight when
- * it arrives, and the chunks cut after its read leave it room.
+ * Part of the bound is the current shift's lane (owner, 2026-11-30). A pass's lane follows its
+ * period, not the request that asked for it (passLoadOf): a pass over its work center's current shift
+ * loads in the lane, whoever asks for it (the Live floor, the plant's current figures, the chart's
+ * current shift, GET /oee and /oee/series for the current shift), so a request sharing it never waits
+ * behind history; every other pass is history (the previous shift, today, yesterday, the last 7 and 30
+ * days, a from/to), also one reaching back before the current shift into it. History loads hold
+ * together at most the bound less the reserve; current-shift loads may use any room, the reserve
+ * included, and never wait behind history. The reserve is what a current-shift load over the plant
+ * weighs at its shift's end: the sum, in days, of the lengths of the current shifts the service has
+ * read (currentShiftReserve), which every current-shift reader reads before its passes; the
+ * Overview's plant card and the chart's current shift read every active physical work center's. So
+ * the Live floor finds room however long the charts being loaded are, and history chunks are cut to
+ * what history may hold, at the price of more chunks. Each history chunk is cut when its turn comes,
+ * with the reserve as it is then. After a restart, or as a shift changes, the reserve holds only the
+ * work centers read since, so a history chunk cut before a current-shift reader has read its shifts
+ * may take the room it needs: that reader's load waits for the chunks already cut and holding weight
+ * when it arrives, and the chunks cut after its read leave it room.
  */
 export const passLoadLimits = { workCenterDays: 3800 }
 
 // The loads a pass load belongs to: the current shift's lane, or history
 export type PassLoad = 'currentShift' | 'history'
+
+/**
+ * The lane a pass loads in: the current shift's when its period is its work center's current shift,
+ * from the shift's start to its end, as this process last read it (currentShiftKnown: the shifts the
+ * reserve sums); history otherwise. Every reader of a current-shift pass reads its work centers'
+ * shifts first, so the pass is in the lane whichever request starts it. A pass reaching back before
+ * the current shift into it, such as a GET /oee from/to up to now, is history, whole: it shares no
+ * key with a current-shift reader, splitting it at the shift's start would compose two passes in time,
+ * and in the lane a from/to of any length would take the room the reserve keeps for current shifts.
+ */
+export function passLoadOf(r: PassRequest, at = new Date()): PassLoad {
+  const shift = currentShiftKnown(r.workCenterId, at)
+  return shift !== null &&
+    shift.startedAt.getTime() === r.from.getTime() &&
+    shift.endsAt.getTime() === r.end.getTime()
+    ? 'currentShift'
+    : 'history'
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -339,10 +360,10 @@ function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promi
  * 1. every needed key is read with one MGET;
  * 2. a pass another request is computing is waited for;
  * 3. the rest are loaded and computed in chunks no heavier than passLoadLimits, one loadContexts call
- *    a chunk; a short range is one chunk; a chunk waits, in arrival order, until it fits within
- *    passLoadLimits beside the chunks of every other load holding contexts in the process, a
- *    history load (`load`, the default) within the bound less the current shift's reserve and
- *    behind any current-shift load that waits;
+ *    a chunk, in one load for the current-shift passes and one for the others (passLoadOf); a short
+ *    range is one chunk; a chunk waits, in arrival order, until it fits within passLoadLimits beside
+ *    the chunks of every other load holding contexts in the process, a history load within the
+ *    bound less the current shift's reserve and behind any current-shift load that waits;
  * 4. all four parts of each chunk's computed passes are written with one pipeline as the chunk ends,
  *    30 s for a live period and 60 s for a closed one;
  * 5. countPass gets the number computed.
@@ -352,7 +373,6 @@ function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promi
 export async function getPasses(
   requests: PassRequest[],
   parts: PassPart[],
-  load: PassLoad = 'history',
 ): Promise<Map<PassRequest, PassOutcome>> {
   const byKey = new Map<string, PassRequest[]>()
   for (const request of requests) {
@@ -375,8 +395,12 @@ export async function getPasses(
     if (running) pending.set(key, running)
     else missing.push(byKey.get(key)?.[0] as PassRequest)
   }
-  if (missing.length > 0) {
-    for (const [key, pass] of startPasses(missing, load)) pending.set(key, pass)
+  const now = new Date()
+  const lanes: Record<PassLoad, PassRequest[]> = { currentShift: [], history: [] }
+  for (const request of missing) lanes[passLoadOf(request, now)].push(request)
+  for (const load of ['currentShift', 'history'] as const) {
+    if (lanes[load].length === 0) continue
+    for (const [key, pass] of startPasses(lanes[load], load)) pending.set(key, pass)
   }
 
   const outcomes = new Map<string, PassOutcome>(

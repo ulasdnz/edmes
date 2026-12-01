@@ -617,7 +617,9 @@ describe('GET /monitoring/production: edge cases', () => {
     await answer(range)
 
     expect(passes).toHaveBeenCalledOnce()
-    expect(passes.mock.calls[0]?.[2]).toBe(load)
+    const lanes = passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))
+    expect(lanes?.length).toBeGreaterThan(0)
+    expect(new Set(lanes)).toEqual(new Set([load]))
   })
 
   it('[HIGH] the production passes make no unplanned-stop query', async () => {
