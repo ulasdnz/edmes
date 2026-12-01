@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { MutationObserver } from '@tanstack/react-query'
+import { MutationObserver, QueryObserver } from '@tanstack/react-query'
 import { Server } from 'socket.io'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionStatus } from '../session'
@@ -535,6 +535,65 @@ describe('app core scenarios', () => {
       }),
     ).rejects.toMatchObject({ kind: 'timeout' })
     expect(calls).toBe(3)
+  })
+
+  // The server goes on computing a read the client gave up on; asking again only adds to its load
+  it.each<[string, (client: AppCore['api']['fetchClient'], signal: AbortSignal) => unknown]>([
+    ['/monitoring/work-centers', (c, signal) => c.GET('/monitoring/work-centers', { signal })],
+    [
+      '/monitoring/production',
+      (c, signal) =>
+        c.GET('/monitoring/production', { params: { query: { range: 'last30Days' } }, signal }),
+    ],
+    ['/monitoring/plant', (c, signal) => c.GET('/monitoring/plant', { signal })],
+  ])('asks once for %s when it times out', async (path, read) => {
+    const backend = await startBackend({ [`GET ${path}`]: [late] })
+    const core = build(backend.url)
+    await expect(
+      core.queryClient.fetchQuery({
+        queryKey: ['get', path, { timeout: true }],
+        queryFn: async () => {
+          await read(core.api.fetchClient, AbortSignal.timeout(50))
+          return null
+        },
+        retryDelay: 0,
+      }),
+    ).rejects.toMatchObject({ kind: 'timeout' })
+    await sleep(50)
+    expect(backend.count(`GET ${path}`)).toBe(1)
+  })
+
+  it('still retries a monitoring read twice when the connection fails', async () => {
+    const backend = await startBackend({ 'GET /monitoring/plant': [dropped] })
+    const core = build(backend.url)
+    await expect(
+      core.queryClient.fetchQuery({
+        ...core.api.$api.queryOptions('get', '/monitoring/plant'),
+        retryDelay: 0,
+      }),
+    ).rejects.toMatchObject({ kind: 'network' })
+    expect(backend.count('GET /monitoring/plant')).toBe(3)
+  })
+
+  it('closes the request of a long chart when nothing shows it any more', async () => {
+    let closedUnanswered = false
+    const chart: Reply = res => {
+      res.on('close', () => {
+        closedUnanswered = !res.writableFinished
+      })
+    }
+    const backend = await startBackend({ 'GET /monitoring/production': [chart] })
+    const core = build(backend.url)
+    const observer = new QueryObserver(
+      core.queryClient,
+      core.api.$api.queryOptions('get', '/monitoring/production', {
+        params: { query: { range: 'last30Days' } },
+      }),
+    )
+    const leave = observer.subscribe(() => {})
+    await vi.waitFor(() => expect(backend.count('GET /monitoring/production')).toBe(1))
+    leave()
+    await vi.waitFor(() => expect(closedUnanswered).toBe(true))
   })
 
   // scenario: AppCore.sessionAndRealtime / constraints / a query fails with kind 'aborted'

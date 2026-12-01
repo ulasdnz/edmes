@@ -731,3 +731,33 @@ compose limits).
 
 - **What is still open:** the user value gets the load of operators logging in at once added in user-service's own
   session, after its fix.
+
+## The web client's timeouts
+
+`packages/api-client/src/timeouts.ts`. Every other request of the web app and the operator panel ends after 15 s. A
+client timeout ends only the screen's wait: performance goes on computing the abandoned request. So the app does not
+retry a monitoring read that timed out (it still retries one whose connection failed), and the screen shows the
+timeout.
+
+Each monitoring value is twice the slowest answer measured with the current shift's lane, on mains power, under the
+compose limits (plant of 460, 400 work centers), rounded up to two figures. That is the rule of the call deadlines,
+applied to the client. The figures are from "With the current shift's lane, on mains power" above; the call-deadline runs
+after it are not slower.
+
+| Reads | Slowest measured | Timeout |
+|---|---|---|
+| `monitoring/work-centers` without `oeePrevious`; `monitoring/production?range=currentShift` | 22,061 ms, the Live floor at 400 beside long loads (second run, (c)); the chart's `currentShift` 21.7 s | 45,000 ms |
+| `monitoring/plant`; `monitoring/work-centers` with `oeePrevious`; the chart's `today` and `last7Days` | 83,426 ms, `last7Days` beside long loads (second run, (c′)); the chart's `today` 79 s; the Overview 63 to 76 s | 170,000 ms |
+| The chart's `last30Days` | 267,930 ms, three `last30Days` at once (first run, (b)); one alone 105.4 s | 540,000 ms |
+
+- Spec section 8's 19,000 ms for the Live floor is not the source: the request took 22,061 ms in one run, and twice
+  the budget would be less than the 40,000 ms performance waits for production, after which it still answers, with
+  that section's error.
+- `GET /oee` and `/oee/series` keep 15 s. They wait behind history loads, and they were not measured beside long loads.
+- Viewers of a long chart take turns, so more than three of `last30Days` at once wait longer than any value measured
+  here.
+
+**When to derive them again:** when the store of closed periods lands, and when the load bound, the lane or a call
+deadline changes. Run `test:concurrent` and the one-at-a-time measure again on mains power and apply the rule to the
+new slowest answers; the values go down as well as up. A value for reads of the current shift stays above the call
+deadlines it waits behind (production's 40,000 ms). A class whose value is no longer above that one's joins it.
