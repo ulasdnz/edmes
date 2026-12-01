@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withRequestMetrics } from '../request-metrics.js'
+import { sliceLimits } from '../slices.js'
 import * as productionClient from './production.client.js'
 
 const fetchMock = vi.fn()
@@ -445,6 +446,34 @@ describe('chunking of the existing batch reads', () => {
     expect(sizesOf('items')).toEqual([500, 500, 200])
     expect(Object.keys(result.quantityAdjustmentsByJobOrderId)).toHaveLength(1200)
     expect(Object.keys(result.scrapEntriesByJobOrderId)).toHaveLength(1200)
+  })
+
+  // A last30Days chunk sends hundreds of these calls: building every body in one turn holds the loop
+  it('[HIGH] builds the calls of a large batch in slices: waiting work runs before the last is sent', async () => {
+    const measured = { ...sliceLimits }
+    sliceLimits.ms = 0
+    const order: string[] = []
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      order.push('call')
+      const { items } = JSON.parse(init.body) as { items: Array<{ jobOrderId: string }> }
+      const byId = Object.fromEntries(items.map(i => [i.jobOrderId, []]))
+      return ok({ quantityAdjustmentsByJobOrderId: byId, scrapEntriesByJobOrderId: byId })
+    })
+    const items = wcIds(1200).map(jobOrderId => ({ jobOrderId, ...day }))
+    setImmediate(() => order.push('waiting work'))
+
+    try {
+      const result = await productionClient.findJobOrderRecordsBatch({
+        items,
+        include: ['quantity_adjustments', 'scrap_entries'],
+      })
+      expect(Object.keys(result.scrapEntriesByJobOrderId)).toHaveLength(1200)
+    } finally {
+      Object.assign(sliceLimits, measured)
+    }
+    expect(order.filter(o => o === 'call')).toHaveLength(3)
+    expect(order.indexOf('waiting work')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('waiting work')).toBeLessThan(order.lastIndexOf('call'))
   })
 })
 

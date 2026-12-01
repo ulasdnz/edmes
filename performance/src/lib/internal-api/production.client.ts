@@ -4,6 +4,7 @@ import { config } from '../../config/index.js'
 import type { JobWindow } from '../../modules/oee/oee.types.js'
 import { logger } from '../logger.js'
 import { countDownstreamCall } from '../request-metrics.js'
+import { slicer } from '../slices.js'
 import { deadlineSignal } from './deadlines.js'
 
 export interface ProductStandardTimeline {
@@ -144,6 +145,18 @@ function chunked<T>(items: T[], size: number): T[][] {
   return chunks
 }
 
+// The body of each call, in slices of the event loop a call at a time: a long range's chunk sends
+// hundreds of calls. They are all built before any is sent, so the calls still go out together.
+async function bodiesOf<T>(items: T[], size: number, body: (chunk: T[]) => unknown) {
+  const slice = slicer()
+  const bodies: string[] = []
+  for (const chunk of chunked(items, size)) {
+    await slice()
+    bodies.push(JSON.stringify(body(chunk)))
+  }
+  return bodies
+}
+
 // `request` answers null for a 404. These routes always answer 200 with an entry per item, so a 404
 // means production has no such route: a failure, not an empty answer
 const unreachable = () => new CustomError(503, 'error.production_unreachable')
@@ -153,22 +166,20 @@ export async function findProductStandardTimelinesBatch(
 ): Promise<Record<string, ProductStandardTimeline[]>> {
   if (items.length === 0) return {}
 
+  const bodies = await bodiesOf(items, ITEMS_BATCH_LIMIT, chunk => ({
+    items: chunk.map(i => ({
+      jobOrderId: i.jobOrderId,
+      workCenterId: i.workCenterId,
+      productId: i.productId,
+      from: i.from.toISOString(),
+      to: i.to.toISOString(),
+    })),
+  }))
   const answers = await Promise.all(
-    chunked(items, ITEMS_BATCH_LIMIT).map(async chunk => {
+    bodies.map(async body => {
       const answer = await request<{ items: TimelineResultItem[] }>(
         '/internal/v1/product-standards/timelines:batch',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            items: chunk.map(i => ({
-              jobOrderId: i.jobOrderId,
-              workCenterId: i.workCenterId,
-              productId: i.productId,
-              from: i.from.toISOString(),
-              to: i.to.toISOString(),
-            })),
-          }),
-        },
+        { method: 'POST', body },
       )
       if (answer === null) throw unreachable()
       return answer
@@ -195,21 +206,19 @@ export async function findJobOrderRecordsBatch({
   }
   if (items.length === 0) return merged
 
+  const bodies = await bodiesOf(items, ITEMS_BATCH_LIMIT, chunk => ({
+    items: chunk.map(i => ({
+      jobOrderId: i.jobOrderId,
+      from: i.from.toISOString(),
+      to: i.to.toISOString(),
+    })),
+    include,
+  }))
   const answers = await Promise.all(
-    chunked(items, ITEMS_BATCH_LIMIT).map(async chunk => {
+    bodies.map(async body => {
       const answer = await request<JobOrderRecordsBatchResult>(
         '/internal/v1/job-order-records:batch',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            items: chunk.map(i => ({
-              jobOrderId: i.jobOrderId,
-              from: i.from.toISOString(),
-              to: i.to.toISOString(),
-            })),
-            include,
-          }),
-        },
+        { method: 'POST', body },
       )
       if (answer === null) throw unreachable()
       return answer
