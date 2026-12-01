@@ -58,7 +58,7 @@ export interface TelemetryFacts {
   measured: Map<string, ProducedSummaryWindow | SpeedSummaryWindow> | null
   // The tag cannot give what was asked, such as produced counts of a tag that is not a counter
   error: string | null
-  latest: { value: number; occurredAt: string } | null
+  latest: { value: number; occurredAt: string; unit: string | null } | null
   // The summaries call that should have answered the tag failed: every read of the tag throws it
   failure?: unknown
 }
@@ -195,7 +195,7 @@ export interface ProductionFigures {
   planToEndUom: string | null
   // By unit symbol; '' for a job order whose unit cannot be found
   byUom: Record<string, UnitFigures>
-  speed: { value: number; occurredAt: string } | null
+  speed: { value: number; occurredAt: string; unit: string | null } | null
 }
 
 export interface PassSummary {

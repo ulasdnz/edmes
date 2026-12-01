@@ -7,7 +7,9 @@ export const invalidationMap: InvalidationMap = {
   role: ['/roles', '/users'],
   speciality: ['/specialities', '/users'],
   work_center: ['/work-centers'],
-  job_order: ['/job-orders'],
+  job_order: ['/job-orders', '/monitoring/plant'],
+  unplanned_stop: ['/monitoring/plant'],
+  planned_stop: ['/monitoring/plant'],
 }
 
 export function pathsForEvent(eventType: string, map: InvalidationMap): readonly string[] {

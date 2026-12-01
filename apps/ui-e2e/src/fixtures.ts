@@ -1,8 +1,19 @@
 import { test as base, expect, type Page } from '@playwright/test'
-import { type Credentials, type Seed, seed } from './seed'
+import { type Credentials, type MonitoringSeed, type Seed, seed, seedMonitoring } from './seed'
 
 // One seed per worker; the suite runs on one worker, so each project seeds once.
-export const test = base.extend<object, { seed: Seed }>({
+export const test = base.extend<object, { seed: Seed; monitoring: MonitoringSeed }>({
+  // Ten work centers and the user who sees them, made on first use
+  monitoring: [
+    async ({ playwright, seed }, use, workerInfo) => {
+      const request = await playwright.request.newContext({
+        baseURL: workerInfo.project.use.baseURL,
+      })
+      await use(await seedMonitoring(request, seed.admin.token))
+      await request.dispose()
+    },
+    { scope: 'worker' },
+  ],
   seed: [
     async ({ playwright }, use, workerInfo) => {
       const request = await playwright.request.newContext({

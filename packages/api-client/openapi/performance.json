@@ -1714,11 +1714,18 @@
                                           },
                                           "occurredAt": {
                                             "type": "string"
+                                          },
+                                          "unit": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
                                           }
                                         },
                                         "required": [
                                           "value",
-                                          "occurredAt"
+                                          "occurredAt",
+                                          "unit"
                                         ],
                                         "additionalProperties": false
                                       },

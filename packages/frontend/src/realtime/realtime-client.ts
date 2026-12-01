@@ -161,7 +161,17 @@ export function createRealtimeClient(options: RealtimeClientOptions): RealtimeCl
     // Events sent while the socket was not connected are lost (no replay), so every connect but a
     // clean first attempt refetches what is on screen, after the rooms are joined.
     if (cleanFirstAttempt) join()
-    else join(() => void queryClient.invalidateQueries({ type: 'active' }))
+    else {
+      // cancelRefetch false: a long read in flight (a 30-day chart) keeps running. Timer-driven
+      // queries (meta.realtime false) missed no event.
+      join(
+        () =>
+          void queryClient.invalidateQueries(
+            { type: 'active', predicate: query => query.meta?.realtime !== false },
+            { cancelRefetch: false },
+          ),
+      )
+    }
     cleanFirstAttempt = false
   })
 

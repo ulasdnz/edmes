@@ -1,5 +1,6 @@
 import { type ApiClient, createApiClient, ownTimeoutPaths, toApiError } from '@mes/api-client'
 import { QueryClient } from '@tanstack/react-query'
+import { createMonitoringPatcher } from '../data/performance/monitoring-patcher'
 import { createRealtimeClient, invalidationMap, type RealtimeClient } from '../realtime'
 import { createSessionStore, type SessionStatus, type SessionStore } from '../session'
 
@@ -74,6 +75,13 @@ export function createAppCore(options: AppCoreOptions): AppCore {
     invalidation: invalidationMap,
     onUnauthenticated: session.logout,
     onRoomsDenied,
+  })
+
+  createMonitoringPatcher({
+    api,
+    queryClient,
+    realtime,
+    now: () => session.getState().serverClock?.now().getTime() ?? Date.now(),
   })
 
   const refreshIf =

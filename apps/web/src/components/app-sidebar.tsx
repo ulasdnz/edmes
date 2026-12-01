@@ -126,6 +126,7 @@ function FullGroup(props: { group: NavGroup; open: boolean; onToggle: () => void
           <Link
             key={item.id}
             to={item.to}
+            activeOptions={{ exact: item.to === '/' }}
             className='block h-8 truncate rounded-md pr-2.5 pl-9 leading-8 text-ink-text outline-none hover:bg-ink-2 focus-visible:ring-2 focus-visible:ring-accent'
             activeProps={{ className: 'bg-ink-2 font-semibold text-white' }}
           >

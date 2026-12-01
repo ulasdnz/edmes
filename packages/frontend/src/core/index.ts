@@ -9,4 +9,5 @@ export {
   useRealtimeStatus,
   useSession,
 } from './react'
+export { useRefreshAfterAnswer } from './refresh-after-answer'
 export { whenSessionKnown } from './session-ready'
