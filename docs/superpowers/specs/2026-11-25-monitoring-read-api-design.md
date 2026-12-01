@@ -1,6 +1,6 @@
 # Monitoring Read API — Design
 
-**Date:** 2026-11-25, revised 2026-11-27 for the Overview the owner changed that day, and 2026-11-28 for the owner's decisions on plant OEE and the production chart.
+**Date:** 2026-11-25, revised 2026-11-27 for the Overview the owner changed that day, 2026-11-28 for the owner's decisions on plant OEE and the production chart, and 2026-12-01 for Rulings 54–61 (section 9).
 **Status:** Accepted 2026-11-29, measured on the real services; the duration budgets are in section 8.
 **Related:** `2026-11-25-dual-frontend-architecture-design.md` (backend change B12). Design reference: the "Edmes Web App" canvas, boards Overview (`Main`), Live floor, Wall display and OEE analysis, as read on 2026-11-27.
 
@@ -458,6 +458,15 @@ Settled by the owner:
   - refusing stops on virtual work centers is a separate, later task;
   - several units: a unit picker that shows only when there is more than one unit, defaulting to the unit with the largest planned time, with every unit's totals in the chart header (3.2);
   - production outside shifts counts (overtime must show), and so does its planned time, as the OEE calculation does today; OEE is not inflated by overtime.
+- **2026-12-01** (the owner asked the controller to settle the eight open questions by one test: which option gives the customer data that really serves them, in the most performant reasonable way; Rulings 54–61):
+  - Ruling 54: A1 keeps counting for section 8's budgets; nothing changes. The budgets guard the opt-in measure suite on a shared development machine.
+  - Ruling 55: the planner, shift supervisor, quality and viewer roles keep `readPlantMetrics`; a customer can remove it per role, and the removal sticks.
+  - Ruling 56: the rows leave archived work centers out, in the default scope and among asked ids, as the plant's scope does (3.1).
+  - Ruling 57: `last7Days` has a step for every stretch outside a work center's shift occurrences, marked `outsideShifts` and labelled with the plant date it starts on; the plant chart leaves out a step with nothing in any unit (3.2).
+  - Ruling 58: a counter tag's first sample with no baseline opens from its own value, still flagged `missing_baseline`; a reset adds the peak before the drop only when the post-drop sample lies after `from` (4.1).
+  - Ruling 59: a job order whose productivity cannot be calculated leaves the plant's productivity weights, and the plant answer names its work centers with `monitoring.productivity_not_calculable` (3.3).
+  - Ruling 60: plant productivity and quality with no weight are `null`; the plant OEE is A × P × Q when all three are numbers, 0 when availability is 0, `null` otherwise (3.3).
+  - Ruling 61: the chart's planned time (job time minus planned stops, unplanned stops kept in) differs from the OEE's (by reason classification) on purpose (3.2).
 
 Proposed in this document, for the owner to confirm:
 

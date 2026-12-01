@@ -1,6 +1,7 @@
 # Test Scenarios: monitoring-read-api
 
-> Generated: 2026-11-28 | Spec: docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md (revised 2026-11-27, 2026-11-28) | Plan: docs/superpowers/plans/2026-11-27-monitoring-read-api.md
+> Generated: 2026-11-28 | Spec: docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md (revised 2026-11-27, 2026-11-28, 2026-12-01) | Plan: docs/superpowers/plans/2026-11-27-monitoring-read-api.md
+> Updated 2026-12-01 for Rulings 56–61: new bullets are marked `[Ruling N]`, changed ones `CHANGED (Ruling N)`.
 > Status: READY
 > Immutable after implementation starts.
 >    To change: update this file, then re-run /write-scenario-tests.
