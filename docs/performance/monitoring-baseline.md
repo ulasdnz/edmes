@@ -823,6 +823,22 @@ to a worker costs 1,235 ms to serialise and 1,471 ms to deserialise on the main 
 - Both base and sliced runs show one hold of 9 to 17 s about 45 s after the seed's start, outside every scenario. It
   predates the slices and is a follow-up.
 
+**The call deadlines after the slices** (owner, 2026-12-01: sized from the runs after the slices, and they may go down
+when the code that holds the event loop changes). Twice the larger of the slowest call performance saw in sliced-1 and
+sliced-2 and their longest hold (1,498 ms), rounded up to two figures:
+
+| Service | Old | Slowest call after the slices | New |
+|---|---|---|---|
+| production | 40,000 ms | 22,692 ms (sliced-1's (c); 18,758 ms inside production) | **46,000 ms** |
+| telemetry | 24,000 ms | 11,799 ms (sliced-1's (c)) | **24,000 ms** |
+| work-center | 11,000 ms | 3,418 ms (sliced-1's (c′)) | **6,900 ms** |
+| user | 11,000 ms | the hold, 1,498 ms; names call 98 ms; argon2 login burst's names-call peak 1,318 ms | **3,000 ms** |
+
+- Production's rise comes from production itself: at 0.5 CPU it serves the history chunks' calls, and base-1 saw a
+  27,705 ms call too. Measure production and the client timeouts again once the store of closed-period figures lands.
+- The current-shift client timeout follows to 65,000 ms ("The web client's timeouts", below), so it stays above
+  production's deadline.
+
 ## The web client's timeouts
 
 `packages/api-client/src/timeouts.ts`. Every other request of the web app and the operator panel ends after 15 s. A
@@ -837,22 +853,22 @@ after it are not slower.
 
 | Reads | Slowest measured | Timeout |
 |---|---|---|
-| `monitoring/work-centers` without `oeePrevious`; `monitoring/production?range=currentShift` | 22,061 ms, the Live floor at 400 beside long loads (second run, (c)); the chart's `currentShift` 21.7 s | 45,000 ms |
+| `monitoring/work-centers` without `oeePrevious`; `monitoring/production?range=currentShift` | 32,347 ms, the Live floor at 400 beside long loads (sliced-1's (c), "What held the event loop, and slices"); before, 22,061 ms | 65,000 ms (was 45,000) |
 | `monitoring/plant`; `monitoring/work-centers` with `oeePrevious`; the chart's `today` and `last7Days` | 83,426 ms, `last7Days` beside long loads (second run, (c′)); the chart's `today` 79 s; the Overview 63 to 76 s | 170,000 ms |
 | The chart's `last30Days` | 267,930 ms, three `last30Days` at once (first run, (b)); one alone 105.4 s | 540,000 ms |
 
 - Spec section 8's 19,000 ms for the Live floor is not the source: the request took 22,061 ms in one run, and twice
-  the budget would be less than the 40,000 ms performance waits for production, after which it still answers, with
+  the budget would be less than the 46,000 ms performance waits for production, after which it still answers, with
   that section's error.
 - `GET /oee` and `/oee/series` keep 15 s, not derived yet. Since the lane follows the pass (spec section 5), those for
   the current shift load in the lane. Beside the long loads, `GET /oee` for the current shift answered in 2.2 and
   13.6 s, under those 15 s, and one from the previous shift's start to now in 44.6 and 43.9 s, over them ("With the
-  lane following the pass" above). By the rule, the current shift's would join the current-shift reads' 45,000 ms (it
-  waits behind production's 40,000 ms deadline), and the others the history reads' 170,000 ms.
+  lane following the pass" above). By the rule, the current shift's would join the current-shift reads' 65,000 ms (it
+  waits behind production's 46,000 ms deadline), and the others the history reads' 170,000 ms.
 - Viewers of a long chart take turns, so more than three of `last30Days` at once wait longer than any value measured
   here.
 
 **When to derive them again:** when the store of closed periods lands, and when the load bound, the lane or a call
 deadline changes. Run `test:concurrent` and the one-at-a-time measure again on mains power and apply the rule to the
 new slowest answers; the values go down as well as up. A value for reads of the current shift stays above the call
-deadlines it waits behind (production's 40,000 ms). A class whose value is no longer above that one's joins it.
+deadlines it waits behind (production's 46,000 ms). A class whose value is no longer above that one's joins it.
