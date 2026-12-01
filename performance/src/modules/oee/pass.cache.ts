@@ -2,6 +2,7 @@ import { currentShiftsKnown } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { redisClient } from '../../lib/redis.js'
 import { countCache, countPass } from '../../lib/request-metrics.js'
+import { slicer } from '../../lib/slices.js'
 import {
   computePass,
   type OeeContext,
@@ -91,13 +92,16 @@ async function readParts(
 }
 
 // All four parts of every computed pass with one pipeline, each kept for its period's lifetime. A
-// failed write only logs: the passes are answered all the same.
+// failed write only logs: the passes are answered all the same. The parts are serialised in slices
+// of the event loop, a pass at a time.
 async function writeParts(passes: Array<[PassRequest, PassResult]>): Promise<void> {
   if (passes.length === 0) return
   try {
     const now = Date.now()
     const pipeline = redisClient.pipeline()
+    const slice = slicer()
     for (const [request, result] of passes) {
+      await slice()
       const key = passKey(request)
       const ttl = isLive(request, now) ? passTtlSeconds.live : passTtlSeconds.closed
       for (const part of PARTS) {
@@ -243,8 +247,9 @@ function nextChunk(requests: PassRequest[], start: number, limit: number): PassR
   return requests.slice(start, end)
 }
 
-// One load for the chunk's passes, within the process's weight limit, then each pass on its own: a
-// pass that cannot be computed fails alone, a load that fails fails all of the chunk's as an outage,
+// One load for the chunk's passes, within the process's weight limit, then each pass on its own, in
+// slices of the event loop (a chunk of a long range computes for seconds): a pass that cannot be
+// computed fails alone, a load that fails fails all of the chunk's as an outage,
 // and only the computed ones are written. A pass that throws its tag's failed summaries call fails for
 // that outage, not for itself. The contexts are released, and the weight with them, before the parts
 // are written; the outcomes keep only the passes' results. Answers the chunk's first outage, if any.
@@ -260,7 +265,9 @@ async function computeChunk(
   await withLoadWeight(load, weight, budget, async () => {
     try {
       const contexts = await loadContexts(chunk)
+      const slice = slicer()
       for (const request of chunk) {
+        await slice()
         const context = contexts.get(request) as OeeContext
         try {
           const result = computePass(context, request)

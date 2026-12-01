@@ -17,6 +17,7 @@ vi.mock('../logger.js', () => ({
 }))
 
 import { withRequestMetrics } from '../request-metrics.js'
+import { sliceLimits } from '../slices.js'
 import { producedSummary, speedSummary, summariesBatch } from './telemetry.client.js'
 
 const fetchMock = vi.fn()
@@ -174,6 +175,29 @@ describe('summariesBatch', () => {
       ],
     })
     expect(result).toEqual(data)
+  })
+
+  // One call carries up to 200 tags of up to 500 windows: building its body in one turn holds the loop
+  it("[HIGH] builds a call's items in slices: waiting work runs before the call is sent", async () => {
+    const measured = { ...sliceLimits }
+    sliceLimits.ms = 0
+    const order: string[] = []
+    answerPerItem()
+    const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => unknown
+    fetchMock.mockImplementation((...args: unknown[]) => {
+      order.push('call')
+      return answer(...args)
+    })
+    setImmediate(() => order.push('waiting work'))
+
+    try {
+      const result = await summariesBatch(requests(3))
+      expect(Object.keys(result)).toHaveLength(3)
+    } finally {
+      Object.assign(sliceLimits, measured)
+    }
+    expect(order).toEqual(['waiting work', 'call'])
+    expect(bodyOf(fetchMock.mock.calls[0] as unknown[]).items).toHaveLength(3)
   })
 
   it('sends 200 items as one call', async () => {

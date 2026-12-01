@@ -23,9 +23,11 @@ import { Types } from 'mongoose'
 import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import { withRequestMetrics } from '../../lib/request-metrics.js'
+import { sliceLimits } from '../../lib/slices.js'
 import { PlannedStop } from '../planned-stop/planned-stop.model.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { UnplannedStop } from '../unplanned-stop/unplanned-stop.model.js'
+import * as oeeCompute from './oee.compute.js'
 import { computePass, type PassRequest } from './oee.compute.js'
 import { loadContexts } from './oee.load.js'
 import { findStopsForOee, findStopsForOeeBatch } from './oee.repository.js'
@@ -291,6 +293,44 @@ afterEach(() => {
 })
 
 // ── loadContexts ─────────────────────────────────────────────────────────────
+
+describe('loadContexts in slices of the event loop', () => {
+  const measured = { ...sliceLimits }
+  afterEach(() => {
+    Object.assign(sliceLimits, measured)
+  })
+
+  it("[HIGH] lets waiting work run between the requests' telemetry windows, not only after the last", async () => {
+    sliceLimits.ms = 0
+    const ids = await seedFloor(10)
+    const order: string[] = []
+    const windows = oeeCompute.telemetryWindows
+    vi.spyOn(oeeCompute, 'telemetryWindows').mockImplementation((facts, request) => {
+      if (order.length === 0) setImmediate(() => order.push('waiting work'))
+      order.push('windows')
+      return windows(facts, request)
+    })
+
+    const contexts = await loadContexts(ids.map(id => shiftRequest(id)))
+
+    expect(contexts.size).toBe(10)
+    expect(order.filter(o => o === 'windows')).toHaveLength(10)
+    expect(order.indexOf('waiting work')).toBeGreaterThan(0)
+    expect(order.indexOf('waiting work')).toBeLessThan(order.lastIndexOf('windows'))
+  })
+
+  it('loads exactly the contexts one unsliced load gives', async () => {
+    const ids = await seedFloor(10)
+    sliceLimits.ms = 1_000_000
+    const whole = [...(await loadContexts(ids.map(id => shiftRequest(id)))).values()]
+    calls = []
+    await redisClient.flushall()
+    await bootstrapSystemReasons()
+    sliceLimits.ms = 0
+    const sliced = [...(await loadContexts(ids.map(id => shiftRequest(id)))).values()]
+    expect(sliced).toEqual(whole)
+  })
+})
 
 describe('loadContexts', () => {
   it('makes the same downstream calls for 1, 10 and 50 requests', async () => {
