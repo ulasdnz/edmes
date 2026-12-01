@@ -1,5 +1,5 @@
 import { publishEvent } from './publish.js'
-import type { StreamConsumerConfig } from './types.js'
+import type { StreamConsumerConfig, StreamGap } from './types.js'
 
 /** Shape returned by ioredis xreadgroup: [streamName, [[messageId, [field, value, ...]], ...]] */
 type XReadGroupResult = [stream: string, messages: [id: string, fields: string[]][]][]
@@ -31,11 +31,57 @@ export function createStreamConsumer(config: StreamConsumerConfig) {
     reclaimIntervalMs = 10000,
     maxDeliveries = 5,
     deadLetterSuffix = '.dlq',
+    onGap,
   } = config
 
   let stopped = false
   let runPromise: Promise<void> | null = null
   const streamNames = Object.keys(streams)
+
+  // The last seq delivered from each publisher, by stream, since this consumer was created
+  const lastSeq = new Map<string, Map<string, number>>()
+
+  async function reportGap(gap: StreamGap): Promise<void> {
+    logger.warn(`Events may be missing on ${gap.stream}`, { event: 'events.consumer.gap', ...gap })
+    try {
+      await onGap?.(gap)
+    } catch (err) {
+      logger.error(`Gap handler failed on ${gap.stream}`, {
+        event: 'events.consumer.gap_handler_failed',
+        stream: gap.stream,
+        error: err instanceof Error ? err.message : err,
+      })
+    }
+  }
+
+  /**
+   * Follows each publisher's sequence as its entries are delivered, before their handlers run, so a
+   * handler that fails and is retried later is not a gap. A seq at or below the last one is a
+   * redelivery (pending recovery replays older entries). Entries without the fields, from a
+   * publisher that predates them, are not followed.
+   */
+  async function noteDelivery(stream: string, parsed: Record<string, string>): Promise<void> {
+    const { publisher } = parsed
+    const seq = Number(parsed.seq)
+    if (!publisher || !Number.isInteger(seq)) return
+    let seen = lastSeq.get(stream)
+    if (!seen) {
+      seen = new Map()
+      lastSeq.set(stream, seen)
+    }
+    const last = seen.get(publisher)
+    if (last === undefined) {
+      const restarted = seen.size > 0
+      seen.set(publisher, seq)
+      if (restarted) await reportGap({ stream, publisher, reason: 'publisher_restarted' })
+      return
+    }
+    if (seq <= last) return
+    seen.set(publisher, seq)
+    if (seq > last + 1) {
+      await reportGap({ stream, publisher, reason: 'missed', missed: seq - last - 1 })
+    }
+  }
 
   /** Ensure consumer groups exist for every stream (idempotent). */
   async function ensureGroups(): Promise<void> {
@@ -65,6 +111,7 @@ export function createStreamConsumer(config: StreamConsumerConfig) {
 
     for (const [id, fields] of messages) {
       const parsed = parseFields(fields)
+      await noteDelivery(stream, parsed)
       const handler = handlers[parsed.type] ?? handlers['*']
 
       if (!handler) {
@@ -99,6 +146,12 @@ export function createStreamConsumer(config: StreamConsumerConfig) {
             rawData: parsed.data,
             error: err,
             deliveries,
+          })
+          // Its handler never succeeded: to the consumer the entry is as lost as a trimmed one
+          await reportGap({
+            stream,
+            publisher: parsed.publisher ?? 'unknown',
+            reason: 'dead_lettered',
           })
           continue
         }
