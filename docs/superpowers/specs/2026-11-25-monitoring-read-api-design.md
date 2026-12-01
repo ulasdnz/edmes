@@ -282,6 +282,8 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
   - the resets through a partial index on `occurredAt` where `reset: true`;
   - the baseline only when the first sample has no `prevValue`.
   - The result is identical to today's; the test compares both implementations on generated sample streams.
+  - A tag's first sample, with no `prevValue` and no baseline, opens the window from its own value, so only the rise after it counts, still flagged `missing_baseline` (Ruling 58). A new tag that first reports 125,000 and rises to 125,600 in the window counts 600, not its lifetime counter. Parts made between the counter's start and its first reading are not counted.
+  - A reset sample adds the peak before the drop only when the post-drop sample (its `prevTs`) lies after `from`: a window that starts exactly on the post-drop sample does not add the old peak again, which the window before already closed with (Ruling 58). Two windows split at that sample then never sum above the window over both.
 - **Speed.** Ingestion stores two more fields on every speed sample, from the predecessor cache it already keeps:
   - `cumArea`: the integral of value over time from the tag's first stored sample, step-wise as `speed.calc.ts` integrates;
   - `seq`: the sample's number.

@@ -76,7 +76,9 @@ Scope: telemetry window summaries and the batch read, the production, work-cente
 ### edge cases
 - [HIGH] a counter reset inside the window → value and `qualityFlags` equal the oracle's (Review Focus 2)
 - [HIGH] a window whose `from` or `to` falls exactly on a sample → equal to the oracle, flags included; the window is `(from, to]` (Review Focus 2)
-- [HIGH] a tag with no sample before the window (first sample's `prevValue` null and no baseline) → equal to the oracle, flags included (Review Focus 2)
+- CHANGED (Ruling 58): [HIGH] a tag with no sample before the window (first sample's `prevValue` null and no baseline) → equal to the oracle, flags included; the window opens from that first sample's own value, so the sample alone counts 0 with `missing_baseline` (Review Focus 2)
+- [Ruling 58] a new tag's first report 125,000 rising to 125,600 inside one window → 600, flagged `missing_baseline`, equal to the oracle
+- [Ruling 58] the reset stream (10, 40, 90, then 5 and 30) split at its post-drop sample → 80 and 25: the window that starts on that sample adds no peak (the reset add needs `prevTs > from`), and the two never sum above the union window's 110; equal to the oracle
 - a window inside a gap in the stream → equal to the oracle
 
 ---
