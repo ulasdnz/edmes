@@ -1,6 +1,7 @@
 import { TZDate } from '@date-fns/tz'
 import { config } from '../../config/index.js'
 import type { ShiftOccurrence, WorkCenterShifts } from '../../lib/internal-api/shift.client.js'
+import { mergeIntervals } from '../../utils/intervals.js'
 
 export type RangeName =
   | 'currentShift'
@@ -110,19 +111,44 @@ const plantDate = (at: Date): string => {
   return `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}`
 }
 
+export type ShiftBucket = Bucket & { label: string; outsideShifts: boolean }
+
+/**
+ * One bucket per occurrence, cut to the range and labelled with its name and plant date, and one
+ * for each part of the range no occurrence covers (before the first, between two, after the last),
+ * `outsideShifts`, labelled with the plant date it starts on (Ruling 57). Together they cover the
+ * range, so production outside the shifts has a step and the steps add up to the period.
+ */
 export function shiftBuckets(
   occurrences: ShiftOccurrence[],
   range: MonitoringRange,
-): Array<Bucket & { label: string }> {
-  const buckets: Array<Bucket & { label: string }> = []
+): ShiftBucket[] {
+  const buckets: ShiftBucket[] = []
   for (const occurrence of occurrences) {
     const from =
       occurrence.startedAt.getTime() < range.from.getTime() ? range.from : occurrence.startedAt
     const to = occurrence.endsAt.getTime() > range.to.getTime() ? range.to : occurrence.endsAt
     if (from.getTime() >= to.getTime()) continue
-    buckets.push({ from, to, label: `${occurrence.name} ${plantDate(occurrence.startedAt)}` })
+    buckets.push({
+      from,
+      to,
+      label: `${occurrence.name} ${plantDate(occurrence.startedAt)}`,
+      outsideShifts: false,
+    })
   }
-  return buckets
+
+  const gap = (from: Date, to: Date) => {
+    if (from.getTime() < to.getTime()) {
+      buckets.push({ from, to, label: plantDate(from), outsideShifts: true })
+    }
+  }
+  let covered = range.from
+  for (const shift of mergeIntervals(buckets.map(b => ({ start: b.from, end: b.to })))) {
+    gap(covered, shift.start)
+    covered = shift.end
+  }
+  gap(covered, range.to)
+  return buckets.sort((a, b) => a.from.getTime() - b.from.getTime())
 }
 
 // `count` equal steps from `start`, each computed from `start` and never from the time elapsed, so

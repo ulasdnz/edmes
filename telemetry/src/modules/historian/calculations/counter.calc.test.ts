@@ -208,11 +208,56 @@ describe('calculateProducedMulti edge cases against known values', () => {
     expect(result.total).toBe(100)
   })
 
-  it('flags missing_baseline when nothing precedes the window and counts from zero', async () => {
+  it('[Ruling 58] flags missing_baseline when nothing precedes the window and opens from its first sample: that sample alone counts 0', async () => {
     const tagId = await seedTag(buildStream([{ at: at(10), value: 100 }]))
-    const result = await calculateSeek(tagId, [{ from: new Date(at(0)), to: new Date(at(20)) }])
-    expect(result.windows[0].value).toBe(100)
+    const window = { from: new Date(at(0)), to: new Date(at(20)) }
+    const result = await calculateSeek(tagId, [window])
+    expect(result.windows[0].value).toBe(0)
     expect(result.windows[0].qualityFlags).toEqual(['missing_baseline'])
+    expect(result).toEqual(await calculateProducedMulti(tagId, [window]))
+  })
+
+  it("[Ruling 58] a new tag's first report 125,000 rising to 125,600 in the same window → counts only the 600 of the rise, flagged missing_baseline", async () => {
+    const tagId = await seedTag(
+      buildStream([
+        { at: at(10), value: 125_000 },
+        { at: at(20), value: 125_250 },
+        { at: at(30), value: 125_600 },
+      ]),
+    )
+    const window = { from: new Date(at(0)), to: new Date(at(40)) }
+    const result = await calculateSeek(tagId, [window])
+    expect(result.windows[0].value).toBe(600)
+    expect(result.windows[0].qualityFlags).toEqual(['missing_baseline'])
+    expect(result).toEqual(await calculateProducedMulti(tagId, [window]))
+  })
+
+  it('[Ruling 58] the reset stream split at its post-drop sample → the peak is added once, and the two windows never sum above the union window (110)', async () => {
+    // 10, 40, 90, then the counter restarts: 5 (the post-drop sample, at 30), 30
+    const tagId = await seedTag(
+      buildStream([
+        { at: at(0), value: 10 },
+        { at: at(10), value: 40 },
+        { at: at(20), value: 90 },
+        { at: at(30), value: 5 },
+        { at: at(40), value: 30 },
+      ]),
+    )
+    const union = { from: new Date(at(5)), to: new Date(at(100)) }
+    const split = [
+      { from: new Date(at(5)), to: new Date(at(30)) },
+      { from: new Date(at(30)), to: new Date(at(100)) },
+    ]
+
+    const whole = await calculateSeek(tagId, [union])
+    const parts = await calculateSeek(tagId, split)
+
+    expect(whole.total).toBe(110)
+    // 10 → 90 is 80 in the first; the second opens at the post-drop 5 and rises to 30 with no peak
+    expect(parts.windows.map(w => w.value)).toEqual([80, 25])
+    expect(parts.windows[1].qualityFlags).toEqual([])
+    expect(parts.total).toBeLessThanOrEqual(whole.total)
+    expect(parts).toEqual(await calculateProducedMulti(tagId, split))
   })
 
   it('flags samples_missing for an empty window and for a window inside a gap', async () => {
