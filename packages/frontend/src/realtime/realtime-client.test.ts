@@ -188,8 +188,17 @@ describe('invalidation rules', () => {
       role: ['/roles', '/users'],
       speciality: ['/specialities', '/users'],
       work_center: ['/work-centers'],
-      job_order: ['/job-orders'],
+      job_order: ['/job-orders', '/monitoring/plant'],
+      unplanned_stop: ['/monitoring/plant'],
+      planned_stop: ['/monitoring/plant'],
     })
+  })
+
+  it('unplanned_stop, planned_stop and job_order events refetch /monitoring/plant', () => {
+    for (const type of ['unplanned_stop.started', 'planned_stop.ended', 'job_order.completed']) {
+      expect(pathsForEvent(type, invalidationMap)).toContain('/monitoring/plant')
+    }
+    expect(pathsForEvent('job_order.started', invalidationMap)).toContain('/job-orders')
   })
 })
 
@@ -362,11 +371,58 @@ describe('realtime client', () => {
     await vi.waitFor(() => {
       expect(server.joins).toHaveLength(joinsBefore + 1)
       expect(users.calls).toBe(2)
-      expect(optedOut.calls).toBe(2)
       expect(other.calls).toBe(2)
     })
+    expect(optedOut.calls).toBe(1)
     expect(server.joins.at(-1)?.slice().sort()).toEqual(['job_order', 'wc:a'])
     expect(client.getStatus()).toBe('live')
+  })
+
+  it('a reconnect does not cancel a read in flight', async () => {
+    const server = await startServer()
+    const { client, queryClient } = setup(server)
+    const release: Array<() => void> = []
+    cleanups.push(() => {
+      for (const resolve of release) resolve()
+    })
+    let calls = 0
+    const observer = new QueryObserver(queryClient, {
+      queryKey: ['get', '/monitoring/oee/chart', {}],
+      queryFn: async () => {
+        const call = ++calls
+        if (call === 2) await new Promise<void>(resolve => release.push(resolve))
+        return `answer ${call}`
+      },
+    })
+    cleanups.push(observer.subscribe(() => {}))
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('answer 1'))
+    await live(client)
+    void observer.refetch()
+    await vi.waitFor(() => expect(calls).toBe(2))
+
+    server.last().conn.close()
+    await vi.waitFor(() => expect(server.sockets).toHaveLength(2), { timeout: 5000 })
+    await vi.waitFor(() => expect(client.getStatus()).toBe('live'))
+    await sleep(150)
+    expect(calls).toBe(2)
+    release[0]?.()
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('answer 2'))
+    expect(calls).toBe(2)
+  })
+
+  it('a reconnect leaves queries marked realtime false alone', async () => {
+    const server = await startServer()
+    const { client, queryClient } = setup(server)
+    const timed = observe(queryClient, ['get', '/monitoring/oee/chart', {}], { realtime: false })
+    const plain = observe(queryClient, ['get', '/reports', {}])
+    await loaded(timed, plain)
+    await live(client)
+
+    server.last().conn.close()
+    await vi.waitFor(() => expect(server.sockets).toHaveLength(2), { timeout: 5000 })
+    await vi.waitFor(() => expect(plain.calls).toBe(2))
+    await sleep(150)
+    expect(timed.calls).toBe(1)
   })
 
   it('reports when the current status began', async () => {
@@ -536,8 +592,9 @@ describe('realtime client', () => {
     await live(client)
     await vi.waitFor(() => {
       expect(users.calls).toBe(2)
-      expect(optedOut.calls).toBe(2)
     })
+    await sleep(150)
+    expect(optedOut.calls).toBe(1)
   })
 
   it('fetches nothing more on a clean first connect', async () => {
@@ -798,11 +855,10 @@ describe('realtime client scenarios', () => {
     await vi.waitFor(() => expect(server.sockets).toHaveLength(2), { timeout: 5000 })
     await vi.waitFor(() => {
       expect(users.calls).toBe(3)
-      expect(optedOut.calls).toBe(2)
       expect(other.calls).toBe(2)
     })
     await sleep(150)
-    expect([users.calls, optedOut.calls, other.calls]).toEqual([3, 2, 2])
+    expect([users.calls, optedOut.calls, other.calls]).toEqual([3, 1, 2])
   })
 
   // scenario: RealtimeClient.connection / edge cases / connect_error auth.unavailable
