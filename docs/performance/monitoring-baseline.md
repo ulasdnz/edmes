@@ -783,6 +783,46 @@ compose limits).
 - **What is still open:** the user value gets the load of operators logging in at once added in user-service's own
   session, after its fix.
 
+## What held the event loop, and slices
+
+Measured on 1 December 2026 with `pnpm --filter e2e-tests test:concurrent` (plant of 460, 30 days, compose limits). Every
+scenario ran on mains power; sliced-1's seeding and single-request pass partly ran on battery (mains from 14:35 UTC).
+
+**What held it.** A CPU profile of performance's container, sampled every 10 ms and written in 2-minute segments, during
+a `last30Days` alone and (c). Time in holds of 300 ms or more:
+- a chunk's compute loop (`computeChunk` over `computePass`, one turn for the whole chunk): about 55 s, of which
+  `productionOf` 15 s, `splitAtBoundaries` 7.8 s and the plant time zone's offsets (`range.ts`) 13.5 s;
+- `loadContexts`' loops over the requests (facts, telemetry windows, call bodies): about 34 s, single stretches up to
+  0.8 s;
+- garbage collection: 69 s, single pauses up to 0.3 to 0.9 s (mark-compact) and 0.1 to 0.3 s (scavenge), which no
+  slicing shortens;
+- serialising cache parts (up to 0.6 s at a time) and parsing large answers (up to 0.3 s).
+
+**Slices** (`performance/src/lib/slices.ts`, ulasdnz/edmes#17): those loops yield with `setImmediate` once they have run
+10 ms. Worker threads were measured and not chosen: handing one chunk of 122 passes (3,627 work center-days, 32 MB)
+to a worker costs 1,235 ms to serialise and 1,471 ms to deserialise on the main thread, against 1,592 ms to compute it.
+
+| Run (code) | Scenario | Longest hold | `last30Days` ×2 | Live floor 400 | `last7Days` | Overview |
+|---|---|---|---|---|---|---|
+| base-1 (`de35dce`, before #17) | reference | 2,389 ms | 74.4 s (alone) | | | |
+| | (c) | 4,404 ms | 174 / 185 s | 21.9 s | 64 s | 58 s |
+| | (c′) | 4,509 ms | 241 / 259 s | 21.2 s | 114 s | 104 s |
+| sliced-1 (`ff7c4c4`) | reference | 717 ms | 77.7 s (alone) | | | |
+| | (a) / (b) | 704 / 1,116 ms | 127 / 139 s; three 188 to 220 s | | | |
+| | (c) | 1,498 ms | 259 / 282 s | 32.3 s | 123 s | 120 s |
+| | (c′) | 1,153 ms | 229 / 245 s | 28.3 s | 87 s | 74 s |
+| sliced-2 (`ff7c4c4`) | (c) | 705 ms | 155 / 164 s | 13.2 s | 67 s | 59 s |
+| | (c′) | 1,178 ms | 158 / 172 s | 19.7 s | 72 s | 64 s |
+
+- Since #15, (c) also sends GET /oee over the current shift and from the previous shift to now, so it is heavier than
+  in the sections above; compare within this table.
+- The loop monitor counted dozens of 1 to 4.5 s holds in base-1's scenarios and one of 1.2 s in sliced-2's.
+- Sliced-1's (c) was the slow outlier. Its production calls in flight (70) matched base-1's (64), and sliced-2 repeated
+  (c) faster than base-1.
+- Heap after a full GC stayed at 122.7 to 140.8 MB in every run.
+- Both base and sliced runs show one hold of 9 to 17 s about 45 s after the seed's start, outside every scenario. It
+  predates the slices and is a follow-up.
+
 ## The web client's timeouts
 
 `packages/api-client/src/timeouts.ts`. Every other request of the web app and the operator panel ends after 15 s. A
