@@ -449,7 +449,7 @@ describe('GET /monitoring/production: ranges and steps', () => {
     expect(sum(pcs.buckets, 'scrap')).toBe(pcs.totals.scrap)
   })
 
-  it('[Ruling 57] last7Days → a step whose good, plan and scrap are zero in every unit is left out of the plant chart, a step outside the shifts with nothing in it among them', async () => {
+  it('[Ruling 57] last7Days → a step outside the shifts whose good, plan and scrap are zero in every unit is left out of the plant chart; a step stays when any unit has something in it', async () => {
     // Pieces only inside Morning, metres only inside Day: the nights hold nothing
     const days = ['17', '18', '19', '20', '21', '22']
     const morning = workCenter({ occurrences: morningsOfTheWeek() })
@@ -493,6 +493,24 @@ describe('GET /monitoring/production: ranges and steps', () => {
       outsideShifts: true,
       good: 0,
       plan: IDEAL * 960,
+      scrap: 0,
+    })
+  })
+
+  it('[Ruling 57] last7Days → a shift step stays when it is zero in every unit, while a step outside the shifts with nothing in it is left out', async () => {
+    // Morning on every day, a job order only on the 20th's Morning and today's
+    const wc = workCenter({ occurrences: morningsOfTheWeek() })
+    job(wc, local('06:00', '2026-11-20'), local('14:00', '2026-11-20'))
+    job(wc, local('06:00'), null)
+
+    const { buckets } = seriesOf(await answer('last7Days'), 'pcs')
+
+    expect(buckets.map(b => [b.label, b.outsideShifts])).toEqual(
+      ['17', '18', '19', '20', '21', '22', '23'].map(d => [`Morning 2026-11-${d}`, false]),
+    )
+    expect(buckets.find(b => b.label === 'Morning 2026-11-18')).toMatchObject({
+      good: 0,
+      plan: 0,
       scrap: 0,
     })
   })

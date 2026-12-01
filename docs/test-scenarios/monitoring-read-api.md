@@ -744,7 +744,8 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 - CHANGED (Ruling 57): `last7Days` with a calendar of two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled with shift name and date, and the free hours of Saturday and Sunday the job order runs through as steps outside the shifts
 - CHANGED (Ruling 57): `last7Days`: two work centers on the same shift occurrence → one bucket holding both; work centers on a Day shift beside Morning ones → separate buckets, each labelled; their steps outside the shifts that start at the same time on the same date are one
 - [Ruling 57] `last7Days` → production outside the shift occurrences is in a step of its own, `outsideShifts: true`, labelled with the plant date it starts on; the shift steps carry `outsideShifts: false`; one work center's steps add up to its totals
-- [Ruling 57] `last7Days` → a step whose `good`, `plan` and `scrap` are zero in every unit is left out of every series (nights with no job order among them); a step stays when any unit has something in it
+- [Ruling 57] `last7Days` → a step outside the shifts whose `good`, `plan` and `scrap` are zero in every unit (a night with no job order) is left out of every series; a step stays when any unit has something in it
+- [Ruling 57] `last7Days` → a shift step stays when it is zero in every unit, while an empty step outside the shifts is left out
 - [Ruling 57] `last7Days` → a job order running through the night with no output keeps its step outside the shifts, with plan and zero `good`
 - `planAtEnd` = plan to now + Σ `planToEnd` of the running job orders
 - `forecastAtEnd` = `planAtEnd × good ÷ plan`: good 10,620, plan 11,280, planAtEnd 19,200 → 18,076.6 (unrounded)

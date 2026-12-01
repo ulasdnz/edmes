@@ -173,8 +173,8 @@ const add = (into: UnitFigures, figures: UnitFigures) => {
 /**
  * One series per unit: each work center's buckets added into the plant bucket holding their start
  * (by start, label and outsideShifts for shift buckets), the totals from the passes' whole periods.
- * The end of the period is planned for currentShift only. Shift steps with nothing in any unit are
- * left out of every series.
+ * The end of the period is planned for currentShift only. Steps outside the shifts with nothing in
+ * any unit are left out of every series.
  */
 function seriesOf(
   plan: ChartPlan,
@@ -220,11 +220,12 @@ function seriesOf(
     }
   }
 
-  // A shift step whose good, plan and scrap are zero in every unit is left out, such as a night
-  // outside the shifts with no job order (Ruling 57); one with plan and no good stays, a loss to see
+  // A step outside the shifts whose good, plan and scrap are zero in every unit is left out, such as
+  // a night with no job order (Ruling 57); one with plan and no good stays, a loss to see. Every
+  // shift occurrence keeps its step, empty or not, as the canvas draws one bar per occurrence.
   const shown = plantBuckets.map(
-    (_, i) =>
-      plan.buckets !== null ||
+    (b, i) =>
+      b.outsideShifts !== true ||
       [...units.values()].some(({ buckets }) => {
         const figures = buckets[i] as UnitFigures
         return figures.good !== 0 || figures.plan !== 0 || figures.scrap !== 0

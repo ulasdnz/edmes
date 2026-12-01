@@ -626,12 +626,12 @@ export interface paths {
         };
         /**
          * Good output against plan for every active physical work center, step by step
-         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. last7Days steps are the shift occurrences of the work centers and, with outsideShifts true, the parts of the range no occurrence covers, each labelled with the plant date it starts on; a step whose good, plan and scrap are zero in every unit is left out. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.
+         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. last7Days steps are the shift occurrences of the work centers and, with outsideShifts true, the parts of the range no occurrence covers, each labelled with the plant date it starts on; a step outside the shifts whose good, plan and scrap are zero in every unit is left out, while every shift occurrence keeps its step. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.
          */
         get: {
             parameters: {
                 query: {
-                    /** @description The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence, last30Days by plant day. */
+                    /** @description The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence and by each stretch outside the shifts, last30Days by plant day. */
                     range: "currentShift" | "today" | "last7Days" | "last30Days";
                 };
                 header?: never;
