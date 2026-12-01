@@ -54,13 +54,14 @@ export async function list(input: ProductListInput): Promise<PaginatedResult<IPr
 
 export async function update(id: string, data: PatchProductInput): Promise<IProduct> {
   await validateRefs(data)
+  const before = await Product.findById(id).select('uomId').lean()
   const doc = await Product.findOneAndUpdate(
     { _id: id },
     { $set: data },
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitProductUpdated(id)
+  emitProductUpdated(id, before !== null && before.uomId.toString() !== doc.uomId.toString())
   return doc
 }
 

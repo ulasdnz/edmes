@@ -6,6 +6,7 @@ import {
   emitScrapEntryUpdated,
 } from '../../jobs/events.js'
 import { assertShiftExists } from '../../lib/internal-api.js'
+import { affectedOf } from '../../utils/affected.js'
 import { limitToVisibleWorkCenters } from '../../utils/visibility.js'
 import { JobOrder } from '../job-order/job-order.model.js'
 import { type IScrapEntry, ScrapEntry } from './scrap-entry.model.js'
@@ -14,6 +15,11 @@ import type {
   PatchScrapEntryInput,
   ScrapEntryListInput,
 } from './scrap-entry.validators.js'
+
+const spanOf = (entry: Pick<IScrapEntry, 'startTime' | 'endTime'>) => ({
+  from: entry.startTime,
+  to: entry.endTime,
+})
 
 function assertVisible(workCenterId: string, visibleIds?: string[]): void {
   if (!visibleIds) return
@@ -49,7 +55,12 @@ export async function create(
     productId: jo.productId,
     createdBy: userId,
   })
-  emitScrapEntryCreated(doc._id.toString(), doc.jobOrderId.toString(), doc.workCenterId.toString())
+  emitScrapEntryCreated(
+    doc._id.toString(),
+    doc.jobOrderId.toString(),
+    doc.workCenterId.toString(),
+    affectedOf(spanOf(doc)),
+  )
   return doc
 }
 
@@ -143,7 +154,12 @@ export async function update(
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitScrapEntryUpdated(id, scrap.jobOrderId.toString(), scrap.workCenterId.toString())
+  emitScrapEntryUpdated(
+    id,
+    scrap.jobOrderId.toString(),
+    scrap.workCenterId.toString(),
+    affectedOf(spanOf(scrap), spanOf(doc)),
+  )
   return doc
 }
 
@@ -152,6 +168,11 @@ export async function remove(id: string, visibleIds?: string[]): Promise<IScrapE
   if (!doc) throw new CustomError(404, 'error.not_found')
   assertVisible(doc.workCenterId.toString(), visibleIds)
   await ScrapEntry.deleteOne({ _id: id })
-  emitScrapEntryDeleted(id, doc.jobOrderId.toString(), doc.workCenterId.toString())
+  emitScrapEntryDeleted(
+    id,
+    doc.jobOrderId.toString(),
+    doc.workCenterId.toString(),
+    affectedOf(spanOf(doc)),
+  )
   return doc
 }

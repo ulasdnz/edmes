@@ -1,5 +1,6 @@
 import { Types } from 'mongoose'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { emitProductUpdated } from '../../jobs/events.js'
 import { ProductCategory } from '../product-category/product-category.model.js'
 import { Uom } from '../uom/uom.model.js'
 import { Product } from './product.model.js'
@@ -153,6 +154,20 @@ describe('ProductService', () => {
 
       expect(updated.name).toBe('New Name')
       expect(updated.code).toBe(created.code)
+    })
+
+    it('announces whether the unit changed', async () => {
+      const created = await productService.create(buildProduct())
+      const metres = await Uom.create({ code: `UOM-M-${Date.now()}`, name: 'Metre', symbol: 'm' })
+      vi.mocked(emitProductUpdated).mockClear()
+
+      await productService.update(created._id.toString(), { name: 'Renamed' })
+      await productService.update(created._id.toString(), { uomId: metres._id.toString() })
+
+      expect(vi.mocked(emitProductUpdated).mock.calls).toEqual([
+        [created._id.toString(), false],
+        [created._id.toString(), true],
+      ])
     })
 
     it('validates uomId on update', async () => {

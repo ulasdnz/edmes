@@ -35,13 +35,14 @@ export async function list(input: UomListInput): Promise<PaginatedResult<IUom>> 
 }
 
 export async function update(id: string, data: PatchUomInput): Promise<IUom> {
+  const before = await Uom.findById(id).select('symbol').lean()
   const doc = await Uom.findOneAndUpdate(
     { _id: id },
     { $set: data },
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitUomUpdated(id)
+  emitUomUpdated(id, before !== null && before.symbol !== doc.symbol)
   return doc
 }
 

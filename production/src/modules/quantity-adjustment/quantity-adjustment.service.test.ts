@@ -327,6 +327,7 @@ describe('QuantityAdjustmentService', () => {
         doc._id.toString(),
         doc.jobOrderId.toString(),
         doc.workCenterId.toString(),
+        { from: '2026-03-01T10:00:00.000Z', to: '2026-03-01T10:00:00.000Z' },
       )
     })
 
@@ -353,7 +354,25 @@ describe('QuantityAdjustmentService', () => {
         created._id.toString(),
         created.jobOrderId.toString(),
         created.workCenterId.toString(),
+        { from: '2026-03-01T10:00:00.000Z', to: '2026-03-01T10:00:00.000Z' },
       )
+    })
+
+    it('announces the time before and after a move, together', async () => {
+      const jo = await createStartedJobOrder()
+      const created = await qaService.create(buildInput(jo._id.toString()), userId)
+      vi.mocked(emitQuantityAdjustmentUpdated).mockClear()
+
+      await qaService.update(
+        created._id.toString(),
+        { time: new Date('2026-03-01T08:30:00Z') },
+        userId,
+      )
+
+      expect(vi.mocked(emitQuantityAdjustmentUpdated).mock.calls[0]?.[3]).toEqual({
+        from: '2026-03-01T08:30:00.000Z',
+        to: '2026-03-01T10:00:00.000Z',
+      })
     })
 
     it('uses pre-update document for routing fields, not post-update', async () => {
@@ -381,6 +400,7 @@ describe('QuantityAdjustmentService', () => {
         created._id.toString(),
         created.jobOrderId.toString(),
         created.workCenterId.toString(),
+        { from: '2026-03-01T10:00:00.000Z', to: '2026-03-01T10:00:00.000Z' },
       )
     })
 

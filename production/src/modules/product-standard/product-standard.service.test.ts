@@ -1,5 +1,10 @@
 import { Types } from 'mongoose'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  emitProductStandardCreated,
+  emitProductStandardDeleted,
+  emitProductStandardUpdated,
+} from '../../jobs/events.js'
 import { JobOrder } from '../job-order/job-order.model.js'
 import { Product } from '../product/product.model.js'
 import { Uom } from '../uom/uom.model.js'
@@ -61,6 +66,55 @@ describe('ProductStandardService', () => {
     mockGetWorkCenterInfo.mockResolvedValue({
       type: 'physical',
       productivityMode: 'count_based',
+    })
+  })
+
+  describe('the time a standard is announced to cover', () => {
+    it('is its validity up to the next standard, open for the last one, and kept on delete', async () => {
+      // A work center of its own, so no other test's standard is the next one
+      const workCenterId = new Types.ObjectId().toString()
+      vi.mocked(emitProductStandardCreated).mockClear()
+      const later = await service.create(
+        buildInput({
+          workCenterId,
+          counterMultiplier: 2,
+          validFrom: new Date('2026-02-01T00:00:00Z'),
+        }),
+        userId,
+      )
+      const earlier = await service.create(
+        buildInput({
+          workCenterId,
+          counterMultiplier: 2,
+          validFrom: new Date('2026-01-01T00:00:00Z'),
+        }),
+        userId,
+      )
+      const ref = (doc: typeof later) => ({
+        standardId: doc._id.toString(),
+        workCenterId: doc.workCenterId.toString(),
+        productId: doc.productId.toString(),
+      })
+      expect(emitProductStandardCreated).toHaveBeenNthCalledWith(1, ref(later), {
+        from: '2026-02-01T00:00:00.000Z',
+        to: null,
+      })
+      expect(emitProductStandardCreated).toHaveBeenNthCalledWith(2, ref(earlier), {
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-02-01T00:00:00.000Z',
+      })
+
+      await service.update(earlier._id.toString(), { counterMultiplier: 3 }, userId)
+      expect(emitProductStandardUpdated).toHaveBeenCalledWith(ref(earlier), {
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-02-01T00:00:00.000Z',
+      })
+
+      await service.remove(earlier._id.toString())
+      expect(emitProductStandardDeleted).toHaveBeenCalledWith(ref(earlier), {
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-02-01T00:00:00.000Z',
+      })
     })
   })
 
