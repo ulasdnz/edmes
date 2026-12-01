@@ -28,6 +28,7 @@ import { logger } from '../../lib/logger.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import * as requestMetrics from '../../lib/request-metrics.js'
 import { withRequestMetrics } from '../../lib/request-metrics.js'
+import { sliceLimits } from '../../lib/slices.js'
 import { type MonitoringRange, resolveRange } from '../monitoring/range.js'
 import { readWorkCenters } from '../monitoring/work-centers.service.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
@@ -43,6 +44,7 @@ import {
 import { KeptPass } from './kept-pass.model.js'
 import { dropAllKept } from './kept-passes.js'
 import type { OeeContext, PassRequest } from './oee.compute.js'
+import * as oeeCompute from './oee.compute.js'
 import * as oeeLoad from './oee.load.js'
 import { calculate } from './oee.service.js'
 import {
@@ -646,6 +648,78 @@ describe('getPasses in chunks of measured weight (Ruling 33)', () => {
     await getPasses(requests, PARTS)
 
     expect(order).toEqual(['load 1', 'waiting work', 'load 2'])
+  })
+})
+
+// A chunk of a long range computes for seconds: other requests, run-mode samples and readiness checks
+// must not wait for all of it (docs/performance/monitoring-baseline.md, "Event-loop holds")
+describe('getPasses in slices of the event loop', () => {
+  const measured = { ...sliceLimits }
+  afterEach(() => {
+    Object.assign(sliceLimits, measured)
+  })
+
+  it("[HIGH] lets waiting work run between a chunk's passes, not only after the last", async () => {
+    // A slice of 0 ms: every check yields, so the order says where the checks are
+    sliceLimits.ms = 0
+    const requests = seed(10).map(id => shiftRequest(id))
+    const order: string[] = []
+    const compute = oeeCompute.computePass
+    vi.spyOn(oeeCompute, 'computePass').mockImplementation((context, request) => {
+      if (order.length === 0) setImmediate(() => order.push('waiting work'))
+      order.push('pass')
+      return compute(context, request)
+    })
+
+    const answer = await getPasses(requests, PARTS)
+
+    expect(outcomesOf(requests, answer).every(o => o?.ok)).toBe(true)
+    expect(order.filter(o => o === 'pass')).toHaveLength(10)
+    expect(order.indexOf('waiting work')).toBeGreaterThan(0)
+    expect(order.indexOf('waiting work')).toBeLessThan(order.lastIndexOf('pass'))
+  })
+
+  it("[HIGH] lets waiting work run between the passes' cache writes, which serialise each part", async () => {
+    sliceLimits.ms = 0
+    const requests = seed(10).map(id => shiftRequest(id))
+    const order: string[] = []
+    const compute = oeeCompute.computePass
+    let computed = 0
+    vi.spyOn(oeeCompute, 'computePass').mockImplementation((context, request) => {
+      // Queued once the last pass is computed: only the writes come after it
+      if (++computed === requests.length) setImmediate(() => order.push('waiting work'))
+      return compute(context, request)
+    })
+    const pipeline = redisClient.pipeline.bind(redisClient)
+    vi.spyOn(redisClient, 'pipeline').mockImplementation(() => {
+      const p = pipeline()
+      const set = p.set.bind(p)
+      vi.spyOn(p, 'set').mockImplementation(((...args: Parameters<typeof set>) => {
+        order.push('set')
+        return set(...args)
+      }) as typeof p.set)
+      return p
+    })
+
+    await getPasses(requests, PARTS)
+
+    expect(order.filter(o => o === 'set')).toHaveLength(40)
+    expect(order.indexOf('waiting work')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('waiting work')).toBeLessThan(order.lastIndexOf('set'))
+    // Written whole all the same
+    expect(await raw.keys('performance:pass:v3:*')).toHaveLength(40)
+  })
+
+  it('answers exactly what one unsliced load answers', async () => {
+    sliceLimits.ms = 1_000_000
+    const ids = seed(10)
+    const unsliced = ids.map(id => shiftRequest(id))
+    const whole = outcomesOf(unsliced, await getPasses(unsliced, PARTS))
+    expect(whole.every(o => o?.ok)).toBe(true)
+    await redisClient.flushall()
+    sliceLimits.ms = 0
+    const requests = ids.map(id => shiftRequest(id))
+    expect(outcomesOf(requests, await getPasses(requests, PARTS))).toEqual(whole)
   })
 })
 
