@@ -81,7 +81,7 @@ async function redisScript(script: string, ...args: string[]) {
 }
 
 // The performance service's pass parts (spec section 5's keys, under its prefix)
-const PASS_KEYS = 'performance:pass:v1:*'
+const PASS_KEYS = 'performance:pass:v2:*'
 
 // Drops every cached pass, as their lifetimes ending would: the next request computes them all
 export async function dropPasses() {
@@ -133,7 +133,7 @@ export async function eventsHandled() {
 
 const ISO = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z'
 const PASS_KEY = new RegExp(
-  `^performance:pass:v1:([0-9a-f]{24}):(\\w+):.*:(${ISO}):(${ISO}):(${ISO}):(\\w+)$`,
+  `^performance:pass:v2:([0-9a-f]{24}):(\\w+):.*:(${ISO}):(${ISO}):(${ISO}):(\\w+)$`,
 )
 
 // What Redis holds for the cached passes, by variant, period and part: the keys, the work centers,

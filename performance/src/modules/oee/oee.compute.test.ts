@@ -686,6 +686,51 @@ describe('computePass buckets', () => {
     expect(buckets?.map(b => b.production.byUom.pcs?.plan)).toEqual([40 * 480, 40 * 240])
   })
 
+  it("[Ruling 57] step 'shift' with job time before the first occurrence, between two and after the last → a step for each of those parts, outsideShifts true and labelled with its start's plant date; the steps add up to the pass", () => {
+    // Plant time is UTC+3: 04:00Z is 07:00 on the 23rd
+    const f = facts({
+      jobWindows: [job('jo-1', at('04:00'), at('20:00'))],
+      standards: { 'jo-1': [standard(40)] },
+      scrapEntriesByJobOrderId: { 'jo-1': [scrap('sc-1', 100, at('11:00'), at('15:00'))] },
+    })
+    const r = request({
+      from: at('04:00'),
+      to: at('20:00'),
+      end: at('22:00'),
+      step: 'shift',
+      variant: 'production',
+      shiftOccurrences: [
+        { shiftId: 's-1', name: 'Morning', startedAt: at('06:00'), endsAt: at('12:00') },
+        { shiftId: 's-2', name: 'Evening', startedAt: at('14:00'), endsAt: at('18:00') },
+      ],
+    })
+    const { buckets, summary } = computePass(measured(f, r, counter(42)), r)
+
+    expect(buckets?.map(b => [b.from, b.to, b.label, b.outsideShifts])).toEqual([
+      [at('04:00').toISOString(), at('06:00').toISOString(), '2026-11-23', true],
+      [at('06:00').toISOString(), at('12:00').toISOString(), 'Morning 2026-11-23', false],
+      [at('12:00').toISOString(), at('14:00').toISOString(), '2026-11-23', true],
+      [at('14:00').toISOString(), at('18:00').toISOString(), 'Evening 2026-11-23', false],
+      [at('18:00').toISOString(), at('20:00').toISOString(), '2026-11-23', true],
+    ])
+    const pcs = (buckets ?? []).map(b => b.production.byUom.pcs)
+    // The production outside the shifts is in the steps: 42 a minute for 2 hours each
+    expect(pcs.map(p => p?.plan)).toEqual([40 * 120, 40 * 360, 40 * 120, 40 * 240, 40 * 120])
+    expect(pcs[0]?.good).toBeCloseTo(42 * 120, 9)
+    expect(pcs[4]?.good).toBeCloseTo(42 * 120, 9)
+    expect(sum(pcs.map(p => p?.good ?? 0))).toBeCloseTo(summary.production.good, 9)
+    expect(sum(pcs.map(p => p?.plan ?? 0))).toBeCloseTo(summary.production.plan, 9)
+    expect(sum(pcs.map(p => p?.scrap ?? 0))).toBeCloseTo(summary.production.scrap, 9)
+  })
+
+  it("[Ruling 57] steps 'hour' and 'day' carry no outsideShifts", () => {
+    const r = request({ step: 'hour' })
+    const { buckets } = computePass(measured(shiftFacts(), r, steady), r)
+
+    expect(buckets?.length).toBeGreaterThan(0)
+    expect(buckets?.every(b => !('outsideShifts' in b))).toBe(true)
+  })
+
   it('a pass without a step has no buckets', () => {
     const r = request()
     expect(computePass(measured(shiftFacts(), r, steady), r).buckets).toBeNull()

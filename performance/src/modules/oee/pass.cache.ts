@@ -38,9 +38,10 @@ const stepKey = (step: PassStep): string => {
 }
 
 // `end` is part of the pass: the plan to the end differs between two periods with the same from
-// and to, such as a shift starting at plant midnight and today
+// and to, such as a shift starting at plant midnight and today. The version changes with what a
+// pass holds, so no pass computed before is read (v2: shift steps outside the shifts, Ruling 57).
 const passKey = (r: PassRequest): string =>
-  `pass:v1:${r.workCenterId}:${r.variant}:${stepKey(r.step)}:${r.from.toISOString()}:${r.to.toISOString()}:${r.end.toISOString()}`
+  `pass:v2:${r.workCenterId}:${r.variant}:${stepKey(r.step)}:${r.from.toISOString()}:${r.to.toISOString()}:${r.end.toISOString()}`
 
 const isLive = (r: PassRequest, now: number): boolean =>
   r.end.getTime() > r.to.getTime() || r.to.getTime() > now

@@ -59,7 +59,7 @@ const closedRequest = (workCenterId: string, over: Partial<PassRequest> = {}) =>
 
 // The key a part of the pass is stored under, with the service's prefix
 const storedKey = (r: PassRequest, part: PassPart) =>
-  `performance:pass:v1:${r.workCenterId}:${r.variant}:${
+  `performance:pass:v2:${r.workCenterId}:${r.variant}:${
     r.step === null ? 'none' : typeof r.step === 'string' ? r.step : `s${r.step.seconds}`
   }:${r.from.toISOString()}:${r.to.toISOString()}:${r.end.toISOString()}:${part}`
 
@@ -146,8 +146,8 @@ describe('getPasses', () => {
     )
     expect(pipeline).toHaveBeenCalledOnce()
     expect(counted).toHaveBeenCalledWith(10)
-    // pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part} under the prefix
-    expect((await raw.keys('performance:pass:v1:*')).sort()).toEqual(
+    // pass:v2:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part} under the prefix
+    expect((await raw.keys('performance:pass:v2:*')).sort()).toEqual(
       requests.flatMap(r => PARTS.map(p => storedKey(r, p))).sort(),
     )
   })
@@ -361,7 +361,7 @@ describe('getPasses failures (Ruling 20)', () => {
       message: 'error.not_found',
     })
     expect(first.metrics.passes).toBe(1)
-    expect(await raw.keys(`performance:pass:v1:${unknown}:*`)).toEqual([])
+    expect(await raw.keys(`performance:pass:v2:${unknown}:*`)).toEqual([])
 
     const second = await withRequestMetrics(() => getPasses(requests, PARTS))
 
@@ -387,8 +387,8 @@ describe('getPasses failures (Ruling 20)', () => {
     })
     expect(notRead?.ok && notRead.parts.summary?.oee?.status).toBe('no_context')
     expect(answer.metrics.passes).toBe(1)
-    expect(await raw.keys(`performance:pass:v1:${running}:*`)).toEqual([])
-    expect(await raw.keys(`performance:pass:v1:${idle}:*`)).toHaveLength(4)
+    expect(await raw.keys(`performance:pass:v2:${running}:*`)).toEqual([])
+    expect(await raw.keys(`performance:pass:v2:${idle}:*`)).toHaveLength(4)
   })
 
   it('a failed load fails its passes, its waiters get the same error, and nothing of it is served later', async () => {
@@ -426,7 +426,7 @@ describe('getPasses failures (Ruling 20)', () => {
         loaderOutcome?.ok === false && loaderOutcome.error,
       )
     })
-    expect(await raw.keys('performance:pass:v1:*')).toEqual([])
+    expect(await raw.keys('performance:pass:v2:*')).toEqual([])
 
     floor.failing.clear()
     const again = await withRequestMetrics(() =>
@@ -532,7 +532,7 @@ describe('getPasses in chunks of measured weight (Ruling 33)', () => {
     const load = oeeLoad.loadContexts
     const written: number[] = []
     const loads = vi.spyOn(oeeLoad, 'loadContexts').mockImplementation(async (chunk, options) => {
-      written.push((await raw.keys('performance:pass:v1:*')).length)
+      written.push((await raw.keys('performance:pass:v2:*')).length)
       return load(chunk, options)
     })
     const pipeline = vi.spyOn(redisClient, 'pipeline')
@@ -587,7 +587,7 @@ describe('getPasses in chunks of measured weight (Ruling 33)', () => {
       })
       expect(failed?.ok === false && failed.error).toBe(failure)
     }
-    expect(await raw.keys('performance:pass:v1:*')).toHaveLength(3 * 4)
+    expect(await raw.keys('performance:pass:v2:*')).toHaveLength(3 * 4)
   })
 
   it("[HIGH] a chunk whose passes fail for their tag's failed summaries call is an outage too: the chunks after it never load", async () => {

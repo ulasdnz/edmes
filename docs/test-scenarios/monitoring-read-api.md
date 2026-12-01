@@ -420,13 +420,16 @@ Scope: telemetry window summaries and the batch read, the production, work-cente
 ### happy path
 - `bucketsOf` for 06:30–10:42 with `hour` → 5 buckets: 06:30–07:00, 07:00–08:00, 08:00–09:00, 09:00–10:00, 10:00–10:42 (plant-local clock hours clipped to the range, the last partial)
 - `bucketsOf(last7Days, 'day')` → 7 buckets
-- `shiftBuckets` → one bucket per occurrence whatever its length, labelled with the shift name and its plant-local start date
+- CHANGED (Ruling 57): `shiftBuckets` → one bucket per occurrence whatever its length, labelled with the shift name and its plant-local start date, `outsideShifts: false`; and the steps outside the shifts the range leaves around them
+- [Ruling 57] `shiftBuckets` → each part of the range no occurrence covers (before the first, between two, after the last) is one step with `outsideShifts: true`, labelled with the plant date it starts on, also when it runs past midnight (14:00 on the 22nd to 06:00 on the 23rd is one step labelled `2026-11-22`)
+- [Ruling 57] `shiftBuckets` with no occurrence → the whole range is one step outside the shifts
+- [Ruling 57] `shiftBuckets` with occurrences that touch or overlap → no step between them; the steps cover the range from its `from` to its `to`
 - `fixedBuckets` for a shift 06:00–14:00 asked at 10:42 → 20-minute steps from 06:00, 15 buckets: 14 whole ones (06:00–10:40) and the partial 10:40–10:42
 - [HIGH] the same shift asked at 10:43 → the first 14 buckets keep exactly the same `from`/`to`; only the last one changes (10:40–10:43)
 - `fixedBuckets` for a shift 06:00–16:00 → 25-minute steps
 
 ### boundaries
-- `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start
+- CHANGED (Ruling 57): `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start, and the rest of the range after it is a step outside the shifts
 - [HIGH] `fixedBuckets` asked again at 10:43 → every earlier bucket keeps its times; only the last becomes 10:40–10:43 (steps are fixed from the period's start, never from the time elapsed)
 
 RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmetic slip in the plan, fixed in commit e68ff18).
@@ -502,6 +505,8 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - buckets: each bucket's OEE equals `computePass` over that hour alone
 - buckets: the buckets' `good` and `plan` sum to the pass totals
 - `step: 'shift'` with two occurrences → two buckets, each labelled
+- [Ruling 57] `step: 'shift'` with job time before the first occurrence, between two and after the last → a bucket for each of those parts, `outsideShifts: true`, labelled with its start's plant date; the buckets' `good`, `plan` and `scrap` add up to the pass
+- [Ruling 57] steps `hour` and `day` → no bucket carries `outsideShifts`
 - the same context and request computed twice → equal results; the context is not modified (pure)
 
 ### constraints
@@ -567,7 +572,7 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - every needed key is read with one `MGET`
 - the four parts (`summary`, `timeline`, `buckets`, `detail`) of each computed pass are written with one pipeline
 - `countPass` is called with the number of passes computed
-- keys are `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}` under the service's Redis prefix
+- CHANGED (Ruling 57): keys are `pass:v2:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}` under the service's Redis prefix
 
 ### boundaries
 - a pass over a live period → its keys expire after 30 s
@@ -730,10 +735,13 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 - `currentShift` for an 8-hour shift → `step` `{ kind: 'time', seconds: 1200 }`, 20-minute buckets from the shift's start, `label` null
 - `currentShift` → `range` `{ name: 'currentShift', from: the earliest current-shift start, to: now floored to 30 s, end: the latest current-shift end }`
 - `today` → `step` `{ kind: 'time', seconds: 3600 }`, plant-local hourly buckets from plant midnight, the last partial
-- `last7Days` → `step` `{ kind: 'shift' }`, one bucket per shift occurrence of the six previous plant days and today
+- CHANGED (Ruling 57): `last7Days` → `step` `{ kind: 'shift' }`, one bucket per shift occurrence of the six previous plant days and today, and one per stretch outside the shifts that holds production or plan
 - `last30Days` → `step` `{ kind: 'day' }`, 30 daily buckets
-- `last7Days` with a calendar of two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled with shift name and date
-- `last7Days`: two work centers on the same shift occurrence → one bucket holding both; work centers on a Day shift beside Morning ones → separate buckets, each labelled
+- CHANGED (Ruling 57): `last7Days` with a calendar of two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled with shift name and date, and the free hours of Saturday and Sunday the job order runs through as steps outside the shifts
+- CHANGED (Ruling 57): `last7Days`: two work centers on the same shift occurrence → one bucket holding both; work centers on a Day shift beside Morning ones → separate buckets, each labelled; their steps outside the shifts that start at the same time on the same date are one
+- [Ruling 57] `last7Days` → production outside the shift occurrences is in a step of its own, `outsideShifts: true`, labelled with the plant date it starts on; the shift steps carry `outsideShifts: false`; one work center's steps add up to its totals
+- [Ruling 57] `last7Days` → a step whose `good`, `plan` and `scrap` are zero in every unit is left out of every series (nights with no job order among them); a step stays when any unit has something in it
+- [Ruling 57] `last7Days` → a job order running through the night with no output keeps its step outside the shifts, with plan and zero `good`
 - `planAtEnd` = plan to now + Σ `planToEnd` of the running job orders
 - `forecastAtEnd` = `planAtEnd × good ÷ plan`: good 10,620, plan 11,280, planAtEnd 19,200 → 18,076.6 (unrounded)
 - `asOf` = the range's `to`

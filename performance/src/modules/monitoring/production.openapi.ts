@@ -13,8 +13,11 @@ const instant = z.string()
 const bucketSchema = z.object({
   from: instant,
   to: instant,
-  // The shift name and plant date of a shift bucket; null for time and day buckets
+  // The shift name and plant date of a shift bucket, the plant date it starts on for one outside
+  // the shifts; null for time and day buckets
   label: z.string().nullable(),
+  // last7Days only: true for a step no shift occurrence covers, false for a shift occurrence
+  outsideShifts: z.boolean().optional(),
   good: z.number(),
   plan: z.number(),
   scrap: z.number(),
@@ -68,7 +71,7 @@ export const monitoringProductionPaths: ZodOpenApiPathsObject = {
       security: securityRequirement,
       summary: 'Good output against plan for every active physical work center, step by step',
       description:
-        'Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.',
+        'Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. last7Days steps are the shift occurrences of the work centers and, with outsideShifts true, the parts of the range no occurrence covers, each labelled with the plant date it starts on; a step whose good, plan and scrap are zero in every unit is left out. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.',
       requestParams: { query: monitoringProductionQuerySchema },
       responses: {
         '200': {

@@ -206,6 +206,9 @@ export interface PassBucket {
   from: string
   to: string
   label: string | null
+  // A shift step's buckets only: true for a part of the period none of the work center's shift
+  // occurrences covers (Ruling 57)
+  outsideShifts?: boolean
   oee: OeeHeadline | null
   composition: OeeComposition | null
   production: Pick<ProductionFigures, 'byUom'>
@@ -406,7 +409,7 @@ function speedSummaryOf(telemetry: TelemetryFacts, windows: SummaryWindow[]): Sp
   }
 }
 
-type Bucket = OeeRange & { label: string | null }
+type Bucket = OeeRange & { label: string | null; outsideShifts?: boolean }
 
 function bucketRanges(request: PassRequest): Bucket[] | null {
   const { step } = request
@@ -935,6 +938,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
         from: bucket.from.toISOString(),
         to: bucket.to.toISOString(),
         label: bucket.label,
+        ...(bucket.outsideShifts !== undefined && { outsideShifts: bucket.outsideShifts }),
         oee: bucketOutput && headlineOf(bucketOutput),
         composition: bucketOutput && compositionOf(bucketOutput, ctx.policy),
         production: {
