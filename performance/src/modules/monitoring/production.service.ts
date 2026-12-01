@@ -1,5 +1,9 @@
 import { CustomError } from '@mes/core'
-import { getShiftOccurrences, getShifts } from '../../lib/internal-api/shift.client.js'
+import {
+  getShiftOccurrences,
+  getShifts,
+  type ShiftOccurrence,
+} from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type {
@@ -17,6 +21,7 @@ import {
   bucketsOf,
   fixedBuckets,
   type MonitoringRange,
+  plantMidnightOf,
   resolveRange,
 } from './range.js'
 
@@ -76,9 +81,10 @@ interface ChartPlan {
  * The passes each range reads:
  * - currentShift: each work center with a shift now, over its own shift, on one grid of 24 steps
  *   from the earliest current-shift start to the latest end; none without a shift now;
- * - today: plant hours; last30Days: plant days; both over the same period for every work center;
- * - last7Days: each work center's own shift occurrences, read for the range's from and to, the
- *   period the pass key holds.
+ * - today: plant hours over the same period for every work center;
+ * - last30Days: each closed plant day as a kept pass, and the day running as today's pass;
+ * - last7Days: each work center's own shift occurrences and the time between them, read for the
+ *   range's from and to, as kept pieces and the live one (weekPieces).
  */
 async function chartPlan(
   name: ProductionRange,
@@ -126,17 +132,85 @@ async function chartPlan(
     return {
       range,
       step: { kind: 'shift' },
-      requests: ids.map(id => ({ ...over(id, 'shift'), shiftOccurrences: occurrences[id] ?? [] })),
+      requests: ids.flatMap(id => weekPieces(id, occurrences[id] ?? [], range)),
       buckets: null,
     }
   }
-  const step = name === 'today' ? 'hour' : 'day'
+  if (name === 'last30Days') {
+    const days = bucketsOf(range, 'day')
+    const today = resolveRange('today', now, null) as MonitoringRange
+    return {
+      range,
+      step: { kind: 'day' },
+      requests: ids.flatMap(id => [
+        // Each closed plant day, kept until it leaves the 30 days (closed-period figures spec, 3)
+        ...days
+          .filter(d => d.to.getTime() <= today.from.getTime())
+          .map(
+            (d): PassRequest => ({
+              workCenterId: id,
+              from: d.from,
+              to: d.to,
+              end: d.to,
+              step: 'day',
+              variant: 'production',
+              keepUntil: plantMidnightOf(d.from, 30),
+            }),
+          ),
+        // The day running is the today chart's own pass, so the two charts share it
+        { ...over(id, 'hour'), from: today.from, to: today.to, end: today.end },
+      ]),
+      buckets: days.map(b => ({ ...b, label: null })),
+    }
+  }
+  const step = 'hour'
   return {
     range,
-    step: step === 'hour' ? { kind: 'time', seconds: 3600 } : { kind: 'day' },
+    step: { kind: 'time', seconds: 3600 },
     requests: ids.map(id => over(id, step)),
     buckets: bucketsOf(range, step).map(b => ({ ...b, label: null })),
   }
+}
+
+/**
+ * A work center's 7 days as pieces: each shift occurrence, and the time between two, so production
+ * outside shifts still counts in the totals; a piece begun before the range is cut at its start. An
+ * ended piece is kept until it leaves the range, the plant midnight seven days after the day it starts
+ * in (a piece cut at the range's start goes at the next midnight). The piece holding now is live: it
+ * ends with its occurrence, or, after the last occurrence, with the range.
+ */
+function weekPieces(
+  workCenterId: string,
+  occurrences: ShiftOccurrence[],
+  range: MonitoringRange,
+): PassRequest[] {
+  const pieces: PassRequest[] = []
+  const add = (from: Date, end: Date, occurrence: ShiftOccurrence | null) => {
+    const to = end.getTime() < range.to.getTime() ? end : range.to
+    if (to.getTime() <= from.getTime()) return
+    const closed = end.getTime() <= range.to.getTime()
+    pieces.push({
+      workCenterId,
+      from,
+      to,
+      end: closed ? to : end,
+      step: 'shift',
+      shiftOccurrences: occurrence ? [occurrence] : [],
+      variant: 'production',
+      ...(closed ? { keepUntil: plantMidnightOf(from, 7) } : {}),
+    })
+  }
+  let cursor = range.from
+  const sorted = [...occurrences].sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime())
+  for (const occurrence of sorted) {
+    const start = occurrence.startedAt.getTime() > cursor.getTime() ? occurrence.startedAt : cursor
+    if (start.getTime() >= range.to.getTime()) break
+    if (start.getTime() > cursor.getTime()) add(cursor, start, null)
+    add(start, occurrence.endsAt, occurrence)
+    if (occurrence.endsAt.getTime() > cursor.getTime()) cursor = occurrence.endsAt
+  }
+  if (cursor.getTime() < range.to.getTime()) add(cursor, range.end, null)
+  return pieces
 }
 
 // The distinct occurrences of the work centers' shift buckets, by start and label, in time order
