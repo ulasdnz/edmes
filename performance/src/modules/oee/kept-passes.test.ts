@@ -19,6 +19,9 @@ import type { PassRequest, PassResult } from './oee.compute.js'
 
 const A = new Types.ObjectId().toString()
 const B = new Types.ObjectId().toString()
+// In the future of the real clock: MongoDB's TTL monitor deletes a pass whose expiresAt has passed,
+// at any moment of a test
+const KEEP_UNTIL = new Date(Date.now() + 24 * 60 * 60_000)
 const day = (d: number, hhmm = '00:00') => new Date(`2026-01-0${d}T${hhmm}:00.000Z`)
 
 // A kept pass of a work center over one day, with a summary that says which it is
@@ -35,7 +38,7 @@ function keptDay(
     end: day(d + 1),
     step: 'day',
     variant,
-    keepUntil: day(9),
+    keepUntil: KEEP_UNTIL,
   }
   const result = {
     summary: { label: `${workCenterId}:${d}:${variant}` },
@@ -72,7 +75,25 @@ describe('kept passes', () => {
     expect(found.get(a1.key)).toEqual({ summary: { label: `${A}:1:production` }, buckets: [] })
     expect(found.has('missing')).toBe(false)
     const stored = await KeptPass.findOne({ key: a1.key }).lean()
-    expect(stored?.expiresAt).toEqual(day(9))
+    expect(stored?.expiresAt).toEqual(KEEP_UNTIL)
+  })
+
+  it("skips a pass past its keepUntil on the service's clock, and the next write deletes it", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(day(1, '12:00'))
+      const a1 = keptDay(A, 1)
+      await write({ ...a1, request: { ...a1.request, keepUntil: day(5) } })
+      expect([...(await readKept([a1.key], ['summary'])).keys()]).toEqual([a1.key])
+
+      vi.setSystemTime(day(5))
+      expect(await readKept([a1.key], ['summary'])).toEqual(new Map())
+      const b1 = keptDay(B, 1)
+      await write({ ...b1, request: { ...b1.request, keepUntil: day(8) } })
+      expect(await keptKeys()).toEqual([b1.key])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads many keys in queries of a bounded size, and finds them all', async () => {

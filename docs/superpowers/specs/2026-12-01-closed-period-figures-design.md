@@ -71,9 +71,9 @@ Kept passes live in a MongoDB collection of the performance service, `kept_passe
 | `workCenterId`, `variant`, `from`, `to` | What a drop selects on |
 | `parts` | The four parts, as the JSON string Redis holds today; a read parses only the parts it asked for |
 | `tagIds` | The counter or speed tag the pass read, for late samples (6.4) and `tag.updated` |
-| `expiresAt` | The end of its lifetime (section 3); a TTL index deletes it after |
+| `expiresAt` | The end of its lifetime (section 3). The service's clock decides, as it decides every period: a read skips a pass past it, and every write deletes those (my call: a TTL index would decide on the server's clock, and the store grows only with writes, so it stays bounded) |
 
-- Indexes: `{ key: 1 }` unique for reads, `{ workCenterId: 1, to: 1 }` for drops, `{ expiresAt: 1 }` with `expireAfterSeconds: 0`.
+- Indexes: `{ key: 1 }` unique for reads, `{ workCenterId: 1, to: 1 }` for drops, `{ expiresAt: 1 }` for the expiry.
 - `getPasses` reads kept keys with `find({ key: { $in } })`, 5,000 keys a query so that no query nears MongoDB's 16 MB command limit (one query would at about 5,000 work centers), and the others with one `MGET`, both before it computes anything. It writes each chunk's kept passes with one `bulkWrite` of upserts and the others with one Redis pipeline, as now.
 - The collection holds a cache, not records anyone changed: it has no audit log, `timestamps: true` like every model, and is written with `bulkWrite` and `deleteMany`.
 

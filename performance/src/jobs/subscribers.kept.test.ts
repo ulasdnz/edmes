@@ -24,6 +24,9 @@ import { __test__ } from './subscribers.js'
 const { streams, onGap } = __test__
 const A = new Types.ObjectId().toString()
 const B = new Types.ObjectId().toString()
+// In the future of the real clock: MongoDB's TTL monitor deletes a pass whose expiresAt has passed,
+// at any moment of a test
+const KEEP_UNTIL = new Date(Date.now() + 24 * 60 * 60_000)
 const day = (d: number, hhmm = '00:00') => new Date(`2026-01-0${d}T${hhmm}:00.000Z`)
 const iso = (d: Date) => d.toISOString()
 
@@ -40,7 +43,7 @@ async function seed(): Promise<void> {
           end: day(d + 1),
           step: 'day',
           variant,
-          keepUntil: day(9),
+          keepUntil: KEEP_UNTIL,
         }
         passes.push({
           key: `${wc}:${variant}:${d}`,

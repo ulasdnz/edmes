@@ -19,7 +19,9 @@ const keptPassSchema = new Schema(
     parts: { type: String, required: true },
     // The counter or speed tag the pass read
     tagIds: { type: [String], default: [] },
-    // When its range can no longer ask for it; the TTL index deletes it after
+    // When its range can no longer ask for it. The service's clock decides, as it decides every
+    // period: a read skips a pass past it, and every write deletes those (kept-passes.ts). Not a
+    // TTL index, whose monitor would decide on the server's clock instead.
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true, strict: true },
@@ -27,7 +29,7 @@ const keptPassSchema = new Schema(
 
 keptPassSchema.index({ key: 1 }, { unique: true })
 keptPassSchema.index({ workCenterId: 1, to: 1 })
-keptPassSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+keptPassSchema.index({ expiresAt: 1 })
 
 keptPassSchema.set('toObject', {
   transform: (_doc: unknown, ret: Record<string, unknown>) => {

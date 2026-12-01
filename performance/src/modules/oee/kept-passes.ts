@@ -95,7 +95,10 @@ export async function readKept(
     docs = (
       await Promise.all(
         batches.map(batch =>
-          KeptPass.find({ key: { $in: batch } }, { key: 1, parts: 1, _id: 0 }).lean(),
+          KeptPass.find(
+            { key: { $in: batch }, expiresAt: { $gt: new Date() } },
+            { key: 1, parts: 1, _id: 0 },
+          ).lean(),
         ),
       )
     ).flat()
@@ -155,6 +158,8 @@ export async function writeKept(passes: KeptWrite[], since: number): Promise<voi
     )
     const late = fresh.filter(reached).map(p => p.key)
     if (late.length > 0) await KeptPass.deleteMany({ key: { $in: late } })
+    // The passes no range asks for any more: the store grows only with writes, so it is bounded
+    await KeptPass.deleteMany({ expiresAt: { $lte: new Date() } })
   } catch (error) {
     logger.warn('Kept passes could not be written', {
       event: 'oee.kept.write_failed',
