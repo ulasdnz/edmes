@@ -63,7 +63,9 @@ const rowSchema = z.object({
       plannedSeconds: z.number(),
       jobProduced: z.number().nullable(),
       pace: z.enum(['on_pace', 'behind', 'not_started']).nullable(),
-      speed: z.object({ value: z.number(), occurredAt: instant }).nullable(),
+      speed: z
+        .object({ value: z.number(), occurredAt: instant, unit: z.string().nullable() })
+        .nullable(),
       asOf: instant,
     })
     .nullable()

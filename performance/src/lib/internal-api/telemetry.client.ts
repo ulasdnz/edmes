@@ -87,7 +87,7 @@ export interface SummaryRequest {
 export interface SummaryItem {
   produced?: ProducedSummary
   speed?: SpeedSummary
-  latest?: { value: number; occurredAt: string } | null
+  latest?: { value: number; occurredAt: string; unit: string | null } | null
   device?: { status: 'online' | 'offline' | 'unknown' } | null
   // The item asked for something its tag cannot give, such as `produced` of a non-counter tag; the
   // call itself succeeded and carries none of the result fields

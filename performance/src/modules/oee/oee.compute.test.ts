@@ -314,7 +314,7 @@ describe('computePass production figures', () => {
         sampleCount: 1,
       })
     }
-    const latest = { value: 380, occurredAt: '2026-11-23T09:59:58.000Z' }
+    const latest = { value: 380, occurredAt: '2026-11-23T09:59:58.000Z', unit: 'm/min' }
     const speedCtx: OeeContext = {
       ...speedFacts,
       telemetry: { measured: map, error: null, latest },

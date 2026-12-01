@@ -144,7 +144,7 @@ const productionView = (summary: PassSummary, running: RunningJob | null) => {
     plannedSeconds: p.plannedSeconds,
     jobProduced: p.jobProduced,
     pace: paceOf(p.jobProduced, running, new Date(summary.to)),
-    speed: p.speed,
+    speed: p.speed && { ...p.speed, unit: p.speed.unit ?? null },
     asOf: summary.to,
   }
 }
