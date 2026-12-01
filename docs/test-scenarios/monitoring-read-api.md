@@ -775,8 +775,8 @@ RESOLVED: 200 with `range: null`, `step: null`, `series: []` (reason: same no-co
 RESOLVED: `forecastAtEnd` is `null` while the plan to now is 0; `planAtEnd` is still given (reason: "at the current pace" has no pace to carry forward yet; 0 would look like a collapse and `planAtEnd` would claim the plan will be met).
 - [HIGH] `currentShift` asked in the first seconds of the shift, or with all job time so far inside a planned stop (plan to now 0) → `forecastAtEnd: null`, `planAtEnd` present, no division by zero
 
-RESOLVED: over the whole job window, minus planned stops, as spec §3.2's formula says (reason: it is the planned time the OEE calculation already uses; performance has no shift-aware planned time, so a chart limited to shifts would disagree with OEE; a job left running overnight adds plan and shows as a gap, as it already lowers availability).
-- [HIGH] `today` with a job order left running through a night without any shift and no planned stop covering it → the night's buckets carry plan and zero `good`, the same planned time the OEE calculation counts
+RESOLVED: over the whole job window, minus planned stops, as spec §3.2's formula says (reason: performance has no shift-aware planned time, so a chart limited to shifts would disagree with OEE; a job left running overnight adds plan and shows as a gap, as it already lowers availability). CHANGED (Ruling 61): the chart's planned time is not the OEE's: the chart takes out every planned stop whatever its reason and keeps every unplanned stop, while the OEE takes out the stops whose reason does not affect OEE; they differ on purpose.
+- CHANGED (Ruling 61): [HIGH] `today` with a job order left running through a night without any shift and no planned stop covering it → the night's buckets carry plan and zero `good` (the night is job time, which the OEE's planned time also counts here, as no stop covers it)
 
 ### authorization
 - [CRITICAL] a user with `readPlantMetrics` and `workCenterIds: []` → the whole plant: every active physical work center
