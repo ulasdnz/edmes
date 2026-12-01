@@ -1426,9 +1426,10 @@ describe('the weight of kept pieces', () => {
   it('[HIGH] a batch of kept day pieces holds as many as fit the bound with their shares', () => {
     const limits = { ...passLoadLimits }
     try {
-      passLoadLimits.workCenterDays = 13
+      // Half a day of room, so the sum's rounding never decides the cut
+      passLoadLimits.workCenterDays = 13.5
       const pieces = Array.from({ length: 20 }, (_, i) => dayPiece(i + 1, keepUntil))
-      const perBatch = Math.floor(13 / (1 + oeeLoad.passLoadWeights.keptPiece))
+      const perBatch = Math.floor(13.5 / (1 + oeeLoad.passLoadWeights.keptPiece))
       expect(passBatches(pieces).map(b => b.length)).toEqual([perBatch, 20 - perBatch])
       expect(perBatch).toBeLessThan(13)
     } finally {
