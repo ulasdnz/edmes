@@ -1,7 +1,7 @@
 # Closed-Period Figures — Design
 
 **Date:** 2026-12-01.
-**Status:** Draft, for the owner's approval.
+**Status:** Accepted 2026-12-01 (the owner, through the session answering for them: "finish it, no waiting on approvals"); implemented in the same branch.
 **Related:** `2026-11-25-monitoring-read-api-design.md` (the monitoring read API, merged as ulasdnz/edmes#10; its section 5 holds the pass cache, the chunks, the bound and the current shift's lane), `docs/performance/monitoring-baseline.md` (every "before" figure below).
 **Decided by:** the owner on 2026-11-29 ("Önce böl, sonra sakla": chunk long ranges first, keep closed periods in a plan of their own after the merge). On 2026-12-01 the owner asked the session that built the read API to answer this design's questions in their place, by one criterion: which option gives the customer the data that really serves them, in the most performant reasonable way. Those answers are marked "(answered for the owner, 2026-12-01)". Choices marked "(my call)" are technical and were settled by measurement; the owner can overturn any of them.
 
@@ -74,7 +74,7 @@ Kept passes live in a MongoDB collection of the performance service, `kept_passe
 | `expiresAt` | The end of its lifetime (section 3); a TTL index deletes it after |
 
 - Indexes: `{ key: 1 }` unique for reads, `{ workCenterId: 1, to: 1 }` for drops, `{ expiresAt: 1 }` with `expireAfterSeconds: 0`.
-- `getPasses` reads kept keys with one `find({ key: { $in } })` and the others with one `MGET`, both before it computes anything. It writes each chunk's kept passes with one `bulkWrite` of upserts and the others with one Redis pipeline, as now.
+- `getPasses` reads kept keys with `find({ key: { $in } })`, 5,000 keys a query so that no query nears MongoDB's 16 MB command limit (one query would at about 5,000 work centers), and the others with one `MGET`, both before it computes anything. It writes each chunk's kept passes with one `bulkWrite` of upserts and the others with one Redis pipeline, as now.
 - The collection holds a cache, not records anyone changed: it has no audit log, `timestamps: true` like every model, and is written with `bulkWrite` and `deleteMany`.
 
 Why not Redis, where the other passes are:
@@ -152,7 +152,19 @@ Every service publishes fire and forget: when XADD fails, the event is logged as
 
 ## 7. Measured
 
-TBD.
+**What a read loads**, counted by the tests on the stub floor (`production.service.test.ts`, "closed periods kept"), with Redis emptied so that only the store can answer:
+
+| Read | Before | After |
+|---|---|---|
+| `last30Days` at 10:42 | every work center's 29 days and 10 h 42 min, about 29.45 work center-days each, at every refresh | today's 10 h 42 min only: 0.446 work center-days each |
+| `last7Days` at 10:42 | every work center's 6 days and 10 h 42 min | the piece holding now, 06:00 to 10:42: 0.196 work center-days each |
+| The Overview's previous shift | the whole previous shift of every work center, about once a minute (60 s lifetime) | once per shift change |
+
+The charts built from pieces equal the charts computed whole, bucket by bucket and in their totals, to 1e-9, with adjustments on the plant midnight and on shift boundaries, scrap across midnight, a job running across midnight and production outside every shift.
+
+**Corrections.** With the real services (`e2e/src/monitoring/closed-periods.e2e.test.ts`), an adjustment and a backdated standard written to production each reach their closed day of the 30-day chart within the test's 60 s: through production's event, its span and performance's drop.
+
+**At plant scale.** TIMINGS_AT_PLANT_SCALE
 
 ## 8. Approaches considered
 

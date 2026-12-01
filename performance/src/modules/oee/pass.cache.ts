@@ -371,7 +371,7 @@ function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promi
  * 4. all four parts of each chunk's computed passes are written with one pipeline as the chunk ends,
  *    30 s for a live period and 60 s for a closed one; a closed pass whose request names a
  *    keepUntil is kept in MongoDB instead, until a change drops it or keepUntil (kept-passes.ts),
- *    and read from there with one query;
+ *    and read from there in queries of at most keptReadLimits.keysPerQuery keys;
  * 5. countPass gets the number computed.
  * A failed pass is never cached; the requests waiting on it get the same error, and the other
  * passes of the call are answered.

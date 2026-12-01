@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { MongoClient } from 'mongodb'
+import { type Collection, MongoClient } from 'mongodb'
 import { afterAll, describe, expect, inject, it } from 'vitest'
 import { type Api, loginAsAdmin } from '../support/api.js'
 import {
@@ -22,10 +22,13 @@ import { seedHistory } from '../support/seed-history.js'
 import { createRestrictedUser } from '../support/users.js'
 
 // Closed periods kept (closed-period figures spec, section 7), at a plant of 460 over 30 days under
-// the compose limits: the 30- and 7-day charts filling an empty store, then with it full and only
-// their live pieces computed; one plant day computed again; the Overview with the previous shift
-// kept and at a shift change, when it is not yet; the screens together, store full and store empty;
-// and what the store holds. Results go to closed-periods-measure.json in the run's log folder.
+// the compose limits. Every step starts after the Redis lifetimes ended (every Redis pass dropped):
+// a refresh a minute later. With closed periods kept, the kept passes in MongoDB answer what is
+// closed; before them, everything is computed again, so the same file run on the code before the
+// change gives the comparison. Steps: the 30- and 7-day charts with the store empty (filling it)
+// and then a refresh; the Overview's refresh, and at a shift change (its previous shift not yet
+// kept); the screens together, on a refresh and with the store empty; what the store holds.
+// Results go to closed-periods-measure.json in the run's log folder.
 
 const PLANT = Number(process.env.MEASURE_PLANT ?? 460)
 const FLOOR = Math.min(400, PLANT)
@@ -38,8 +41,8 @@ afterAll(async () => {
   )
 })
 
-// The kept passes, in performance's database
-async function withKept<T>(fn: (kept: import('mongodb').Collection) => Promise<T>): Promise<T> {
+// The kept passes, in performance's database (absent before the change: every call then finds none)
+async function withKept<T>(fn: (kept: Collection) => Promise<T>): Promise<T> {
   const client = await MongoClient.connect(inject('mongoUrl'))
   try {
     return await fn(client.db('e2e-performance').collection('kept_passes'))
@@ -48,10 +51,21 @@ async function withKept<T>(fn: (kept: import('mongodb').Collection) => Promise<T
   }
 }
 
-// Waits for the start of the next 30 s window, so every live pass is computed again
+// The next 30 s window, so every live pass's key is new
 async function nextWindow() {
   await sleep(30_000 - (Date.now() % 30_000) + 250)
 }
+
+// A refresh after the Redis lifetimes ended: the live and the 60 s passes are gone
+async function refresh() {
+  await eventsHandled()
+  await nextWindow()
+  await dropPasses()
+}
+const emptyStore = () => withKept(kept => kept.deleteMany({}))
+// The previous shift's kept passes, as at a shift change before anyone read them
+const dropPrevious = () =>
+  withKept(kept => kept.deleteMany({ variant: 'full', key: { $regex: ':full:none:' } }))
 
 type Chart = { series: Array<{ buckets: Array<{ from: string }> }>; errors: unknown[] }
 
@@ -70,59 +84,36 @@ describe('Closed periods kept, under compose limits, over 30 days of history', (
       const ids = history.workCenters.map(wc => wc.id)
       const user: Api = await createRestrictedUser(admin, EVERY_PERMISSION, ids.slice(0, FLOOR))
       const chart = (range: string) => chartOf(user, range) as unknown as Send<Chart>
-      const emptyStore = async () => {
-        await dropPasses()
-        await withKept(kept => kept.deleteMany({}))
-      }
 
       await eventsHandled()
       results.overviewFirst = await loadOverview(user)
 
       const ranges: Record<string, unknown> = {}
       for (const range of ['last30Days', 'last7Days']) {
-        await eventsHandled()
         await emptyStore()
-        await nextWindow()
+        await refresh()
         const fill = await timed(chart(range))
         expect(fill.value.errors).toEqual([])
-        await nextWindow()
-        const storeFull = await timed(chart(range))
-        const warm = await timed(chart(range))
-        ranges[range] = { fill: fill.figures, storeFull: storeFull.figures, warm: warm.figures }
+        await refresh()
+        const next = await timed(chart(range))
+        ranges[range] = { storeEmpty: fill.figures, refresh: next.figures }
       }
-      // The 30-day days were dropped before the 7-day run: fill them again, a second sample
-      await nextWindow()
-      const refill = await timed(chart('last30Days'))
-      ranges.last30DaysRefill = refill.figures
-
-      // One closed plant day of every work center computed again: yesterday's kept days dropped
-      const buckets = refill.value.series[0]?.buckets ?? []
-      const yesterday = buckets[buckets.length - 2]?.from as string
-      await nextWindow()
-      const dropped = await withKept(kept =>
-        kept.deleteMany({ variant: 'production', key: { $regex: `:day:${yesterday}:` } }),
-      )
-      ranges.oneDayRecomputed = {
-        day: yesterday,
-        dropped: dropped.deletedCount,
-        ...(await timed(chart('last30Days'))).figures,
-      }
-      await nextWindow()
+      await refresh()
       ranges.today = (await timed(chart('today'))).figures
       results.ranges = ranges
 
-      // The previous shift's kept passes, as at a shift change before anyone read them
-      const dropPrevious = () =>
-        withKept(kept => kept.deleteMany({ variant: 'full', key: { $regex: ':full:none:' } }))
-      await nextWindow()
-      const kept = await loadOverview(user)
-      await nextWindow()
+      await refresh()
+      const overviewRefresh = await loadOverview(user)
+      await refresh()
       await dropPrevious()
       const atShiftChange = await loadOverview(user)
-      results.overview = { previousShiftKept: kept, atShiftChange }
+      results.overview = { refresh: overviewRefresh, atShiftChange }
 
+      // Fill both long ranges' kept passes, then read what the store holds
+      await refresh()
+      await chart('last30Days')()
+      await chart('last7Days')()
       results.store = await withKept(async collection => {
-        const stats = await collection.db.command({ collStats: 'kept_passes' })
         const byKind = await collection
           .aggregate([
             {
@@ -137,20 +128,22 @@ describe('Closed periods kept, under compose limits, over 30 days of history', (
             },
           ])
           .toArray()
+        const stats = await collection.db.command({ collStats: 'kept_passes' }).catch(() => null)
         return {
-          count: stats.count,
-          size: stats.size,
-          avgObjSize: stats.avgObjSize,
-          storageSize: stats.storageSize,
-          totalIndexSize: stats.totalIndexSize,
           byKind,
+          ...(stats && {
+            count: stats.count,
+            size: stats.size,
+            avgObjSize: stats.avgObjSize,
+            storageSize: stats.storageSize,
+            totalIndexSize: stats.totalIndexSize,
+          }),
         }
       })
 
       // The screens open together: both long charts, today, the Live floor and the Overview
       const together = async (prepare: () => Promise<unknown>) => {
-        await eventsHandled()
-        await nextWindow()
+        await refresh()
         await prepare()
         const started = performance.now()
         const [c30, c7, today, floor, overview] = await Promise.all([
@@ -172,7 +165,7 @@ describe('Closed periods kept, under compose limits, over 30 days of history', (
         }
       }
       results.together = {
-        storeFull: await together(async () => {}),
+        refresh: await together(async () => {}),
         atShiftChange: await together(dropPrevious),
         storeEmpty: await together(emptyStore),
       }
