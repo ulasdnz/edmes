@@ -1,114 +1,59 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
-import type { AvailabilityResult } from './availability.calc.js'
-import type { OeeRange } from './oee.types.js'
-import type { ProductivityResult } from './productivity.calc.js'
-import type { QualityResult } from './quality.calc.js'
-import { calculateVirtualOee } from './virtual-work-center.js'
-
-vi.mock('../../lib/internal-api/work-center.client.js')
-
-const RANGE: OeeRange = {
-  from: new Date('2026-01-01T06:00:00.000Z'),
-  to: new Date('2026-01-01T18:00:00.000Z'),
-}
+import { describe, expect, it } from 'vitest'
+import {
+  composeOee,
+  type FactorStatus,
+  type MetricComposition,
+  type OeeFactors,
+} from './virtual-work-center.js'
 
 const WC_A = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const WC_B = 'bbbbbbbbbbbbbbbbbbbbbbbb'
 const WC_C = 'cccccccccccccccccccccccc'
-const WC_VIRTUAL = 'dddddddddddddddddddddddd'
-
-function makeAvailability(
-  ratio: number,
-  status: 'ok' | 'no_context' | 'not_calculable' = 'ok',
-): AvailabilityResult {
-  return {
-    status,
-    ratio,
-    jobOrderTimeMs: 1000,
-    oeeEligibleTimeMs: 1000,
-    effectiveRunTimeMs: ratio * 1000,
-    oeeAffectingStopMs: 0,
-    nonEffectiveStopMs: 0,
-  }
-}
-
-function makeProductivity(
-  ratio: number,
-  status: 'ok' | 'no_context' | 'not_calculable' = 'ok',
-): ProductivityResult {
-  return {
-    status,
-    ratio,
-    actualOutput: ratio * 100,
-    effectiveTargetOutput: 100,
-    fullJobTargetOutput: 100,
-    quantityAdjustment: 0,
-    actualOutputWindowMode: 'execution_span',
-    aggregationMode: 'total_ratio',
-    jobOrders: [],
-  }
-}
-
-function makeQuality(
-  ratio: number,
-  status: 'ok' | 'no_context' | 'not_calculable' = 'ok',
-): QualityResult {
-  return {
-    status,
-    ratio,
-    good: ratio * 100,
-    total: 100,
-    oeeAffectingScrap: 0,
-    excludedScrap: 0,
-    totalScrap: 0,
-    diagnostics: [],
-  }
-}
 
 function makeInnerResult(
   avail: number,
   prod: number,
   qual: number,
-  availStatus: 'ok' | 'no_context' | 'not_calculable' = 'ok',
-  prodStatus: 'ok' | 'no_context' | 'not_calculable' = 'ok',
-  qualStatus: 'ok' | 'no_context' | 'not_calculable' = 'ok',
-) {
+  availStatus: FactorStatus = 'ok',
+  prodStatus: FactorStatus = 'ok',
+  qualStatus: FactorStatus = 'ok',
+): OeeFactors {
   return {
-    availability: makeAvailability(avail, availStatus),
-    productivity: makeProductivity(prod, prodStatus),
-    quality: makeQuality(qual, qualStatus),
+    availability: {
+      status: availStatus,
+      ratio: avail,
+      figures: { plannedMs: 1000, runMs: avail * 1000, downtimeMs: 0, excludedStopMs: 0 },
+    },
+    productivity: {
+      status: prodStatus,
+      ratio: prod,
+      figures: { actualOutput: prod * 100, idealOutput: 100, jobs: [] },
+    },
+    quality: {
+      status: qualStatus,
+      ratio: qual,
+      figures: { total: 100, good: qual * 100, oeeScrap: 100 - qual * 100, excludedScrap: 0 },
+    },
   }
 }
 
-describe('calculateVirtualOee', () => {
-  beforeEach(() => {
-    vi.resetAllMocks()
-  })
+const every = (
+  rule: 'primary_work_center' | 'average' | 'weighted',
+  ids: string[],
+): MetricComposition['availability'] => ({
+  rule,
+  contributors: ids.map(workCenterId => ({ workCenterId, weight: null })),
+})
 
-  it('primary_work_center rule returns first contributor values', async () => {
-    vi.mocked(workCenterClient.getById).mockResolvedValue({
-      _id: WC_VIRTUAL,
-      type: 'virtual',
-      metricComposition: {
-        availability: {
-          rule: 'primary_work_center',
-          contributors: [{ workCenterId: WC_A, weight: null }],
-        },
-        productivity: {
-          rule: 'primary_work_center',
-          contributors: [{ workCenterId: WC_A, weight: null }],
-        },
-        quality: {
-          rule: 'primary_work_center',
-          contributors: [{ workCenterId: WC_A, weight: null }],
-        },
-      },
-    } as never)
+describe('composeOee', () => {
+  it('primary_work_center rule returns first contributor values', () => {
+    const composition: MetricComposition = {
+      availability: every('primary_work_center', [WC_A]),
+      productivity: every('primary_work_center', [WC_A]),
+      quality: every('primary_work_center', [WC_A]),
+    }
 
-    const calculateOeeForWc = vi.fn().mockResolvedValue(makeInnerResult(0.9, 0.8, 0.95))
-
-    const result = await calculateVirtualOee(WC_VIRTUAL, RANGE, calculateOeeForWc)
+    const result = composeOee(composition, () => makeInnerResult(0.9, 0.8, 0.95))
 
     expect(result.availability.ratio).toBe(0.9)
     expect(result.productivity.ratio).toBe(0.8)
@@ -118,127 +63,63 @@ describe('calculateVirtualOee', () => {
     expect(result.oee.status).toBe('ok')
   })
 
-  it('average rule computes arithmetic mean, excludes no_context from denominator', async () => {
-    vi.mocked(workCenterClient.getById).mockResolvedValue({
-      _id: WC_VIRTUAL,
-      type: 'virtual',
-      metricComposition: {
-        availability: {
-          rule: 'average',
-          contributors: [
-            { workCenterId: WC_A, weight: null },
-            { workCenterId: WC_B, weight: null },
-            { workCenterId: WC_C, weight: null },
-          ],
-        },
-        productivity: { rule: 'average', contributors: [{ workCenterId: WC_A, weight: null }] },
-        quality: { rule: 'average', contributors: [{ workCenterId: WC_A, weight: null }] },
-      },
-    } as never)
+  it('average rule computes arithmetic mean, excludes no_context from denominator', () => {
+    const composition: MetricComposition = {
+      availability: every('average', [WC_A, WC_B, WC_C]),
+      productivity: every('average', [WC_A]),
+      quality: every('average', [WC_A]),
+    }
 
-    const calculateOeeForWc = vi.fn().mockImplementation(async (wcId: string) => {
+    const result = composeOee(composition, wcId => {
       if (wcId === WC_A) return makeInnerResult(0.8, 0.9, 0.95)
       if (wcId === WC_B) return makeInnerResult(0, 0, 0, 'no_context', 'no_context', 'no_context')
       if (wcId === WC_C) return makeInnerResult(0.6, 0.7, 0.8)
       return makeInnerResult(0, 0, 0)
     })
 
-    const result = await calculateVirtualOee(WC_VIRTUAL, RANGE, calculateOeeForWc)
-
     // WC_B is no_context → excluded from denominator; average of A(0.8) and C(0.6) = 0.7
     expect(result.availability.ratio).toBeCloseTo(0.7)
     expect(result.availability.status).toBe('ok')
   })
 
-  it('average rule bubbles up not_calculable', async () => {
-    vi.mocked(workCenterClient.getById).mockResolvedValue({
-      _id: WC_VIRTUAL,
-      type: 'virtual',
-      metricComposition: {
-        availability: {
-          rule: 'average',
-          contributors: [
-            { workCenterId: WC_A, weight: null },
-            { workCenterId: WC_B, weight: null },
-          ],
-        },
-        productivity: { rule: 'average', contributors: [{ workCenterId: WC_A, weight: null }] },
-        quality: { rule: 'average', contributors: [{ workCenterId: WC_A, weight: null }] },
-      },
-    } as never)
+  it('average rule bubbles up not_calculable', () => {
+    const composition: MetricComposition = {
+      availability: every('average', [WC_A, WC_B]),
+      productivity: every('average', [WC_A]),
+      quality: every('average', [WC_A]),
+    }
 
-    const calculateOeeForWc = vi.fn().mockImplementation(async (wcId: string) => {
+    const result = composeOee(composition, wcId => {
       if (wcId === WC_A) return makeInnerResult(0.8, 0.9, 0.95)
       if (wcId === WC_B)
         return makeInnerResult(0, 0, 0, 'not_calculable', 'not_calculable', 'not_calculable')
       return makeInnerResult(0, 0, 0)
     })
 
-    const result = await calculateVirtualOee(WC_VIRTUAL, RANGE, calculateOeeForWc)
-
     expect(result.availability.status).toBe('not_calculable')
     expect(result.oee.status).toBe('not_calculable')
   })
 
-  it('3-level recursion computes correctly (WC_TOP → WC_MID virtual → WC_LEAF physical)', async () => {
-    const WC_TOP = 'eeeeeeeeeeeeeeeeeeeeeeee'
+  it('3-level recursion computes correctly (WC_TOP → WC_MID virtual → WC_LEAF physical)', () => {
     const WC_MID = 'ffffffffffffffffffffffff'
     const WC_LEAF = 'aaaaaaaaaaaaaaaaaaaaaaab'
+    const top: MetricComposition = {
+      availability: every('primary_work_center', [WC_MID]),
+      productivity: every('primary_work_center', [WC_MID]),
+      quality: every('primary_work_center', [WC_MID]),
+    }
+    const mid: MetricComposition = {
+      availability: every('primary_work_center', [WC_LEAF]),
+      productivity: every('primary_work_center', [WC_LEAF]),
+      quality: every('primary_work_center', [WC_LEAF]),
+    }
 
-    vi.mocked(workCenterClient.getById).mockImplementation(async (wcId: string) => {
-      if (wcId === WC_TOP) {
-        return {
-          _id: WC_TOP,
-          type: 'virtual',
-          metricComposition: {
-            availability: {
-              rule: 'primary_work_center',
-              contributors: [{ workCenterId: WC_MID, weight: null }],
-            },
-            productivity: {
-              rule: 'primary_work_center',
-              contributors: [{ workCenterId: WC_MID, weight: null }],
-            },
-            quality: {
-              rule: 'primary_work_center',
-              contributors: [{ workCenterId: WC_MID, weight: null }],
-            },
-          },
-        } as never
-      }
-      if (wcId === WC_MID) {
-        return {
-          _id: WC_MID,
-          type: 'virtual',
-          metricComposition: {
-            availability: {
-              rule: 'primary_work_center',
-              contributors: [{ workCenterId: WC_LEAF, weight: null }],
-            },
-            productivity: {
-              rule: 'primary_work_center',
-              contributors: [{ workCenterId: WC_LEAF, weight: null }],
-            },
-            quality: {
-              rule: 'primary_work_center',
-              contributors: [{ workCenterId: WC_LEAF, weight: null }],
-            },
-          },
-        } as never
-      }
-      return null
-    })
-
-    const calculateOeeForWc = vi.fn().mockImplementation(async (wcId: string, _r: OeeRange) => {
-      if (wcId === WC_MID) {
-        // WC_MID is virtual — recurse into calculateVirtualOee
-        return calculateVirtualOee(WC_MID, _r, calculateOeeForWc)
-      }
-      if (wcId === WC_LEAF) return makeInnerResult(1.0, 0.9, 0.8)
-      return makeInnerResult(0, 0, 0)
-    })
-
-    const result = await calculateVirtualOee(WC_TOP, RANGE, calculateOeeForWc)
+    const leafOf = (wcId: string) =>
+      wcId === WC_LEAF ? makeInnerResult(1.0, 0.9, 0.8) : makeInnerResult(0, 0, 0)
+    // WC_MID is virtual: its result is its own composition
+    const result = composeOee(top, wcId =>
+      wcId === WC_MID ? composeOee(mid, leafOf) : leafOf(wcId),
+    )
 
     expect(result.availability.ratio).toBeCloseTo(1.0)
     expect(result.productivity.ratio).toBeCloseTo(0.9)
@@ -247,32 +128,63 @@ describe('calculateVirtualOee', () => {
     expect(result.oee.status).toBe('ok')
   })
 
-  it('weighted rule with missing weights treats them as equal weights', async () => {
-    vi.mocked(workCenterClient.getById).mockResolvedValue({
-      _id: WC_VIRTUAL,
-      type: 'virtual',
-      metricComposition: {
-        availability: {
-          rule: 'weighted',
-          contributors: [
-            { workCenterId: WC_A, weight: null },
-            { workCenterId: WC_B, weight: null },
-          ],
-        },
-        productivity: { rule: 'average', contributors: [{ workCenterId: WC_A, weight: null }] },
-        quality: { rule: 'average', contributors: [{ workCenterId: WC_A, weight: null }] },
-      },
-    } as never)
+  it('weighted rule with missing weights treats them as equal weights', () => {
+    const composition: MetricComposition = {
+      availability: every('weighted', [WC_A, WC_B]),
+      productivity: every('average', [WC_A]),
+      quality: every('average', [WC_A]),
+    }
 
-    const calculateOeeForWc = vi.fn().mockImplementation(async (wcId: string) => {
+    const result = composeOee(composition, wcId => {
       if (wcId === WC_A) return makeInnerResult(0.8, 0.9, 0.95)
       if (wcId === WC_B) return makeInnerResult(0.6, 0.7, 0.8)
       return makeInnerResult(0, 0, 0)
     })
 
-    const result = await calculateVirtualOee(WC_VIRTUAL, RANGE, calculateOeeForWc)
-
     // Equal weights: (0.8 + 0.6) / 2 = 0.7
     expect(result.availability.ratio).toBeCloseTo(0.7)
+  })
+
+  it('a virtual work center without a composition is not calculable', () => {
+    const result = composeOee(null, () => makeInnerResult(1, 1, 1))
+
+    expect(result.availability).toEqual({ status: 'not_calculable', ratio: 0, figures: null })
+    expect(result.oee.status).toBe('not_calculable')
+  })
+})
+
+describe('composeOee figures (owner, 2026-11-28)', () => {
+  it('primary_work_center gives the primary contributor figures', () => {
+    const composition: MetricComposition = {
+      availability: every('primary_work_center', [WC_B, WC_A]),
+      productivity: every('primary_work_center', [WC_B, WC_A]),
+      quality: every('primary_work_center', [WC_B, WC_A]),
+    }
+    const results: Record<string, OeeFactors> = {
+      [WC_A]: makeInnerResult(0.8, 0.9, 0.95),
+      [WC_B]: makeInnerResult(0.6, 0.7, 0.75),
+    }
+
+    const result = composeOee(composition, wcId => results[wcId])
+
+    expect(result.availability.figures).toEqual(results[WC_B]?.availability.figures)
+    expect(result.productivity.figures).toEqual(results[WC_B]?.productivity.figures)
+    expect(result.quality.figures).toEqual(results[WC_B]?.quality.figures)
+  })
+
+  it.each(['average', 'weighted'] as const)('%s gives no figures', rule => {
+    const composition: MetricComposition = {
+      availability: every(rule, [WC_A, WC_B]),
+      productivity: every(rule, [WC_A, WC_B]),
+      quality: every(rule, [WC_A, WC_B]),
+    }
+
+    const result = composeOee(composition, wcId =>
+      wcId === WC_A ? makeInnerResult(0.8, 0.9, 0.95) : makeInnerResult(0.6, 0.7, 0.8),
+    )
+
+    expect(result.availability).toMatchObject({ status: 'ok', figures: null })
+    expect(result.productivity).toMatchObject({ status: 'ok', figures: null })
+    expect(result.quality).toMatchObject({ status: 'ok', figures: null })
   })
 })

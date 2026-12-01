@@ -2,9 +2,10 @@ import mongoose from 'mongoose'
 
 // Runs the call with the MongoDB profiler on and returns its result together with the operations
 // it sent to the collection, so a test can check the plan a query used (planSummary,
-// keysExamined, hasSortStage) or which command it ran.
+// keysExamined, hasSortStage) or which command it ran. Several names take the operations on each;
+// an aggregate run on the database is profiled under `$cmd.aggregate`.
 export async function profileOperations<T>(
-  collectionName: string,
+  collectionName: string | string[],
   run: () => Promise<T>,
 ): Promise<{ result: T; operations: mongoose.mongo.Document[] }> {
   const db = mongoose.connection.db as mongoose.mongo.Db
@@ -24,9 +25,10 @@ export async function profileOperations<T>(
     await db.command({ profile: 0 })
   }
 
+  const namespaces = [collectionName].flat().map(name => `${db.databaseName}.${name}`)
   const operations = await db
     .collection('system.profile')
-    .find({ ns: `${db.databaseName}.${collectionName}` })
+    .find({ ns: { $in: namespaces } })
     .toArray()
   return { result, operations }
 }

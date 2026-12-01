@@ -3,6 +3,8 @@ import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import type { JobWindow } from '../../modules/oee/oee.types.js'
 import { logger } from '../logger.js'
+import { countDownstreamCall } from '../request-metrics.js'
+import { deadlineSignal } from './deadlines.js'
 
 export interface ProductStandardTimeline {
   _id: string
@@ -47,9 +49,11 @@ export interface JobOrderRecordsBatchResult {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T | null> {
+  const done = countDownstreamCall('production')
   try {
     const res = await fetch(`${config.INTERNAL_API_PRODUCTION}${path}`, {
       ...init,
+      signal: deadlineSignal('production', init?.signal),
       headers: {
         ...(init?.headers ?? {}),
         'x-trace-id': getTraceId() ?? '',
@@ -78,6 +82,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T | null> {
       error: err instanceof Error ? err.message : err,
     })
     throw new CustomError(503, 'error.production_unreachable')
+  } finally {
+    done()
   }
 }
 
@@ -85,9 +91,13 @@ interface RawJobOrderWindow {
   _id: string
   workCenterId: string
   productId: string
+  uom: string | null
   startTime: string
   endTime: string | null
 }
+
+// A job window with the symbol of its product's unit, null when production cannot find it
+export type UnitJobWindow = JobWindow & { uom: string | null }
 
 // Returns every started job order whose interval overlaps [from, to), oldest first. A running
 // job order ends at `to`.
@@ -123,30 +133,51 @@ interface TimelineResultItem {
   qualityFlags: string[]
 }
 
+// The most items one call of the timelines and records routes accepts
+const ITEMS_BATCH_LIMIT = 500
+// The most work centers one call of the work-center-jobs and job-order-windows batch routes accepts
+const WORK_CENTER_BATCH_LIMIT = 200
+
+function chunked<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = []
+  for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size))
+  return chunks
+}
+
+// `request` answers null for a 404. These routes always answer 200 with an entry per item, so a 404
+// means production has no such route: a failure, not an empty answer
+const unreachable = () => new CustomError(503, 'error.production_unreachable')
+
 export async function findProductStandardTimelinesBatch(
   items: TimelinesBatchItem[],
 ): Promise<Record<string, ProductStandardTimeline[]>> {
   if (items.length === 0) return {}
 
-  const body = {
-    items: items.map(i => ({
-      jobOrderId: i.jobOrderId,
-      workCenterId: i.workCenterId,
-      productId: i.productId,
-      from: i.from.toISOString(),
-      to: i.to.toISOString(),
-    })),
-  }
-
-  const result = await request<{ items: TimelineResultItem[] }>(
-    '/internal/v1/product-standards/timelines:batch',
-    { method: 'POST', body: JSON.stringify(body) },
+  const answers = await Promise.all(
+    chunked(items, ITEMS_BATCH_LIMIT).map(async chunk => {
+      const answer = await request<{ items: TimelineResultItem[] }>(
+        '/internal/v1/product-standards/timelines:batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: chunk.map(i => ({
+              jobOrderId: i.jobOrderId,
+              workCenterId: i.workCenterId,
+              productId: i.productId,
+              from: i.from.toISOString(),
+              to: i.to.toISOString(),
+            })),
+          }),
+        },
+      )
+      if (answer === null) throw unreachable()
+      return answer
+    }),
   )
-  if (!result) return {}
 
   const map: Record<string, ProductStandardTimeline[]> = {}
-  for (const entry of result.items) {
-    map[entry.jobOrderId] = entry.standards
+  for (const result of answers) {
+    for (const entry of result.items) map[entry.jobOrderId] = entry.standards
   }
   return map
 }
@@ -158,29 +189,148 @@ export async function findJobOrderRecordsBatch({
   items: Array<{ jobOrderId: string; from: Date; to: Date }>
   include: Array<'quantity_adjustments' | 'scrap_entries'>
 }): Promise<JobOrderRecordsBatchResult> {
-  const empty: JobOrderRecordsBatchResult = {
+  const merged: JobOrderRecordsBatchResult = {
     quantityAdjustmentsByJobOrderId: {},
     scrapEntriesByJobOrderId: {},
   }
-  if (items.length === 0) return empty
+  if (items.length === 0) return merged
 
-  const body = {
-    items: items.map(i => ({
-      jobOrderId: i.jobOrderId,
-      from: i.from.toISOString(),
-      to: i.to.toISOString(),
-    })),
-    include,
+  const answers = await Promise.all(
+    chunked(items, ITEMS_BATCH_LIMIT).map(async chunk => {
+      const answer = await request<JobOrderRecordsBatchResult>(
+        '/internal/v1/job-order-records:batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: chunk.map(i => ({
+              jobOrderId: i.jobOrderId,
+              from: i.from.toISOString(),
+              to: i.to.toISOString(),
+            })),
+            include,
+          }),
+        },
+      )
+      if (answer === null) throw unreachable()
+      return answer
+    }),
+  )
+
+  for (const result of answers) {
+    Object.assign(merged.quantityAdjustmentsByJobOrderId, result.quantityAdjustmentsByJobOrderId)
+    Object.assign(merged.scrapEntriesByJobOrderId, result.scrapEntriesByJobOrderId)
   }
+  return merged
+}
 
-  const result = await request<JobOrderRecordsBatchResult>('/internal/v1/job-order-records:batch', {
-    method: 'POST',
-    body: JSON.stringify(body),
-  })
-  if (!result) return empty
+export interface RunningJob {
+  jobOrderId: string
+  code: string
+  productId: string
+  productCode: string | null
+  productName: string | null
+  uom: string | null
+  targetQuantity: number
+  plannedStartAt: Date | null
+  dueAt: Date | null
+  startTime: Date
+}
 
-  return {
-    quantityAdjustmentsByJobOrderId: result.quantityAdjustmentsByJobOrderId ?? {},
-    scrapEntriesByJobOrderId: result.scrapEntriesByJobOrderId ?? {},
+export interface WorkCenterJobs {
+  running: RunningJob | null
+  lastEndedAt: Date | null
+}
+
+interface RawWorkCenterJobs {
+  running:
+    | (Omit<RunningJob, 'plannedStartAt' | 'dueAt' | 'startTime'> & {
+        plannedStartAt: string | null
+        dueAt: string | null
+        startTime: string
+      })
+    | null
+  lastEndedAt: string | null
+}
+
+const toDateOrNull = (value: string | null) => (value ? new Date(value) : null)
+
+/**
+ * The running job order and the last end of many work centers. Ids beyond 200 go in further calls
+ * sent in parallel; the answers merge into one record keyed by work center id. One failed call
+ * fails the whole one.
+ */
+export async function findWorkCenterJobs(ids: string[]): Promise<Record<string, WorkCenterJobs>> {
+  const answers = await Promise.all(
+    chunked(ids, WORK_CENTER_BATCH_LIMIT).map(async chunk => {
+      const answer = await request<Record<string, RawWorkCenterJobs>>(
+        '/internal/v1/work-center-jobs:batch',
+        { method: 'POST', body: JSON.stringify({ workCenterIds: chunk }) },
+      )
+      if (answer === null) throw unreachable()
+      return answer
+    }),
+  )
+
+  const merged: Record<string, WorkCenterJobs> = {}
+  for (const answer of answers) {
+    for (const [id, jobs] of Object.entries(answer)) {
+      merged[id] = {
+        running: jobs.running && {
+          ...jobs.running,
+          plannedStartAt: toDateOrNull(jobs.running.plannedStartAt),
+          dueAt: toDateOrNull(jobs.running.dueAt),
+          startTime: new Date(jobs.running.startTime),
+        },
+        lastEndedAt: toDateOrNull(jobs.lastEndedAt),
+      }
+    }
   }
+  return merged
+}
+
+/**
+ * The job order windows of many work centers, each with its own range and with its product's unit.
+ * Items beyond 200 go in further calls sent in parallel; the answers merge into one record keyed by
+ * work center id. A running job order ends at the `to` of its own item. One failed call fails the
+ * whole one.
+ */
+export async function findJobWindowsBatch(
+  items: Array<{ workCenterId: string; from: Date; to: Date }>,
+): Promise<Record<string, UnitJobWindow[]>> {
+  const answers = await Promise.all(
+    chunked(items, WORK_CENTER_BATCH_LIMIT).map(async chunk => {
+      const answer = await request<Record<string, RawJobOrderWindow[]>>(
+        '/internal/v1/job-order-windows:batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: chunk.map(i => ({
+              workCenterId: i.workCenterId,
+              from: i.from.toISOString(),
+              to: i.to.toISOString(),
+            })),
+          }),
+        },
+      )
+      if (answer === null) throw unreachable()
+      return answer
+    }),
+  )
+
+  const endOf = new Map(items.map(i => [i.workCenterId, i.to]))
+  const merged: Record<string, UnitJobWindow[]> = {}
+  for (const answer of answers) {
+    for (const [workCenterId, windows] of Object.entries(answer)) {
+      const rangeEnd = endOf.get(workCenterId)
+      merged[workCenterId] = windows.map(jo => ({
+        jobOrderId: jo._id,
+        workCenterId: jo.workCenterId,
+        productId: jo.productId,
+        uom: jo.uom,
+        start: new Date(jo.startTime),
+        end: jo.endTime ? new Date(jo.endTime) : (rangeEnd as Date),
+      }))
+    }
+  }
+  return merged
 }

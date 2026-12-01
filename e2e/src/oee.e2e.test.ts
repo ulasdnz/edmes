@@ -2,133 +2,16 @@ import { describe, expect, inject, it } from 'vitest'
 import type { ServiceName } from './global-setup.js'
 import { Api, eventually, loginAsAdmin } from './support/api.js'
 import { publishSamples } from './support/plc.js'
-
-type Created = { _id: string }
-type PressLine = Awaited<ReturnType<typeof createPressLine>>
-
-// A count based press: a stroke counter and a run-mode signal bound to its PLC, a shift, the
-// work center and a product, all named after the work center code.
-async function createPressLine(api: Api, code: string) {
-  const deviceKey = code.toLowerCase()
-  const tagType = await api.post<Created>('telemetry', '/api/v1/tag-types', {
-    name: `${code} signals`,
-  })
-  const strokes = await api.post<Created>('telemetry', '/api/v1/tags', {
-    name: `${code} strokes`,
-    tagTypeId: tagType._id,
-    behavior: 'counter',
-    binding: { deviceKey, nodeId: 'strokes' },
-  })
-  const runMode = await api.post<Created>('telemetry', '/api/v1/tags', {
-    name: `${code} run mode`,
-    tagTypeId: tagType._id,
-    behavior: 'binary',
-    binding: { deviceKey, nodeId: 'run' },
-  })
-  const shift = await api.post<Created>('work-center', '/api/v1/shifts', {
-    name: `${code} day`,
-    startHour: 0,
-    startMinute: 0,
-    endHour: 23,
-    endMinute: 59,
-  })
-  const press = await api.post<Created>('work-center', '/api/v1/work-centers', {
-    code,
-    name: code,
-    type: 'physical',
-    productivityMode: 'count_based',
-    tagBindings: { runModeTagId: runMode._id, productionCounterTagId: strokes._id },
-    shiftIds: [shift._id],
-  })
-  const uom = await api.post<Created>('production', '/api/v1/uoms', {
-    code: `${code}-PCS`,
-    name: `${code} piece`,
-    symbol: 'pcs',
-  })
-  const product = await api.post<Created>('production', '/api/v1/products', {
-    code: `${code}-PART`,
-    name: `${code} part`,
-    kind: 'finished',
-    uomId: uom._id,
-  })
-  return { deviceKey, strokes, shift, press, product }
-}
-
-function createStandard(
-  api: Api,
-  line: PressLine,
-  validFrom: Date,
-  idealOutputPerMinute: number,
-  counterMultiplier: number,
-  backdateReason?: string,
-) {
-  return api.post('production', '/api/v1/product-standards', {
-    productId: line.product._id,
-    workCenterId: line.press._id,
-    validFrom: validFrom.toISOString(),
-    idealOutputPerMinute,
-    counterMultiplier,
-    backdateReason,
-  })
-}
-
-async function startJobOrder(api: Api, line: PressLine, code: string, start: Date) {
-  const jobOrder = await api.post<Created>('production', '/api/v1/job-orders', {
-    code,
-    productId: line.product._id,
-    workCenterId: line.press._id,
-    targetQuantity: 1000,
-  })
-  await api.post('production', `/api/v1/job-orders/${jobOrder._id}/start`, {
-    startTime: start.toISOString(),
-  })
-  return jobOrder
-}
-
-// The PLC stroke counter goes up by one every 6 seconds, 10 strokes a minute.
-function publishStrokes(line: PressLine, from: Date, to: Date) {
-  const strokes = (to.getTime() - from.getTime()) / 6000
-  return publishSamples(
-    line.deviceKey,
-    'strokes',
-    Array.from({ length: strokes + 1 }, (_, k) => ({
-      value: 1000 + k,
-      time: new Date(from.getTime() + k * 6000),
-    })),
-  )
-}
-
-function scrap(api: Api, line: PressLine, jobOrder: Created, amount: number, from: Date, to: Date) {
-  return api.post('production', '/api/v1/scrap-entries', {
-    jobOrderId: jobOrder._id,
-    shiftId: line.shift._id,
-    amount,
-    startTime: from.toISOString(),
-    endTime: to.toISOString(),
-  })
-}
-
-// Telemetry ingests MQTT messages asynchronously.
-function strokesIngested(line: PressLine, from: Date, to: Date, total: number) {
-  return eventually(
-    () =>
-      Api.internal().post<{ total: number }>(
-        'telemetry',
-        `/internal/v1/historian/${line.strokes._id}/produced-summary`,
-        { windows: [{ from: from.toISOString(), to: to.toISOString() }] },
-      ),
-    summary => summary.total === total,
-  )
-}
-
-function oeeOf(api: Api, workCenterId: string, from: Date, to: Date) {
-  const query = new URLSearchParams({
-    workCenterId,
-    from: from.toISOString(),
-    to: to.toISOString(),
-  })
-  return api.get('performance', `/api/v1/oee?${query}`)
-}
+import {
+  type Created,
+  createPressLine,
+  createStandard,
+  oeeOf,
+  publishStrokes,
+  scrap,
+  startJobOrder,
+  strokesIngested,
+} from './support/seed-floor.js'
 
 describe('OEE across telemetry, work-center, production and performance', () => {
   // A press stamps 4 parts per stroke and its ideal rate is 40 parts a minute. In one minute the
@@ -184,7 +67,9 @@ describe('OEE across telemetry, work-center, production and performance', () => 
   // but nobody recorded it until the run was over and every stroke counted as 4 parts. A
   // supervisor who may backdate standards dates the 1 part standard back to that minute, with the
   // reason, and OEE follows: 40 + 10 + 10 = 60 parts instead of 120, half of them scrapped.
-  it('lets a supervisor correct a standard after the fact, with a reason', async () => {
+  // GET /oee keeps a pass over a past range for 60 s, so the correction shows within one pass
+  // lifetime.
+  it('lets a supervisor correct a standard after the fact, with a reason, shown within one pass lifetime', async () => {
     const { api } = await loginAsAdmin()
     const start = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 10 * 60_000)
     const minute = (n: number) => new Date(start.getTime() + n * 60_000)
@@ -201,12 +86,17 @@ describe('OEE across telemetry, work-center, production and performance', () => 
     await expect(createStandard(api, line, minute(1), 10, 1)).rejects.toThrow('answered 400')
     await createStandard(api, line, minute(1), 10, 1, 'Three die holes blocked from minute 1')
 
-    expect(await oeeOf(api, line.press._id, start, minute(3))).toMatchObject({
+    const corrected = await eventually(
+      () => oeeOf(api, line.press._id, start, minute(3)),
+      oee => (oee as { quality: { percentage: number } }).quality.percentage !== 75,
+      75_000,
+    )
+    expect(corrected).toMatchObject({
       productivity: { percentage: 100, status: 'ok' },
       quality: { percentage: 50, status: 'ok' },
       oee: { percentage: 50, status: 'ok' },
     })
-  })
+  }, 150_000)
 
   // A loom's ideal speed is 400 picks a minute, at which it weaves 2 m² of carpet a minute. For
   // ten minutes it runs at 300 picks a minute (15 m²) and 3 m² are scrapped.

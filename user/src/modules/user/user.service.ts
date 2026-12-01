@@ -468,6 +468,16 @@ export const addUserWorkCenter = async (
   return (user.workCenterIds ?? []).map(String)
 }
 
+export const findUserNames = async (
+  ids: string[],
+): Promise<Record<string, { name: string; surname: string } | null>> => {
+  const users = await User.find({ _id: { $in: ids } })
+    .select('name surname')
+    .lean()
+  const byId = new Map(users.map(u => [String(u._id), { name: u.name, surname: u.surname }]))
+  return Object.fromEntries(ids.map(id => [id, byId.get(id) ?? null]))
+}
+
 export const getLanguages = (): string[] => {
   return ['tr', 'en']
 }

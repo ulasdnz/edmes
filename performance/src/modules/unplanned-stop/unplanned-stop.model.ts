@@ -40,6 +40,15 @@ unplannedStopSchema.index(
 )
 unplannedStopSchema.index({ workCenterId: 1, startAt: 1, endAt: 1 })
 unplannedStopSchema.index({ reasonId: 1 })
+// The latest end of each work center is the first key of its group: a DISTINCT_SCAN reads one key
+// per work center, however many ended stops it has
+unplannedStopSchema.index(
+  { workCenterId: 1, endAt: -1 },
+  {
+    name: 'workCenterId_1_endAt_-1_ended',
+    partialFilterExpression: { endAt: { $type: 'date' } },
+  },
+)
 // Lists page newest first, within the caller's work centers or across all of them
 unplannedStopSchema.index({ workCenterId: 1, createdAt: -1, _id: -1 })
 unplannedStopSchema.index({ createdAt: -1, _id: -1 })

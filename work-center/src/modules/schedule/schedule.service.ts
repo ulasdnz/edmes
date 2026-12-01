@@ -211,6 +211,14 @@ export type EffectiveScheduleResponse = {
   shifts: IShift[]
 }
 
+// The shift ids a calendar's weekly pattern puts on the weekday of `dateObj` (the plant-local date
+// as a UTC midnight)
+export function weekdayShiftIds(weeklyPattern: unknown, dateObj: Date): string[] {
+  const dayName = DAYS_OF_WEEK[dateObj.getUTCDay()] as DayOfWeek
+  const pattern = weeklyPattern as Record<DayOfWeek, Array<string | { toString(): string }>>
+  return (pattern[dayName] ?? []).map(String)
+}
+
 export async function getEffectiveSchedule(
   workCenterId: string,
   date: string,
@@ -239,12 +247,7 @@ export async function getEffectiveSchedule(
     .select('weeklyPattern')
     .lean()
   if (calendar) {
-    const dayName = DAYS_OF_WEEK[dateObj.getUTCDay()] as DayOfWeek
-    const pattern = calendar.weeklyPattern as unknown as Record<
-      DayOfWeek,
-      Array<string | { toString(): string }>
-    >
-    const ids = (pattern[dayName] ?? []).map(String)
+    const ids = weekdayShiftIds(calendar.weeklyPattern, dateObj)
     const shifts = await hydrateShifts(ids)
     return { source: 'calendar', date, shiftIds: ids, shifts }
   }

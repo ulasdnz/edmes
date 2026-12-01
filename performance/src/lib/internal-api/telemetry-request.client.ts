@@ -2,6 +2,8 @@ import { INTERNAL_TOKEN_HEADER } from '@mes/auth'
 import { CustomError, getTraceId } from '@mes/core'
 import { config } from '../../config/index.js'
 import { logger } from '../logger.js'
+import { countDownstreamCall } from '../request-metrics.js'
+import { deadlineSignal } from './deadlines.js'
 
 export interface RequestOptions {
   // A caller that logs a failure itself, from the cause the error carries, lowers the request's own
@@ -15,16 +17,18 @@ const TAG_NOT_BINARY = 'historian.binary_only'
 export const isTagNotBinary = (err: unknown): boolean =>
   err instanceof CustomError && err.message === TAG_NOT_BINARY
 
-// A caller that must not wait long passes a signal in init, such as AbortSignal.timeout(ms); an
-// aborted request counts as unreachable
+// Every request ends at telemetry's deadline (deadlines.ts); a caller that must not wait that long
+// passes a signal in init, such as AbortSignal.timeout(ms). An aborted request counts as unreachable
 export async function request<T>(
   path: string,
   init?: RequestInit,
   { failureLogLevel = 'warn' }: RequestOptions = {},
 ): Promise<T | null> {
+  const done = countDownstreamCall('telemetry')
   try {
     const res = await fetch(`${config.INTERNAL_API_TELEMETRY}${path}`, {
       ...init,
+      signal: deadlineSignal('telemetry', init?.signal),
       headers: {
         ...(init?.headers ?? {}),
         'x-trace-id': getTraceId() ?? '',
@@ -57,6 +61,8 @@ export async function request<T>(
       error: err instanceof Error ? err.message : err,
     })
     throw unreachable(describeFetchError(err))
+  } finally {
+    done()
   }
 }
 
@@ -67,7 +73,7 @@ async function errorCode(res: Response): Promise<string | undefined> {
 
 // The error's cause says why telemetry could not answer: the HTTP status, the fetch error or the
 // timeout
-function unreachable(cause: string): CustomError {
+export function unreachable(cause: string): CustomError {
   const err = new CustomError(503, 'error.telemetry_unreachable')
   err.cause = cause
   return err

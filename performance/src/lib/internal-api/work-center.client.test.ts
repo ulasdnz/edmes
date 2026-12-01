@@ -21,6 +21,7 @@ vi.mock('../cache.js', () => ({
   cacheDel: vi.fn(),
 }))
 
+import { withRequestMetrics } from '../request-metrics.js'
 import { getById } from './work-center.client.js'
 
 const fetchMock = vi.fn()
@@ -59,5 +60,20 @@ describe('getById', () => {
       statusCode: 503,
       message: 'error.work_center_unreachable',
     })
+  })
+})
+
+describe('request metrics', () => {
+  it('counts every HTTP attempt, also a failed one, under work-center', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { _id: 'a' } }) })
+      .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) })
+
+    const { metrics } = await withRequestMetrics(async () => {
+      await getById('aaaaaaaaaaaaaaaaaaaaaaaa')
+      await getById('aaaaaaaaaaaaaaaaaaaaaaaa').catch(() => undefined)
+    })
+
+    expect(metrics.downstreamCalls).toEqual({ 'work-center': 2 })
   })
 })

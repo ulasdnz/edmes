@@ -47,9 +47,13 @@ export const rollupQuerySchema = rangeQuerySchema.extend({
   fn: z.enum(['avg', 'min', 'max', 'sum', 'count']),
 })
 
-const windowSchema = z
+export const windowSchema = z
   .object({ from: utcDateSchema, to: utcDateSchema })
-  .refine(w => w.to.getTime() > w.from.getTime(), { message: 'validation.range_invalid' })
+  // An instant that failed its own check reaches this refine as the raw string; its error is
+  // already reported, so only two parsed instants are compared
+  .refine(w => !(w.from instanceof Date && w.to instanceof Date) || w.to > w.from, {
+    message: 'validation.range_invalid',
+  })
 
 export const multiWindowSchema = z.object({
   windows: z.array(windowSchema).min(1).max(500),

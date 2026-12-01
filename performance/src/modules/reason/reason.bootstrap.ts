@@ -1,6 +1,7 @@
 import { Types } from 'mongoose'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import { logger } from '../../lib/logger.js'
+import { dropReasonNames } from '../monitoring/reason-names.cache.js'
 import { Reason, type ReasonUsage } from './reason.model.js'
 
 export const MICRO_STOP_CODE = 'MICRO_STOP'
@@ -31,6 +32,7 @@ export async function bootstrapSystemReasons(): Promise<void> {
         createdBy: systemActor,
         updatedBy: null,
       })
+      await dropReasonNames()
     } catch (err: unknown) {
       // Duplicate key — another concurrent insert raced us; re-fetch below.
       if (typeof err !== 'object' || err === null || (err as { code?: number }).code !== 11000) {

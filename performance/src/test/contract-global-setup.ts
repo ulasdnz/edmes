@@ -30,6 +30,7 @@ export async function setup() {
   process.env.INTERNAL_API_WORK_CENTER = 'http://127.0.0.1:19902'
   process.env.INTERNAL_API_PRODUCTION = 'http://127.0.0.1:19903'
   process.env.INTERNAL_API_TELEMETRY = 'http://127.0.0.1:19904'
+  process.env.PLANT_TIMEZONE = 'Europe/Istanbul'
 }
 
 export async function teardown() {

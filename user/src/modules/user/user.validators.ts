@@ -135,6 +135,17 @@ export const userIdParamSchema = z.object({
 
 export const addUserWorkCenterSchema = z.object({ workCenterId: objectIdSchema }).strict()
 
+export const userNamesBatchSchema = z
+  .object({
+    ids: z
+      .array(objectIdSchema)
+      .min(1)
+      .max(500)
+      .refine(ids => new Set(ids).size === ids.length, { message: 'error.duplicate_user_id' }),
+  })
+  .strict()
+
+export type UserNamesBatchInput = z.infer<typeof userNamesBatchSchema>
 export type RegisterInput = z.infer<typeof registerSchema>
 export type LoginInput = z.infer<typeof loginSchema>
 export type UpdateMeInput = z.infer<typeof updateMeSchema>

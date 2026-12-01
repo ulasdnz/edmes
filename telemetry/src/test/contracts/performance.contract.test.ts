@@ -8,6 +8,7 @@ import { Types } from 'mongoose'
 import request from 'supertest'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { initExpress } from '../../core/loaders/express.js'
+import EdgeDevice from '../../modules/edge-device/edge-device.model.js'
 import { ingestValue } from '../../modules/ingestion/ingestion.pipeline.js'
 import Tag from '../../modules/tag/tag.model.js'
 
@@ -150,5 +151,145 @@ describe('GET /internal/v1/historian/:tagId/state-durations (performance run-mod
       hasMore: false,
       nextCursor: null,
     })
+  })
+})
+
+describe('POST /internal/v1/historian/summaries:batch (performance summariesBatch)', () => {
+  const post = (body: object) =>
+    request(app)
+      .post('/internal/v1/historian/summaries:batch')
+      .set({ [INTERNAL_TOKEN_HEADER]: INTERNAL_TOKEN })
+      .send(body)
+
+  it('answers what the client parses: produced, speed, latest, device, null for an unknown tag', async () => {
+    await EdgeDevice.create({
+      name: 'Press gateway',
+      deviceKey: 'press-gw',
+      ipAddress: '10.0.0.7',
+      status: 'online',
+    })
+    const counter = await Tag.create({
+      name: 'Press stroke counter',
+      tagTypeId: new Types.ObjectId(),
+      behavior: 'counter',
+      binding: { deviceKey: 'press-gw' },
+    })
+    for (let stroke = 0; stroke <= 20; stroke++) {
+      await ingestValue(counter, 1000 + stroke, at(0, stroke * 6))
+    }
+    const speed = await Tag.create({
+      name: 'Loom speed',
+      tagTypeId: new Types.ObjectId(),
+      behavior: 'speed',
+    })
+    await ingestValue(speed, 300, at(0))
+    await ingestValue(speed, 400, at(30))
+    const unknownId = new Types.ObjectId().toString()
+
+    const res = await post({
+      items: [
+        {
+          tagId: counter.id,
+          produced: [{ from: at(0).toISOString(), to: at(1).toISOString() }],
+          latest: true,
+          device: true,
+        },
+        {
+          tagId: speed.id,
+          speed: [{ from: at(0).toISOString(), to: at(30).toISOString() }],
+          produced: [{ from: at(0).toISOString(), to: at(30).toISOString() }],
+        },
+        { tagId: unknownId, latest: true },
+      ],
+    })
+
+    expect(res.status, JSON.stringify(res.body.error)).toBe(200)
+    expect(res.body.data).toEqual({
+      [counter.id]: {
+        produced: {
+          windows: [
+            { from: at(0).toISOString(), to: at(1).toISOString(), value: 10, qualityFlags: [] },
+          ],
+          total: 10,
+        },
+        latest: { value: 1020, occurredAt: at(2).toISOString() },
+        device: { status: 'online' },
+      },
+      [speed.id]: { error: { code: 'historian.counter_only' } },
+      [unknownId]: null,
+    })
+
+    const speedRes = await post({
+      items: [
+        { tagId: speed.id, speed: [{ from: at(0).toISOString(), to: at(30).toISOString() }] },
+      ],
+    })
+    expect(speedRes.status, JSON.stringify(speedRes.body.error)).toBe(200)
+    expect(speedRes.body.data[speed.id].speed.windows).toMatchObject([
+      { from: at(0).toISOString(), to: at(30).toISOString(), valueArea: 300 * 30 * 60_000 },
+    ])
+  })
+
+  it('rejects an instant without a trailing Z with 400', async () => {
+    const res = await post({
+      items: [
+        {
+          tagId: new Types.ObjectId().toString(),
+          produced: [{ from: '2026-10-28T06:00:00', to: '2026-10-28T07:00:00Z' }],
+        },
+      ],
+    })
+
+    expect(res.status).toBe(400)
+  })
+
+  // Performance sends up to 200 tags a call, with up to 500 windows of a kind each
+  // (telemetry.client.ts, oee.load.ts). The production chart of 400 work centers alone sends 200
+  // tags with 25 windows each, over 300 kB.
+  it('takes the largest batch its validation allows: 200 tags with 500 produced and 500 speed windows each', async () => {
+    const windows = Array.from({ length: 500 }, (_, i) => ({
+      from: new Date(at(0).getTime() + i * 60_000).toISOString(),
+      to: new Date(at(0).getTime() + (i + 1) * 60_000).toISOString(),
+    }))
+    const items = Array.from({ length: 200 }, () => ({
+      tagId: new Types.ObjectId().toString(),
+      produced: windows,
+      speed: windows,
+      latest: true,
+      device: true,
+    }))
+
+    const res = await post({ items })
+
+    expect(res.status, JSON.stringify(res.body.error)).toBe(200)
+    expect(Object.keys(res.body.data)).toHaveLength(200)
+  })
+
+  it('answers 401 without the internal token', async () => {
+    const res = await request(app)
+      .post('/internal/v1/historian/summaries:batch')
+      .send({ items: [{ tagId: new Types.ObjectId().toString(), latest: true }] })
+
+    expect(res.status).toBe(401)
+  })
+
+  it('is mounted on the internal router only, never on the public /api/v1 router', () => {
+    interface RouterLayer {
+      name: string
+      match(path: string): boolean
+      handle: { stack?: RouterLayer[] }
+      route?: { path: string }
+    }
+    const mounts = (app as unknown as { router: { stack: RouterLayer[] } }).router.stack.filter(
+      layer => layer.name === 'router',
+    )
+    const hasRoute = (layer: RouterLayer): boolean =>
+      layer.route?.path === '/historian/summaries:batch' ||
+      (layer.handle.stack ?? []).some(hasRoute)
+    const mountedOn = (prefix: string) =>
+      mounts.filter(mount => mount.match(prefix) && hasRoute(mount)).length
+
+    expect(mountedOn('/internal/v1')).toBe(1)
+    expect(mountedOn('/api/v1')).toBe(0)
   })
 })

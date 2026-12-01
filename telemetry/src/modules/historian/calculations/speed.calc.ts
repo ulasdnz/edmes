@@ -1,9 +1,4 @@
-import { getHistorianCollection } from '../../ingestion/historian.repository.js'
-
-interface SpeedDoc {
-  occurredAt: Date
-  value: number
-}
+import { aggregateHistorian, getHistorianCollection } from '../../ingestion/historian.repository.js'
 
 export interface SpeedWindowInput {
   from: Date
@@ -28,104 +23,50 @@ export interface SpeedMultiResult {
   }
 }
 
-/**
- * Returns the index of the first doc whose `occurredAt` is `>= t`.
- *
- * Pairs with `upperBoundByTime` to implement per-window `[from, to]` (closed) semantics
- * for time-weighted area-integral calculation. A sample landing exactly on `from` is
- * the integral's starting point and contributes to the area; a sample at exactly `to`
- * is the integral's closing point.
- *
- * Different from counter-calc's `(from, to]` semantics: counter is stateful delta math
- * (a boundary sample serves as baseline, not as a window member); speed is value-area
- * integration where the boundary value is the integration starting condition.
- */
-const lowerBoundByTime = (docs: SpeedDoc[], t: number): number => {
-  let lo = 0
-  let hi = docs.length
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1
-    if (docs[mid].occurredAt.getTime() < t) lo = mid + 1
-    else hi = mid
-  }
-  return lo
+interface SpeedPoint {
+  occurredAt: Date
+  value: number
+  cumArea: number
+  seq: number
 }
 
-/**
- * Returns the index of the first doc whose `occurredAt` is strictly greater than `t`
- * — i.e. one past the last doc with `occurredAt <= t`. Provides the closed right
- * boundary for `[from, to]` per-window semantics.
- */
-const upperBoundByTime = (docs: SpeedDoc[], t: number): number => {
-  let lo = 0
-  let hi = docs.length
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1
-    if (docs[mid].occurredAt.getTime() <= t) lo = mid + 1
-    else hi = mid
-  }
-  return lo
-}
-
-const computeWindow = (
-  from: Date,
-  to: Date,
-  docs: SpeedDoc[],
-  baseline: SpeedDoc | null,
-): SpeedWindowResult => {
-  const points: { time: Date; value: number }[] = []
-
-  if (baseline) {
-    points.push({ time: from, value: baseline.value })
-  } else if (docs.length > 0) {
-    points.push({ time: from, value: 0 })
-  } else {
-    return {
-      from,
-      to,
-      durationMs: 0,
-      timeWeightedAverage: 0,
-      valueArea: 0,
-      sampleCount: 0,
-    }
-  }
-
-  for (const doc of docs) {
-    points.push({ time: doc.occurredAt, value: doc.value })
-  }
-
-  points.push({ time: to, value: points[points.length - 1].value })
-
-  let valueArea = 0
-  for (let i = 0; i < points.length - 1; i++) {
-    const dur = points[i + 1].time.getTime() - points[i].time.getTime()
-    valueArea += points[i].value * dur
-  }
-
-  const durationMs = to.getTime() - from.getTime()
-  const timeWeightedAverage = durationMs > 0 ? valueArea / durationMs : 0
-
-  return { from, to, durationMs, valueArea, timeWeightedAverage, sampleCount: docs.length }
-}
+const emptyWindow = (from: Date, to: Date): SpeedWindowResult => ({
+  from,
+  to,
+  durationMs: 0,
+  timeWeightedAverage: 0,
+  valueArea: 0,
+  sampleCount: 0,
+})
 
 /**
  * Computes time-weighted speed averages across multiple windows in one round trip.
  *
- * Per-window semantics: `[from, to]` (closed). A sample at exactly `from` is the
- * integral's opening value; a sample at exactly `to` is its closing value. The
- * trapezoidal sum yields the area, and the time-weighted average is `area / duration`.
+ * Ingestion stores on every sample the running integral `cumArea` (value x milliseconds from
+ * the tag's first sample) and its place in the chain `seq`. A window `[from, to]` then needs only
+ * the last sample at or before each edge, two index seeks that read one document each, however
+ * long the window is:
  *
- * DB fetch boundaries are deliberately closed on both sides (`{ $gte: overallFrom,
- * $lte: overallTo }`). Excluding the `overallFrom` sample (e.g. switching to `$gt`)
- * would zero out the integral's opening point: the separate baseline query
- * (`$lt: overallFrom`) only finds samples *before* the range, so a sample at exactly
- * `overallFrom` would be lost from both queries and the time-weighted average would
- * collapse to whatever the prior baseline value was, ignoring the value change at the
- * window's opening instant.
+ * - `A(t) = s.cumArea + s.value x (t - s.occurredAt)` for the last sample `s` at or before `t`,
+ *   and 0 where there is none. The window's `valueArea` is `A(to) - A(from)`.
+ * - `sampleCount` is `seq(last <= to) - seq(last < from)`. `seq` counts one per stored sample, so
+ *   when the last sample at or before `from` lies exactly on it, that sample is the one dropped.
+ * - A window with no sample at or before `to` has no speed to report: its duration counts as 0.
+ *
+ * A sample on `from` opens the integral with its own value, one on `to` closes it.
+ *
+ * The seeks of all windows go to MongoDB in one aggregate per tag: `$documents` lists each
+ * distinct edge once (neighbouring windows share edges) and one `$lookup` takes the last sample at
+ * or before it through `let`. An `$expr` comparison of a field with a constant uses the index of
+ * the `from` collection, so each edge is one index seek (the tests check docsExamined). The
+ * pipeline has a fixed number of stages whatever the number of windows, so the 1,000-stage limit
+ * of a pipeline never applies.
+ * A caller that wants the documents the queries returned passes `stats`, which gains their number.
  */
 export const calculateSpeedAvgMulti = async (
   tagId: string,
   windows: SpeedWindowInput[],
+  stats?: { documentsRead: number },
 ): Promise<SpeedMultiResult> => {
   if (windows.length === 0) {
     return { windows: [], total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 } }
@@ -133,31 +74,53 @@ export const calculateSpeedAvgMulti = async (
 
   const collection = getHistorianCollection(tagId)
 
-  const overallFrom = windows.reduce(
-    (min, w) => (w.from.getTime() < min.getTime() ? w.from : min),
-    windows[0].from,
-  )
-  const overallTo = windows.reduce(
-    (max, w) => (w.to.getTime() > max.getTime() ? w.to : max),
-    windows[0].to,
-  )
+  const edges = [...new Set(windows.flatMap(({ from, to }) => [from.getTime(), to.getTime()]))]
+  const reads = await aggregateHistorian<{ t: Date; last: SpeedPoint[] }>([
+    { $documents: edges.map(t => ({ t: new Date(t) })) },
+    {
+      $lookup: {
+        from: collection.collectionName,
+        let: { t: '$t' },
+        pipeline: [
+          { $match: { $expr: { $lte: ['$occurredAt', '$$t'] } } },
+          { $sort: { occurredAt: -1 } },
+          { $limit: 1 },
+          { $project: { _id: 0, occurredAt: 1, value: 1, cumArea: 1, seq: 1 } },
+        ],
+        as: 'last',
+      },
+    },
+  ])
 
-  const baseline = await collection.findOne<SpeedDoc>(
-    { occurredAt: { $lt: overallFrom } },
-    { sort: { occurredAt: -1 } },
-  )
+  const pointAt = new Map<number, SpeedPoint | null>()
+  for (const { t, last } of reads) {
+    pointAt.set(t.getTime(), last[0] ?? null)
+    if (stats) stats.documentsRead += last.length
+  }
+  const lastAtOrBefore = (t: Date) => pointAt.get(t.getTime()) ?? null
 
-  const allDocs = await collection
-    .find<SpeedDoc>({ occurredAt: { $gte: overallFrom, $lte: overallTo } })
-    .sort({ occurredAt: 1 })
-    .toArray()
+  const areaAt = (point: SpeedPoint | null, t: Date) =>
+    point ? point.cumArea + point.value * (t.getTime() - point.occurredAt.getTime()) : 0
 
-  const results: SpeedWindowResult[] = windows.map(w => {
-    const startIdx = lowerBoundByTime(allDocs, w.from.getTime())
-    const endIdx = upperBoundByTime(allDocs, w.to.getTime())
-    const docsInWindow = allDocs.slice(startIdx, endIdx)
-    const windowBaseline = startIdx > 0 ? allDocs[startIdx - 1] : baseline
-    return computeWindow(w.from, w.to, docsInWindow, windowBaseline)
+  const results = windows.map(({ from, to }): SpeedWindowResult => {
+    const atTo = lastAtOrBefore(to)
+    const atFrom = lastAtOrBefore(from)
+    if (!atTo) return emptyWindow(from, to)
+
+    const valueArea = areaAt(atTo, to) - areaAt(atFrom, from)
+    const durationMs = to.getTime() - from.getTime()
+    const seqBeforeFrom = atFrom
+      ? atFrom.seq - (atFrom.occurredAt.getTime() === from.getTime() ? 1 : 0)
+      : 0
+
+    return {
+      from,
+      to,
+      durationMs,
+      valueArea,
+      timeWeightedAverage: durationMs > 0 ? valueArea / durationMs : 0,
+      sampleCount: atTo.seq - seqBeforeFrom,
+    }
   })
 
   const totalDurationMs = results.reduce((s, r) => s + r.durationMs, 0)

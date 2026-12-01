@@ -1,189 +1,342 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { profileOperations, setupMongoDatabase } from '@mes/testing'
+import type mongoose from 'mongoose'
+import { describe, expect, it } from 'vitest'
+import {
+  getHistorianCollection,
+  type HistorianSample,
+  initializeHistorianCollection,
+} from '../../ingestion/historian.repository.js'
+import type { PredecessorEntry } from '../../ingestion/predecessor-cache.js'
+import { buildSample, nextPredecessor } from '../../ingestion/sample-builder.js'
+import { calculateSpeedAvgMulti as calculateOracle } from './__oracle__/speed.oracle.js'
+import { calculateSpeedAvg, calculateSpeedAvgMulti, type SpeedMultiResult } from './speed.calc.js'
 
-const { findOneMock, findMock, findToArrayMock } = vi.hoisted(() => ({
-  findOneMock: vi.fn(),
-  findMock: vi.fn(),
-  findToArrayMock: vi.fn(),
-}))
+setupMongoDatabase()
 
-vi.mock('../../ingestion/historian.repository.js', () => ({
-  getHistorianCollection: vi.fn(() => ({
-    findOne: findOneMock,
-    find: findMock,
-  })),
-}))
+const T0 = Date.UTC(2026, 3, 1)
+const SECOND = 1000
 
-findMock.mockImplementation(() => ({
-  sort: vi.fn(() => ({
-    toArray: findToArrayMock,
-  })),
-}))
+// Deterministic generator, so a failing stream can be rebuilt from its seed
+const seeded = (seed: number) => {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 
-import { calculateSpeedAvg, calculateSpeedAvgMulti } from './speed.calc.js'
+// Builds every sample the way ingestion does, so cumArea and seq are real. A value equal to the
+// one stored before it is dropped, as ingestion drops it as same_value.
+const buildStream = (points: { at: number; value: number }[]): HistorianSample[] => {
+  const samples: HistorianSample[] = []
+  let pred: PredecessorEntry | undefined
+  for (const p of points) {
+    if (pred && p.value === pred.value) continue
+    const occurredAt = new Date(p.at)
+    samples.push(buildSample('speed', p.value, occurredAt, pred))
+    pred = nextPredecessor('speed', p.value, occurredAt, pred)
+  }
+  return samples
+}
 
-const d = (iso: string) => new Date(iso)
+let tagCounter = 0
+const seedTag = async (samples: HistorianSample[]): Promise<string> => {
+  const tagId = `speed_${Date.now()}_${tagCounter++}`
+  await initializeHistorianCollection(tagId)
+  const collection = getHistorianCollection(tagId)
+  for (let i = 0; i < samples.length; i += 10_000) {
+    await collection.insertMany(samples.slice(i, i + 10_000).map(s => ({ ...s })))
+  }
+  return tagId
+}
 
-describe('calculateSpeedAvgMulti', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    findMock.mockImplementation(() => ({
-      sort: vi.fn(() => ({
-        toArray: findToArrayMock,
-      })),
-    }))
+// A speed that changes every few seconds, sometimes stays the same, with gaps of hours between
+const randomStream = (rand: () => number, count: number) => {
+  const points: { at: number; value: number }[] = []
+  let at = T0
+  for (let i = 0; i < count; i++) {
+    at +=
+      rand() < 0.02
+        ? (1 + Math.floor(rand() * 6)) * 3_600_000
+        : (1 + Math.floor(rand() * 60)) * SECOND
+    points.push({ at, value: rand() < 0.1 ? 0 : Math.floor(rand() * 500) / 4 })
+    if (rand() < 0.15) points.push({ at: at + 1, value: points[points.length - 1].value })
+  }
+  return points
+}
+
+const randomWindows = (rand: () => number, points: { at: number }[], count: number) => {
+  const start = points[0].at
+  const end = points[points.length - 1].at
+  const span = end - start
+  return Array.from({ length: count }, () => {
+    const pick = () => {
+      const kind = rand()
+      // a third of the edges fall exactly on a sample, some before the first or after the last
+      if (kind < 0.33) return points[Math.floor(rand() * points.length)].at
+      if (kind < 0.4) return start - Math.floor(rand() * 3_600_000)
+      if (kind < 0.47) return end + Math.floor(rand() * 3_600_000)
+      return start + Math.floor(rand() * span)
+    }
+    const a = pick()
+    const b = pick()
+    return { from: new Date(Math.min(a, b)), to: new Date(Math.max(a, b)) }
+  })
+}
+
+// valueArea within 1e-6 relative, everything else the oracle's own number
+const expectEquivalent = (actual: SpeedMultiResult, expected: SpeedMultiResult, label: string) => {
+  expect(actual.windows.length, label).toBe(expected.windows.length)
+  const close = (a: number, e: number, what: string) =>
+    expect(Math.abs(a - e), `${label} ${what}: ${a} vs ${e}`).toBeLessThanOrEqual(
+      1e-6 * Math.max(Math.abs(e), 1),
+    )
+  actual.windows.forEach((w, i) => {
+    const e = expected.windows[i]
+    const where = `${label} window ${i}`
+    expect(w.from, where).toEqual(e.from)
+    expect(w.to, where).toEqual(e.to)
+    expect(w.durationMs, where).toBe(e.durationMs)
+    expect(w.sampleCount, where).toBe(e.sampleCount)
+    close(w.valueArea, e.valueArea, 'valueArea')
+    close(w.timeWeightedAverage, e.timeWeightedAverage, 'timeWeightedAverage')
+  })
+  expect(actual.total.durationMs, label).toBe(expected.total.durationMs)
+  close(actual.total.valueArea, expected.total.valueArea, 'total valueArea')
+  close(actual.total.timeWeightedAverage, expected.total.timeWeightedAverage, 'total average')
+}
+
+describe('calculateSpeedAvgMulti against the read-every-sample oracle', () => {
+  it('equals the oracle for 20 seeded random streams of 2,000 samples with 30 windows each', async () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const rand = seeded(seed)
+      const points = randomStream(rand, 2000)
+      const tagId = await seedTag(buildStream(points))
+      // The first stream asks only for windows opening before its first sample, so no window
+      // has a sample to start from
+      const windows =
+        seed === 1
+          ? randomWindows(rand, points, 30).map(w => ({
+              from: new Date(Math.min(w.from.getTime(), points[0].at - 1)),
+              to: w.to,
+            }))
+          : randomWindows(rand, points, 30)
+
+      const expected = await calculateOracle(tagId, windows)
+      const actual = await calculateSpeedAvgMulti(tagId, windows)
+
+      expectEquivalent(actual, expected, `seed ${seed}`)
+    }
   })
 
-  it('returns zero totals for empty window list without hitting the DB', async () => {
-    const result = await calculateSpeedAvgMulti('tag-1', [])
-    expect(result).toEqual({
+  it('computes overlapping windows each on their own, as the oracle does', async () => {
+    const points = randomStream(seeded(99), 500)
+    const tagId = await seedTag(buildStream(points))
+    const mid = points[250].at
+    const windows = [
+      { from: new Date(points[10].at), to: new Date(mid) },
+      { from: new Date(points[100].at), to: new Date(points[400].at) },
+      { from: new Date(mid - 600_000), to: new Date(mid + 600_000) },
+      { from: new Date(points[10].at), to: new Date(mid) },
+    ]
+
+    expectEquivalent(
+      await calculateSpeedAvgMulti(tagId, windows),
+      await calculateOracle(tagId, windows),
+      'overlap',
+    )
+  })
+
+  it('returns no windows and a zero total for no windows', async () => {
+    expect(await calculateSpeedAvgMulti('speed_none', [])).toEqual({
       windows: [],
       total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 },
     })
-    expect(findMock).not.toHaveBeenCalled()
-    expect(findOneMock).not.toHaveBeenCalled()
   })
 
-  it('calls find exactly once regardless of window count', async () => {
-    findOneMock.mockResolvedValue({ occurredAt: d('2025-12-31'), value: 50 })
-    findToArrayMock.mockResolvedValue([])
+  it('keeps the result shape: window fields plus a total, and the legacy single-window wrapper', async () => {
+    const tagId = await seedTag(
+      buildStream([
+        { at: T0, value: 10 },
+        { at: T0 + 5 * SECOND, value: 20 },
+      ]),
+    )
+    const window = { from: new Date(T0), to: new Date(T0 + 10 * SECOND) }
 
-    const windows = [
-      { from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') },
-      { from: d('2026-04-01T00:10:00.000Z'), to: d('2026-04-01T00:20:00.000Z') },
-      { from: d('2026-04-01T00:20:00.000Z'), to: d('2026-04-01T00:30:00.000Z') },
-    ]
+    const result = await calculateSpeedAvgMulti(tagId, [window])
+    expect(result).toEqual({
+      windows: [
+        {
+          ...window,
+          durationMs: 10_000,
+          valueArea: 10 * 5000 + 20 * 5000,
+          timeWeightedAverage: 15,
+          sampleCount: 2,
+        },
+      ],
+      total: { durationMs: 10_000, timeWeightedAverage: 15, valueArea: 150_000 },
+    })
+    expect(await calculateSpeedAvg(tagId, window.from, window.to)).toEqual({
+      totalArea: 150,
+      weightedAvg: 15,
+      durationSec: 10,
+    })
+  })
+})
 
-    await calculateSpeedAvgMulti('tag-1', windows)
-    expect(findMock).toHaveBeenCalledTimes(1)
+describe('calculateSpeedAvgMulti against known values', () => {
+  const at = (s: number) => T0 + s * SECOND
+  const window = (from: number, to: number) => ({ from: new Date(at(from)), to: new Date(at(to)) })
+
+  // 10 from second 0, 20 from second 100, 5 from second 300
+  const seedKnown = () =>
+    seedTag(
+      buildStream([
+        { at: at(0), value: 10 },
+        { at: at(100), value: 20 },
+        { at: at(300), value: 5 },
+      ]),
+    )
+
+  it('holds the last value across a window inside a gap, with no sample in it', async () => {
+    const tagId = await seedKnown()
+    const result = await calculateSpeedAvgMulti(tagId, [window(120, 220)])
+    expect(result.windows[0]).toMatchObject({
+      durationMs: 100_000,
+      valueArea: 20 * 100_000,
+      timeWeightedAverage: 20,
+      sampleCount: 0,
+    })
+    expectEquivalent(result, await calculateOracle(tagId, [window(120, 220)]), 'gap')
   })
 
-  it('holds baseline constant across a window with no docs', async () => {
-    findOneMock.mockResolvedValue({ occurredAt: d('2025-12-31'), value: 60 })
-    findToArrayMock.mockResolvedValue([])
+  it('counts nothing before the first sample', async () => {
+    const tagId = await seedKnown()
+    const before = window(-500, -100)
+    const across = window(-50, 50)
 
-    const windows = [{ from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') }]
-    const result = await calculateSpeedAvgMulti('tag-1', windows)
-    const tenMinMs = 10 * 60 * 1000
-    expect(result.windows[0].durationMs).toBe(tenMinMs)
-    expect(result.windows[0].valueArea).toBe(60 * tenMinMs)
-    expect(result.windows[0].timeWeightedAverage).toBe(60)
-    expect(result.windows[0].sampleCount).toBe(0)
-  })
-
-  it('returns zeros when neither baseline nor docs exist', async () => {
-    findOneMock.mockResolvedValue(null)
-    findToArrayMock.mockResolvedValue([])
-
-    const result = await calculateSpeedAvgMulti('tag-1', [
-      { from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') },
-    ])
-    expect(result.windows[0]).toEqual({
-      from: d('2026-04-01T00:00:00.000Z'),
-      to: d('2026-04-01T00:10:00.000Z'),
+    const resultBefore = await calculateSpeedAvgMulti(tagId, [before])
+    expect(resultBefore.windows[0]).toMatchObject({
+      // The oracle reports no duration where no sample exists yet
       durationMs: 0,
       valueArea: 0,
       timeWeightedAverage: 0,
       sampleCount: 0,
     })
-    expect(result.total).toEqual({ durationMs: 0, timeWeightedAverage: 0, valueArea: 0 })
+    const resultAcross = await calculateSpeedAvgMulti(tagId, [across])
+    // the first 50 s have no value yet, the next 50 s run at 10
+    expect(resultAcross.windows[0].valueArea).toBe(10 * 50_000)
+    expect(resultAcross.windows[0].sampleCount).toBe(1)
+    expectEquivalent(resultBefore, await calculateOracle(tagId, [before]), 'before')
+    expectEquivalent(resultAcross, await calculateOracle(tagId, [across]), 'across')
   })
 
-  it('integrates value*time for a mid-window speed change (trapezoid-like)', async () => {
-    findOneMock.mockResolvedValue({ occurredAt: d('2025-12-31'), value: 10 })
-    findToArrayMock.mockResolvedValue([{ occurredAt: d('2026-04-01T00:05:00.000Z'), value: 20 }])
-
-    const result = await calculateSpeedAvgMulti('tag-1', [
-      { from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') },
-    ])
-    const fiveMinMs = 5 * 60 * 1000
-    expect(result.windows[0].valueArea).toBe(10 * fiveMinMs + 20 * fiveMinMs)
-    expect(result.windows[0].durationMs).toBe(2 * fiveMinMs)
-    expect(result.windows[0].timeWeightedAverage).toBe(15)
-    expect(result.windows[0].sampleCount).toBe(1)
+  it('starts exactly on a sample: that sample is the opening value and is counted', async () => {
+    const tagId = await seedKnown()
+    const w = window(100, 200)
+    const result = await calculateSpeedAvgMulti(tagId, [w])
+    expect(result.windows[0]).toMatchObject({
+      valueArea: 20 * 100_000,
+      timeWeightedAverage: 20,
+      sampleCount: 1,
+    })
+    expectEquivalent(result, await calculateOracle(tagId, [w]), 'start on sample')
   })
 
-  it('total.durationMs is the sum of per-window durations (overlaps are as-provided)', async () => {
-    findOneMock.mockResolvedValue({ occurredAt: d('2025-12-31'), value: 10 })
-    findToArrayMock.mockResolvedValue([])
-
-    const windows = [
-      { from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') },
-      { from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') },
-    ]
-    const result = await calculateSpeedAvgMulti('tag-1', windows)
-    expect(result.total.durationMs).toBe(20 * 60 * 1000)
-    expect(result.total.valueArea).toBe(10 * 20 * 60 * 1000)
-    expect(result.total.timeWeightedAverage).toBe(10)
+  it('ends exactly on a sample: that sample is counted and adds no area', async () => {
+    const tagId = await seedKnown()
+    const w = window(50, 300)
+    const result = await calculateSpeedAvgMulti(tagId, [w])
+    expect(result.windows[0]).toMatchObject({
+      valueArea: 10 * 50_000 + 20 * 200_000,
+      sampleCount: 2,
+    })
+    expectEquivalent(result, await calculateOracle(tagId, [w]), 'end on sample')
   })
 
-  it('single-window wrapper preserves legacy { totalArea, weightedAvg, durationSec } output', async () => {
-    findOneMock.mockResolvedValue({ occurredAt: d('2025-12-31'), value: 10 })
-    findToArrayMock.mockResolvedValue([{ occurredAt: d('2026-04-01T00:05:00.000Z'), value: 20 }])
-
-    const from = d('2026-04-01T00:00:00.000Z')
-    const to = d('2026-04-01T00:10:00.000Z')
-    const legacy = await calculateSpeedAvg('tag-1', from, to)
-
-    expect(legacy.durationSec).toBe(600)
-    expect(legacy.weightedAvg).toBe(15)
-    expect(legacy.totalArea).toBe(15 * 600)
+  it('spans the first sample to the last and beyond it', async () => {
+    const tagId = await seedKnown()
+    const w = window(0, 400)
+    const result = await calculateSpeedAvgMulti(tagId, [w])
+    expect(result.windows[0]).toMatchObject({
+      valueArea: 10 * 100_000 + 20 * 200_000 + 5 * 100_000,
+      sampleCount: 3,
+    })
+    expectEquivalent(result, await calculateOracle(tagId, [w]), 'whole')
   })
 
-  it('uses in-memory predecessor as baseline for later windows (no extra DB calls)', async () => {
-    findOneMock.mockResolvedValue(null)
-    findToArrayMock.mockResolvedValue([
-      { occurredAt: d('2026-04-01T00:02:00.000Z'), value: 5 },
-      { occurredAt: d('2026-04-01T00:12:00.000Z'), value: 25 },
-    ])
-
-    const windows = [
-      { from: d('2026-04-01T00:00:00.000Z'), to: d('2026-04-01T00:10:00.000Z') },
-      { from: d('2026-04-01T00:10:00.000Z'), to: d('2026-04-01T00:20:00.000Z') },
-    ]
-    const result = await calculateSpeedAvgMulti('tag-1', windows)
-
-    // Window 2 baseline should come from allDocs[0] = value 5 (last doc before 00:10).
-    // Points: (00:10, 5), (00:12, 25), (00:20, 25) → area = 5*2min + 25*8min
-    const minMs = 60 * 1000
-    expect(result.windows[1].valueArea).toBe(5 * 2 * minMs + 25 * 8 * minMs)
-    expect(findMock).toHaveBeenCalledTimes(1)
+  it('holds the value across the samples a same_value drop left out', async () => {
+    // 10 at 0 s, 10 again at 50 s (dropped), 30 at 100 s
+    const tagId = await seedTag(
+      buildStream([
+        { at: at(0), value: 10 },
+        { at: at(50), value: 10 },
+        { at: at(100), value: 30 },
+      ]),
+    )
+    const w = window(25, 150)
+    const result = await calculateSpeedAvgMulti(tagId, [w])
+    expect(result.windows[0]).toMatchObject({
+      valueArea: 10 * 75_000 + 30 * 50_000,
+      sampleCount: 1,
+    })
+    expectEquivalent(result, await calculateOracle(tagId, [w]), 'same_value')
   })
 
-  it('uses closed [$gte, $lte] DB filter — deliberately not half-open', async () => {
-    findOneMock.mockResolvedValue(null)
-    findToArrayMock.mockResolvedValue([])
-    const from = d('2026-04-01T10:00:00.000Z')
-    const to = d('2026-04-01T10:10:00.000Z')
-
-    await calculateSpeedAvgMulti('tag-1', [{ from, to }])
-
-    // Closed boundaries are required so a sample at exactly `from` can be the integral's
-    // opening value. Switching to $gt would lose that sample and zero out the value
-    // change at the window's opening instant.
-    expect(findMock).toHaveBeenCalledWith({
-      occurredAt: { $gte: from, $lte: to },
+  it('answers zeros for a tag with no samples', async () => {
+    const tagId = await seedTag([])
+    const result = await calculateSpeedAvgMulti(tagId, [window(0, 100)])
+    expect(result.windows[0]).toMatchObject({
+      durationMs: 0,
+      valueArea: 0,
+      timeWeightedAverage: 0,
+      sampleCount: 0,
     })
   })
+})
 
-  it('sample at exactly from is the opening of the area integral', async () => {
-    const from = d('2026-04-01T10:00:00.000Z')
-    const to = d('2026-04-01T10:10:00.000Z') // 10-minute window
+// 100,000 samples a second apart: what a window costs must not grow with them
+const costStream = () =>
+  Array.from({ length: 100_000 }, (_, i) => ({ at: T0 + i * SECOND, value: 300 + (i % 50) }))
 
-    // External baseline (older sample) value = 50.
-    findOneMock.mockResolvedValue({ occurredAt: d('2026-04-01T09:00:00.000Z'), value: 50 })
-    // Sample at exactly `from` raises value to 100 immediately; constant until `to`.
-    findToArrayMock.mockResolvedValue([
-      { occurredAt: from, value: 100 },
-      { occurredAt: to, value: 100 },
-    ])
+// The aggregate that reads a tag's windows is profiled under the database, not under the collection
+const AGGREGATE = '$cmd.aggregate'
 
-    const result = await calculateSpeedAvgMulti('tag-1', [{ from, to }])
+const docsExamined = (operations: mongoose.mongo.Document[]) =>
+  operations.reduce((sum, op) => sum + (op.docsExamined ?? 0), 0)
 
-    // With the boundary sample, the trapezoid is value 100 across the full window.
-    // Without it, the integral would carry baseline value 50 across the window — the
-    // time-weighted average would collapse to 50 instead of 100.
-    const minMs = 60 * 1000
-    expect(result.windows[0].timeWeightedAverage).toBe(100)
-    expect(result.windows[0].valueArea).toBe(100 * 10 * minMs)
+describe('calculateSpeedAvgMulti cost', () => {
+  it('reads at most 4 documents for a window of a minute, a day and the whole range of 100,000 samples', async () => {
+    const points = costStream()
+    const tagId = await seedTag(buildStream(points))
+    const windows = {
+      minute: { from: new Date(points[60_000].at), to: new Date(points[60_060].at) },
+      day: { from: new Date(points[5_000].at), to: new Date(points[91_400].at) },
+      whole: { from: new Date(T0 - SECOND), to: new Date(points[99_999].at) },
+    }
+
+    for (const [name_, w] of Object.entries(windows)) {
+      const run = await profileOperations(AGGREGATE, () => calculateSpeedAvgMulti(tagId, [w]))
+      expect(run.operations, name_).toHaveLength(1)
+      expect(docsExamined(run.operations), name_).toBeLessThanOrEqual(4)
+      expectEquivalent(run.result, await calculateOracle(tagId, [w]), name_)
+    }
+  })
+
+  it('reads at most 4 documents per window when several windows are asked at once', async () => {
+    const points = costStream()
+    const tagId = await seedTag(buildStream(points))
+    const windows = Array.from({ length: 10 }, (_, i) => ({
+      from: new Date(points[i * 9_000].at + 500),
+      to: new Date(points[i * 9_000 + 8_000].at + 500),
+    }))
+
+    const run = await profileOperations(AGGREGATE, () => calculateSpeedAvgMulti(tagId, windows))
+    // One command for all the windows, each edge one index seek
+    expect(run.operations).toHaveLength(1)
+    expect(docsExamined(run.operations)).toBeLessThanOrEqual(4 * windows.length)
   })
 })

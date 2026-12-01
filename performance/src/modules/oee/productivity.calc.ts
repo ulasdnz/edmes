@@ -79,7 +79,7 @@ export function splitAtBoundaries(
 }
 
 // The actual output windows for a job order given the mode.
-function actualOutputWindowsForJo(
+export function actualOutputWindowsForJo(
   jo: JobWindow,
   productionRunWindows: OeeRange[],
   mode: 'execution_span' | 'net_run_segments',

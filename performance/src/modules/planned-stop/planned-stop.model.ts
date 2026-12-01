@@ -54,6 +54,15 @@ plannedStopSchema.index(
   },
 )
 plannedStopSchema.index({ reasonId: 1 })
+// The latest end of each work center is the first key of its group: a DISTINCT_SCAN reads one key
+// per work center, however many ended stops it has. Stops planned for the future are not in it.
+plannedStopSchema.index(
+  { workCenterId: 1, actualEndAt: -1 },
+  {
+    name: 'workCenterId_1_actualEndAt_-1_ended',
+    partialFilterExpression: { actualEndAt: { $type: 'date' } },
+  },
+)
 // Lists page newest first, within the caller's work centers or across all of them
 plannedStopSchema.index({ workCenterId: 1, createdAt: -1, _id: -1 })
 plannedStopSchema.index({ createdAt: -1, _id: -1 })

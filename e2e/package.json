@@ -7,11 +7,14 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test:e2e": "vitest run",
-    "test:capacity": "vitest run --config vitest.capacity.config.ts"
+    "test:capacity": "vitest run --config vitest.capacity.config.ts",
+    "test:measure": "vitest run --config vitest.measure.config.ts",
+    "test:concurrent": "vitest run --config vitest.concurrent.config.ts"
   },
   "devDependencies": {
     "@mes/testing": "workspace:*",
     "@types/node": "^26.6.5",
+    "mongodb": "7.7.0",
     "mqtt": "^5.12.1",
     "testcontainers": "^11.14.0",
     "typescript": "^5.9.3",

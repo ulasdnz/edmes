@@ -67,6 +67,11 @@ image's digest when it loads, so the digest-pinned infrastructure images are fou
 - To change the MQTT passwords, edit them in `.env` and run `install.sh` again. The broker and
   telemetry restart with the new ones; update the devices with `MQTT_PASSWORD` as well.
 - A new `JWT_SECRET` signs everyone out.
+- `PLANT_TIMEZONE` is the plant's clock, an IANA name such as `Europe/Istanbul` (the default when
+  `.env` does not set it). Shifts, plant days, the Overview's ranges and the chart's steps follow
+  it. Compose gives the one value to user, work-center and performance; they must agree, so set it
+  in `.env` only, never per service. For `pnpm dev`, `performance/.env` must hold the same value as
+  `work-center/.env` (and `user/.env`).
 
 ## Publishing a version
 

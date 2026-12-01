@@ -48,6 +48,21 @@ const envSchema = z
       .trim()
       .min(1, 'INTERNAL_API_TELEMETRY must be provided')
       .pipe(z.url()),
+    PLANT_TIMEZONE: z
+      .string()
+      .trim()
+      .min(1, 'PLANT_TIMEZONE must be provided')
+      .refine(
+        val => {
+          try {
+            new Intl.DateTimeFormat('en-US', { timeZone: val })
+            return true
+          } catch {
+            return false
+          }
+        },
+        { message: 'PLANT_TIMEZONE must be a valid IANA timezone (e.g. Europe/Istanbul)' },
+      ),
   })
   .transform(data => ({
     ...data,

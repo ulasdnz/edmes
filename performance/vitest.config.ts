@@ -8,6 +8,10 @@ export default defineConfig({
     hookTimeout: 120000,
     globalSetup: ['@mes/testing/mongo-server'],
     setupFiles: ['./src/test/setup.ts'],
+    // The MongoDB and the Redis containers the files start share the host's CPUs with the workers.
+    // A worker per CPU keeps the host saturated for the whole run, and every round trip to them
+    // takes ten to twenty times as long, so half the CPUs go to the workers.
+    maxWorkers: '50%',
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
@@ -24,6 +28,7 @@ export default defineConfig({
       INTERNAL_API_WORK_CENTER: 'http://localhost:3001',
       INTERNAL_API_PRODUCTION: 'http://localhost:3002',
       INTERNAL_API_TELEMETRY: 'http://localhost:3001',
+      PLANT_TIMEZONE: 'Europe/Istanbul',
     },
   },
 })

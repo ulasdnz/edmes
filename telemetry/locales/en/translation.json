@@ -25,6 +25,7 @@
     "command_unsupported": "The bound edge node does not support write commands."
   },
   "validation": {
-    "datetime_utc_z_required": "Datetime must be a valid ISO 8601 UTC instant ending with Z"
+    "datetime_utc_z_required": "Datetime must be a valid ISO 8601 UTC instant ending with Z",
+    "duplicate_tag_id": "Each tagId may appear only once"
   }
 }

@@ -57,7 +57,7 @@ export const calculateStateDurations = async (
 
   const baseline = await collection.findOne<BinaryDoc>(
     { occurredAt: { $lt: effectiveFrom } },
-    { sort: { occurredAt: -1, _id: -1 } },
+    { sort: { occurredAt: -1 } },
   )
 
   let findCursor = collection

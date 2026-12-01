@@ -25,12 +25,58 @@ type StubHandlers = {
   getJobOrderRecordsBatch?: (body: unknown) => unknown
   getProducedSummary?: (tagId: string, body: SummaryBody) => unknown
   getSpeedSummary?: (tagId: string, body: SummaryBody) => unknown
+  // Answers `summaries:batch` with one entry per tagId: a summary, `null` for an unknown tag, or
+  // `{ error: { code } }` for an item whose request does not fit its tag
+  getSummariesBatch?: (body: { items: Array<{ tagId: string }> }) => unknown
 }
 
 let handlers: StubHandlers = {}
+// Every request the telemetry stub received since the last resetHandlers
+let telemetryRequests = 0
+
+type BatchItem = {
+  tagId: string
+  produced?: SummaryBody['windows']
+  speed?: SummaryBody['windows']
+}
+
+// Answers `summaries:batch` the way the per-tag routes were answered: each item's produced and
+// speed windows go to the same handlers, and no handler means nothing counted in any window
+async function summariesFromHandlers(items: BatchItem[]) {
+  const answers = await Promise.all(
+    items.map(async item => {
+      const answer: Record<string, unknown> = {}
+      if (item.produced) {
+        answer.produced = handlers.getProducedSummary
+          ? await handlers.getProducedSummary(item.tagId, { windows: item.produced })
+          : {
+              windows: item.produced.map(w => ({ ...w, value: 0, qualityFlags: [] })),
+              total: 0,
+            }
+      }
+      if (item.speed) {
+        answer.speed = handlers.getSpeedSummary
+          ? await handlers.getSpeedSummary(item.tagId, { windows: item.speed })
+          : {
+              windows: item.speed.map(w => ({
+                ...w,
+                durationMs: 0,
+                timeWeightedAverage: 0,
+                valueArea: 0,
+                sampleCount: 0,
+              })),
+              total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 },
+            }
+      }
+      return [item.tagId, answer] as const
+    }),
+  )
+  return Object.fromEntries(answers)
+}
 
 function makeStubServers() {
   const wcApp = express()
+  wcApp.use(express.json())
   wcApp.get('/internal/v1/work-centers/:id', (req, res) => {
     const fn = handlers.getWorkCenter
     if (fn) {
@@ -39,6 +85,12 @@ function makeStubServers() {
       return res.json({ data })
     }
     res.status(404).json({ error: { code: 'not_found', message: 'not found' } })
+  })
+  // The same snapshots as the single route, null for an unknown id
+  wcApp.post('/internal/v1/work-centers:batch', (req, res) => {
+    const fn = handlers.getWorkCenter
+    const ids = (req.body as { ids: string[] }).ids
+    res.json({ data: Object.fromEntries(ids.map(id => [id, fn?.(id) || null])) })
   })
 
   const prodApp = express()
@@ -49,6 +101,18 @@ function makeStubServers() {
     if (fn) return res.json({ data: fn(params) })
     res.json({ data: [] })
   })
+  // Each item answered by the single route's handler with the item's own query
+  prodApp.post('/internal/v1/job-order-windows:batch', (req, res) => {
+    const fn = handlers.getJobOrders
+    const items = (req.body as { items: Array<{ workCenterId: string; from: string; to: string }> })
+      .items
+    res.json({
+      data: Object.fromEntries(
+        items.map(item => [item.workCenterId, fn ? fn(new URLSearchParams(item)) : []]),
+      ),
+    })
+  })
+  prodApp.post('/internal/v1/work-center-jobs:batch', (_req, res) => res.json({ data: {} }))
   prodApp.post('/internal/v1/product-standards/timelines:batch', (req, res) => {
     const fn = handlers.getProductStandardsBatch
     if (fn) return res.json({ data: fn(req.body) })
@@ -64,6 +128,10 @@ function makeStubServers() {
 
   const telemApp = express()
   telemApp.use(express.json())
+  telemApp.use((_req, _res, next) => {
+    telemetryRequests++
+    next()
+  })
   telemApp.post('/internal/v1/historian/:tagId/produced-summary', async (req, res) => {
     const fn = handlers.getProducedSummary
     if (fn) return res.json({ data: await fn(req.params.tagId, req.body) })
@@ -75,6 +143,11 @@ function makeStubServers() {
     res.json({
       data: { windows: [], total: { durationMs: 0, timeWeightedAverage: 0, valueArea: 0 } },
     })
+  })
+  telemApp.post('/internal/v1/historian/summaries:batch', async (req, res) => {
+    const fn = handlers.getSummariesBatch
+    if (fn) return res.json({ data: fn(req.body) })
+    res.json({ data: await summariesFromHandlers((req.body as { items: BatchItem[] }).items) })
   })
   telemApp.get('/internal/v1/historian/:tagId/latest', (_req, res) => {
     res.status(404).json({})
@@ -116,6 +189,7 @@ afterAll(async () => {
 
 function resetHandlers(override: StubHandlers = {}) {
   handlers = { ...override }
+  telemetryRequests = 0
 }
 
 // ── Shared test fixtures ───────────────────────────────────────────────────────
@@ -153,7 +227,7 @@ function loomWc(id = WC_ID) {
 }
 
 function joRecord(id = JO_ID, startTime = FROM.toISOString(), endTime: string | null = null) {
-  return { _id: id, workCenterId: WC_ID, productId: PROD_ID, startTime, endTime }
+  return { _id: id, workCenterId: WC_ID, productId: PROD_ID, uom: 'pcs', startTime, endTime }
 }
 
 function standardTimeline(
@@ -572,6 +646,34 @@ describe('Scenario 7: empty range — no job orders → no_context', () => {
     expect(result.productivity.status).toBe('no_context')
     expect(result.quality.status).toBe('no_context')
     expect(result.oee.status).toBe('no_context')
+  })
+
+  // With no job order there is nothing to measure, so telemetry is not asked at all
+  it('answers no_context for a speed-based work center without asking telemetry, also while it is down', async () => {
+    const down = () => {
+      throw new Error('service is down')
+    }
+    resetHandlers({
+      getWorkCenter: () => loomWc(),
+      getJobOrders: () => [],
+      getSummariesBatch: down,
+      getSpeedSummary: down,
+    })
+
+    const result = await calculate({
+      workCenterId: WC_ID,
+      from: FROM,
+      to: TO,
+      userId: SYSTEM_IDENTITY,
+    })
+
+    expect(result).toMatchObject({
+      availability: { status: 'no_context' },
+      productivity: { status: 'no_context' },
+      quality: { status: 'no_context' },
+      oee: { status: 'no_context' },
+    })
+    expect(telemetryRequests).toBe(0)
   })
 })
 

@@ -10,8 +10,11 @@ import { config } from '../../config/index.js'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
 import { sharedCacheWrapDedup } from '../../lib/cache.js'
 import { httpLoggerMiddleware, logger, morganMiddleware } from '../../lib/logger.js'
-import { generateOpenApiDocument } from '../../lib/openapi/setup.js'
+import { openApiDocument } from '../../lib/openapi/document.js'
 import { redisClient } from '../../lib/redis.js'
+import monitoringPlantRoutes from '../../modules/monitoring/plant.routes.js'
+import monitoringProductionRoutes from '../../modules/monitoring/production.routes.js'
+import monitoringWorkCenterRoutes from '../../modules/monitoring/work-centers.routes.js'
 import oeeRoutes from '../../modules/oee/oee.routes.js'
 import plannedStopRoutes from '../../modules/planned-stop/planned-stop.routes.js'
 import plannedStopScheduleRoutes from '../../modules/planned-stop-schedule/planned-stop-schedule.routes.js'
@@ -58,17 +61,14 @@ export const initExpress = async () => {
   app.disable('etag')
 
   // ─── API Documentation ──────────────────────────────────────────────────────
-  const combinedPaths = {}
-  const openApiSpec = generateOpenApiDocument(combinedPaths)
-
   app.get('/docs.json', (_req: Request, res: Response) => {
-    res.json(openApiSpec)
+    res.json(openApiDocument)
   })
 
   if (config.NODE_ENV !== 'production') {
     try {
       const { default: swaggerUi } = await import('swagger-ui-express')
-      app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec))
+      app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiDocument))
     } catch (_error) {
       logger.debug('Swagger UI not available — swagger-ui-express is not installed', {
         event: 'server.swagger.unavailable',
@@ -88,6 +88,9 @@ export const initExpress = async () => {
   apiRouter.use(authenticate as express.RequestHandler)
   mountSharedRoutes(apiRouter)
   apiRouter.use(oeeRoutes)
+  apiRouter.use(monitoringWorkCenterRoutes)
+  apiRouter.use(monitoringProductionRoutes)
+  apiRouter.use(monitoringPlantRoutes)
 
   app.use('/api/v1', apiRouter)
 

@@ -1,3 +1,4 @@
+import { INTERNAL_TOKEN_HEADER } from '@mes/auth'
 import { APPLICATION_PRIVILEGES, PRIVILEGES, VALID_PRIVILEGE_CODES } from '@mes/privileges'
 import type { Express, NextFunction, Request, Response } from 'express'
 import jwt from 'jsonwebtoken'
@@ -585,6 +586,100 @@ describe('User Routes Integration', () => {
     })
   })
 
+  describe('POST /internal/v1/users/names:batch', () => {
+    const url = '/internal/v1/users/names:batch'
+    const post = (body: unknown) =>
+      request(app)
+        .post(url)
+        .set(INTERNAL_TOKEN_HEADER, config.INTERNAL_API_TOKEN)
+        .send(body as object)
+    const idOf = (n: number) => n.toString(16).padStart(24, '0')
+
+    async function createNamed(suffix: string, name: string, surname: string) {
+      return User.create({
+        username: `names${suffix}`,
+        email: `names${suffix}@example.com`,
+        password: 'Password123!',
+        name,
+        surname,
+        gender: 'female',
+        birthDate: '1990-01-01',
+      })
+    }
+
+    // scenario: POST /internal/v1/users/names:batch / happy path / two users and an unknown id
+    it('answers the name and surname of known ids and null for an unknown one, and nothing else', async () => {
+      const ada = await createNamed('ada', 'Ada', 'Lovelace')
+      const grace = await createNamed('grace', 'Grace', 'Hopper')
+      const unknown = idOf(1)
+
+      const res = await post({ ids: [ada._id.toString(), grace._id.toString(), unknown] })
+
+      expect(res.status).toBe(200)
+      expect(res.body).toEqual({
+        data: {
+          [ada._id.toString()]: { name: 'Ada', surname: 'Lovelace' },
+          [grace._id.toString()]: { name: 'Grace', surname: 'Hopper' },
+          [unknown]: null,
+        },
+      })
+      // scenario: / authorization / each entry has name and surname only
+      expect(Object.keys(res.body.data[ada._id.toString()]).sort()).toEqual(['name', 'surname'])
+    })
+
+    // scenario: / constraints / 501 ids → 400; 0 ids → 400
+    it('rejects 501 ids, 0 ids, duplicate ids, a malformed id and extra fields with 400', async () => {
+      const ids501 = Array.from({ length: 501 }, (_, i) => idOf(i + 1))
+      expect((await post({ ids: ids501 })).status).toBe(400)
+      expect((await post({ ids: [] })).status).toBe(400)
+      expect((await post({ ids: [idOf(1), idOf(1)] })).status).toBe(400)
+      expect((await post({ ids: ['not-an-id'] })).status).toBe(400)
+      expect((await post({ ids: [idOf(1)], extra: true })).status).toBe(400)
+    })
+
+    // scenario: / boundaries / 500 ids → valid
+    it('accepts exactly 500 ids', async () => {
+      const ids = Array.from({ length: 500 }, (_, i) => idOf(i + 1))
+      const user = await createNamed('boundary', 'Bo', 'Undary')
+      ids[499] = user._id.toString()
+
+      const res = await post({ ids })
+
+      expect(res.status).toBe(200)
+      expect(Object.keys(res.body.data)).toHaveLength(500)
+      expect(res.body.data[user._id.toString()]).toEqual({ name: 'Bo', surname: 'Undary' })
+    })
+
+    it('answers 401 without the internal token', async () => {
+      const res = await request(app)
+        .post(url)
+        .send({ ids: [idOf(1)] })
+      expect(res.status).toBe(401)
+    })
+
+    // scenario: / authorization / the route exists only on the internal router
+    it('is not served on the public /api/v1 router, even to an authenticated caller', async () => {
+      const token = jwt.sign({ id: idOf(2) }, config.JWT_SECRET)
+      vi.spyOn(globalThis, 'fetch').mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data: { id: idOf(2), roles: [], permissions: ['*'], workCenterIds: [] },
+            }),
+            { status: 200 },
+          ),
+      )
+
+      const res = await request(app)
+        .post('/api/v1/users/names:batch')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ ids: [idOf(1)] })
+      vi.restoreAllMocks()
+
+      expect(res.status).toBe(404)
+    })
+  })
+
   it('has the two application privileges and no screen privileges', () => {
     expect(VALID_PRIVILEGE_CODES.has('accessWebApp')).toBe(true)
     expect(VALID_PRIVILEGE_CODES.has('accessOperatorPanel')).toBe(true)
@@ -602,5 +697,18 @@ describe('User Routes Integration', () => {
   // scenario: Privileges.applicationCodes / constraints / order of PRIVILEGES
   it('lists the two application privileges first', () => {
     expect(PRIVILEGES.slice(0, 2)).toEqual([...APPLICATION_PRIVILEGES])
+  })
+
+  // scenario: readPlantMetrics privilege / happy path
+  it('has readPlantMetrics with the text Read Plant Metrics', () => {
+    expect(PRIVILEGES).toContainEqual({ code: 'readPlantMetrics', text: 'Read Plant Metrics' })
+  })
+
+  // scenario: readPlantMetrics privilege / constraints
+  it('keeps every code unique, readPlantMetrics a camelCase verb and entity', () => {
+    const codes = PRIVILEGES.map(p => p.code)
+    expect(new Set(codes).size).toBe(codes.length)
+    expect(codes.filter(code => code === 'readPlantMetrics')).toHaveLength(1)
+    expect('readPlantMetrics').toMatch(/^read(?:[A-Z][a-z]+)+$/)
   })
 })

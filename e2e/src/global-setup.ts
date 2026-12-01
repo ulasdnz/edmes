@@ -14,7 +14,9 @@ import type { TestProject } from 'vitest/node'
 // Starts MongoDB, Redis and an MQTT broker in containers and the built services as plain Node
 // processes, the way they run in production. Tests reach the services only over HTTP and MQTT,
 // and ask the control server to stop or start one. The capacity measurement runs some services as
-// containers built from their Dockerfiles instead, under their docker-compose.yml limits.
+// containers built from their Dockerfiles instead, under their docker-compose.yml limits. A Traefik
+// container routes to the services with docker-compose.yml's router rules, for the tests that go
+// through the gateway as a browser does.
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 // Every run logs into a folder of its own, so a failed run's logs survive the runs after it.
@@ -37,11 +39,16 @@ const MQTT = { username: 'e2e', password: 'e2e' }
 declare module 'vitest' {
   export interface ProvidedContext {
     urls: Record<ServiceName, string>
+    // Traefik, routing as docker-compose.yml's labels say
+    gateway: string
     mqtt: { url: string; username: string; password: string }
     internalToken: string
     admin: { email: string; password: string }
     logDir: string
     control: string
+    // MongoDB from the host; each service's database is e2e-<service>. Only a measurement's seed
+    // writes there directly, for history the public API cannot backdate in reasonable time.
+    mongoUrl: string
     containerIds: { broker: string; redis: string } & Partial<Record<ServiceName, string>>
     // The capacity measurement's config sets these. Without a queue ceiling the broker measures
     // what the queue needs; with its limits and the services in containers, the run measures the
@@ -49,6 +56,13 @@ declare module 'vitest' {
     brokerQueueCeiling?: boolean
     brokerLimits?: boolean
     containerServices?: ServiceName[]
+    // Services that log every request they answer with its duration (LOG_LEVEL http), for a
+    // measurement that counts the calls a service holds at once
+    httpLogServices?: ServiceName[]
+    // Services whose node runs with --trace-gc, a line after each garbage collection on stdout, for
+    // a measurement of the heap left after a full one. Node takes the flag only on its command line,
+    // not in NODE_OPTIONS, so the container's command is the image's with the flag added.
+    traceGcServices?: ServiceName[]
   }
 }
 
@@ -102,6 +116,35 @@ function composeLimits(service: string) {
   }
   // testcontainers takes memory in GiB, and compose's M is MiB
   return { cpu: Number(cpus), memory: Number(memory) / 1024 }
+}
+
+// The routers docker-compose.yml's labels give each service, as Traefik's file provider takes
+// them, each sent to the service on the host. Only the routing is taken, not the middlewares.
+function gatewayRoutes() {
+  const lines = readFileSync(resolve(ROOT, 'docker-compose.yml'), 'utf8').split(/\r?\n/)
+  type Router = { rule?: string; priority?: number; service: ServiceName; entryPoints: string[] }
+  const routers: Record<string, Router> = {}
+  const services: Record<string, unknown> = {}
+  for (const name of Object.keys(PORTS) as ServiceName[]) {
+    const start = lines.indexOf(`  ${name}:`)
+    const end = lines.findIndex((line, i) => i > start && /^ {0,2}\S/.test(line))
+    for (const line of lines.slice(start, end < 0 ? undefined : end)) {
+      const label = /^ {6}- "traefik\.http\.routers\.([\w-]+)\.(rule|priority)=(.*)"$/.exec(line)
+      if (!label) continue
+      const [, router, key, value] = label
+      routers[router] ??= { service: name, entryPoints: ['web'] }
+      if (key === 'rule') routers[router].rule = value
+      else routers[router].priority = Number(value)
+    }
+    if (start < 0 || !Object.values(routers).some(r => r.service === name && r.rule)) {
+      throw new Error(`docker-compose.yml gives ${name} no Traefik router rule`)
+    }
+    services[name] = {
+      loadBalancer: { servers: [{ url: `http://host.docker.internal:${PORTS[name]}` }] },
+    }
+  }
+  // JSON is YAML, which the file provider reads by the file's extension
+  return JSON.stringify({ http: { routers, services } }, null, 2)
 }
 
 async function pruneOldRuns() {
@@ -267,7 +310,7 @@ export default async function setup(project: TestProject) {
       { content: brokerConfig, target: '/mosquitto/config/mosquitto.conf' },
     ])
     .withWaitStrategy(Wait.forLogMessage(/running/))
-  const [mongo, redis, startedBroker] = await Promise.all([
+  const [mongo, redis, startedBroker, gateway] = await Promise.all([
     new GenericContainer(composeImage('mongodb'))
       .withEnvironment(MONGO_ENVIRONMENT)
       .withNetwork(network)
@@ -282,8 +325,20 @@ export default async function setup(project: TestProject) {
       .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/))
       .start(),
     (options.brokerLimits ? broker.withResourcesQuota(composeLimits('mosquitto')) : broker).start(),
+    new GenericContainer(composeImage('traefik'))
+      .withCommand([
+        '--entrypoints.web.address=:80',
+        '--providers.file.filename=/etc/traefik/routes.yml',
+        '--api.insecure=true',
+      ])
+      .withCopyContentToContainer([{ content: gatewayRoutes(), target: '/etc/traefik/routes.yml' }])
+      .withExposedPorts(80, 8080)
+      .withExtraHosts([{ host: 'host.docker.internal', ipAddress: 'host-gateway' }])
+      // Traefik's API lists a router once the file provider has loaded it
+      .withWaitStrategy(Wait.forHttp('/api/http/routers/performance@file', 8080).forStatusCode(200))
+      .start(),
   ])
-  const containers: StartedTestContainer[] = [mongo, redis, startedBroker]
+  const containers: StartedTestContainer[] = [mongo, redis, startedBroker, gateway]
   const mqttUrl = `mqtt://${startedBroker.getHost()}:${startedBroker.getMappedPort(1883)}`
 
   // The services' settings come from here, or are their defaults: a service process works in a
@@ -325,6 +380,7 @@ export default async function setup(project: TestProject) {
       ),
     ),
     ...shared,
+    ...(options.httpLogServices?.includes(name) && { LOG_LEVEL: 'http' }),
     PORT: String(PORTS[name]),
     MONGO_URI: `mongodb://mongodb:27017/e2e-${name}`,
     REDIS_URL: 'redis://redis:6379',
@@ -344,7 +400,12 @@ export default async function setup(project: TestProject) {
       MONGO_URI: `mongodb://${mongo.getHost()}:${mongo.getMappedPort(27017)}/e2e-${name}`,
     })
   const launchContainer = async (name: ServiceName) => {
-    const container = await new GenericContainer(images.get(name) as string)
+    const image = new GenericContainer(images.get(name) as string)
+    // Every service image runs CMD ["dumb-init", "node", "dist/app.js"]
+    if (options.traceGcServices?.includes(name)) {
+      image.withCommand(['dumb-init', 'node', '--trace-gc', 'dist/app.js'])
+    }
+    const container = await image
       .withNetwork(network)
       .withNetworkAliases(name)
       .withEnvironment(containerEnv(name))
@@ -453,11 +514,16 @@ export default async function setup(project: TestProject) {
     'urls',
     Object.fromEntries(names.map(name => [name, serviceUrl(name)])) as Record<ServiceName, string>,
   )
+  project.provide('gateway', `http://${gateway.getHost()}:${gateway.getMappedPort(80)}`)
   project.provide('mqtt', { url: mqttUrl, ...MQTT })
   project.provide('internalToken', INTERNAL_TOKEN)
   project.provide('admin', ADMIN)
   project.provide('logDir', runDir)
   project.provide('control', `http://127.0.0.1:${(control.address() as AddressInfo).port}`)
+  project.provide(
+    'mongoUrl',
+    `mongodb://${mongo.getHost()}:${mongo.getMappedPort(27017)}/?directConnection=true`,
+  )
   project.provide('containerIds', {
     broker: startedBroker.getId(),
     redis: redis.getId(),
