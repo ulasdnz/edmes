@@ -5,6 +5,7 @@ import { logger } from '../../lib/logger.js'
 import EdgeDevice from '../edge-device/edge-device.model.js'
 import { ingestValue } from '../ingestion/ingestion.pipeline.js'
 import Tag from '../tag/tag.model.js'
+import TagType from '../tag-type/tag-type.model.js'
 import { calculateProducedMulti } from './calculations/counter.calc.js'
 import { calculateSpeedAvgMulti } from './calculations/speed.calc.js'
 import { getSummariesBatch } from './summaries-batch.service.js'
@@ -89,10 +90,86 @@ describe('getSummariesBatch', () => {
     ])
 
     expect(data[counter.id]).toEqual({
-      latest: { value: 1020, occurredAt: at(2).toISOString() },
+      latest: { value: 1020, occurredAt: at(2).toISOString(), unit: null },
     })
     expect(data[counter.id]?.latest?.occurredAt.endsWith('Z')).toBe(true)
     expect(data[empty.id]).toEqual({ latest: null })
+  })
+
+  it('answers the unit of the tag type with the latest value', async () => {
+    const tagType = await TagType.create({ name: `Speed ${new Types.ObjectId()}`, unit: 'm/min' })
+    const tag = await Tag.create({
+      name: 'Loom speed',
+      tagTypeId: tagType._id,
+      behavior: 'speed',
+    })
+    await ingestValue(tag, 312.5, at(1))
+
+    const data = await getSummariesBatch([{ tagId: tag.id, latest: true }])
+
+    expect(data[tag.id]).toEqual({
+      latest: { value: 312.5, occurredAt: at(1).toISOString(), unit: 'm/min' },
+    })
+  })
+
+  it('answers unit null when the tag type has none', async () => {
+    const tagType = await TagType.create({ name: `Plain ${new Types.ObjectId()}` })
+    const tag = await Tag.create({
+      name: 'Loom speed',
+      tagTypeId: tagType._id,
+      behavior: 'speed',
+    })
+    await ingestValue(tag, 312.5, at(1))
+
+    const data = await getSummariesBatch([{ tagId: tag.id, latest: true }])
+
+    expect(data[tag.id]).toEqual({
+      latest: { value: 312.5, occurredAt: at(1).toISOString(), unit: null },
+    })
+  })
+
+  it('reads no tag type for items that do not ask for latest', async () => {
+    const tagType = await TagType.create({ name: `Speed ${new Types.ObjectId()}`, unit: 'm/min' })
+    const tag = await Tag.create({
+      name: 'Press counter',
+      tagTypeId: tagType._id,
+      behavior: 'counter',
+    })
+    await ingestValue(tag, 1000, at(0))
+    await ingestValue(tag, 1010, at(1))
+    const typeFind = vi.spyOn(TagType, 'find')
+    const info = vi.spyOn(logger, 'info')
+
+    await getSummariesBatch([{ tagId: tag.id, produced: [win(at(0), at(1))] }])
+
+    expect(typeFind).not.toHaveBeenCalled()
+    const calls = info.mock.calls as unknown as Array<[string, Record<string, unknown>]>
+    const line = calls.find(([, meta]) => meta?.event === 'historian.summary_batch')
+    // 1 tag + 2 counter samples, no tag type
+    expect(line?.[1].documentsRead).toBe(3)
+  })
+
+  it('reads the tag types of many tags of one type with one find', async () => {
+    const tagType = await TagType.create({ name: `Speed ${new Types.ObjectId()}`, unit: 'm/min' })
+    const tags = await Promise.all(
+      Array.from({ length: 5 }, (_, n) =>
+        Tag.create({ name: `Loom ${n}`, tagTypeId: tagType._id, behavior: 'speed' }),
+      ),
+    )
+    for (const tag of tags) await ingestValue(tag, 300, at(1))
+    const typeFind = vi.spyOn(TagType, 'find')
+    const info = vi.spyOn(logger, 'info')
+
+    const data = await getSummariesBatch(
+      tags.map(tag => ({ tagId: tag.id, latest: true as const })),
+    )
+
+    expect(typeFind).toHaveBeenCalledTimes(1)
+    for (const tag of tags) expect(data[tag.id]?.latest?.unit).toBe('m/min')
+    const calls = info.mock.calls as unknown as Array<[string, Record<string, unknown>]>
+    const line = calls.find(([, meta]) => meta?.event === 'historian.summary_batch')
+    // 5 tags + 1 tag type + 5 latest samples
+    expect(line?.[1].documentsRead).toBe(11)
   })
 
   it('answers device as the status of the edge device whose deviceKey the tag carries', async () => {
@@ -134,7 +211,7 @@ describe('getSummariesBatch', () => {
 
     expect(data[counter.id]).toEqual({
       produced: { windows: [], total: 0 },
-      latest: { value: 1020, occurredAt: at(2).toISOString() },
+      latest: { value: 1020, occurredAt: at(2).toISOString(), unit: null },
     })
     expect(data[counter.id]).not.toHaveProperty('speed')
     expect(data[counter.id]).not.toHaveProperty('device')

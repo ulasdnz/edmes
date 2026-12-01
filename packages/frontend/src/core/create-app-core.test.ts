@@ -3,6 +3,8 @@ import type { AddressInfo } from 'node:net'
 import { MutationObserver, QueryObserver } from '@tanstack/react-query'
 import { Server } from 'socket.io'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { workCentersOptions } from '../data/performance/monitoring'
+import type { WorkCenterEntry } from '../data/performance/monitoring-types'
 import type { SessionStatus } from '../session'
 import { type AppCore, type AppCoreOptions, createAppCore } from '.'
 
@@ -258,6 +260,47 @@ describe('app core', () => {
     await expect(observer.mutate()).rejects.toMatchObject({ name: 'ApiError' })
     await sleep(100)
     expect(backend.count('POST /auth/login')).toBe(1)
+  })
+
+  it('patches a monitoring list on screen from an event of one of its work centers', async () => {
+    const asked: string[] = []
+    const list =
+      (value: 'running' | 'unplanned_stop'): Reply =>
+      (res, req) => {
+        asked.push(new URL(req.url ?? '/', 'http://localhost').search)
+        json(res, 200, {
+          data: [
+            {
+              workCenterId: 'a',
+              code: 'A',
+              name: 'A',
+              state: { value, since: null, asOf: '2026-11-25T10:00:00.000Z' },
+              errors: [],
+            },
+          ],
+          meta: { serverTime: '2026-11-25T10:00:00.000Z', shifts: null },
+        })
+      }
+    const backend = await startBackend({
+      'GET /users/me': [ok()],
+      'GET /monitoring/work-centers': [list('running'), list('unplanned_stop')],
+    })
+    const core = build(backend.url)
+    await core.session.bootstrap()
+    const options = workCentersOptions(core.api, { include: ['state'] }, { timer: false })
+    cleanups.push(new QueryObserver(core.queryClient, options).subscribe(() => {}))
+    core.realtime.subscribe(['unplanned_stop'])
+    const state = () =>
+      core.queryClient.getQueryData<{ data: WorkCenterEntry[] }>(options.queryKey)?.data[0]?.state
+        ?.value
+    await vi.waitFor(() => {
+      expect(backend.members('unplanned_stop')).toBe(1)
+      expect(state()).toBe('running')
+    })
+
+    backend.emit('unplanned_stop.opened', { unplannedStopId: 'u1', workCenterId: 'a' })
+    await vi.waitFor(() => expect(state()).toBe('unplanned_stop'))
+    expect(asked).toEqual(['?include=state', '?include=state&workCenterIds=a'])
   })
 
   it('retries a query twice on a network failure and never on an http error', async () => {

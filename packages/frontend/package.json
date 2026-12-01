@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./core": "./src/core/index.ts",
+    "./data/performance/monitoring": "./src/data/performance/monitoring.ts",
+    "./data/performance/monitoring-types": "./src/data/performance/monitoring-types.ts",
     "./data/production/job-orders": "./src/data/production/job-orders.ts",
     "./data/user/me": "./src/data/user/me.ts",
     "./data/user/plant-time": "./src/data/user/plant-time.ts",

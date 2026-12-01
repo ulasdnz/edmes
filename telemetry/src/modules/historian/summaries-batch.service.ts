@@ -2,6 +2,7 @@ import { logger } from '../../lib/logger.js'
 import EdgeDevice from '../edge-device/edge-device.model.js'
 import { getHistorianCollection } from '../ingestion/historian.repository.js'
 import Tag from '../tag/tag.model.js'
+import TagType from '../tag-type/tag-type.model.js'
 import { calculateProducedMulti, type ProducedMultiResult } from './calculations/counter.calc.js'
 import { calculateSpeedAvgMulti, type SpeedMultiResult } from './calculations/speed.calc.js'
 import type { SummaryBatchRequest } from './summaries-batch.validators.js'
@@ -9,7 +10,7 @@ import type { SummaryBatchRequest } from './summaries-batch.validators.js'
 export interface SummaryItem {
   produced?: ProducedMultiResult
   speed?: SpeedMultiResult
-  latest?: { value: number; occurredAt: string } | null
+  latest?: { value: number; occurredAt: string; unit: string | null } | null
   device?: { status: 'online' | 'offline' | 'unknown' } | null
   error?: { code: string }
 }
@@ -17,6 +18,7 @@ export interface SummaryItem {
 interface TagInfo {
   _id: { toString(): string }
   behavior: 'counter' | 'speed' | 'binary'
+  tagTypeId?: { toString(): string } | null
   binding?: { deviceKey: string } | null
 }
 
@@ -29,20 +31,21 @@ const mismatch = (item: SummaryBatchRequest, behavior: TagInfo['behavior']): str
   return null
 }
 
-const readLatest = async (tagId: string, stats: { documentsRead: number }) => {
+const readLatest = async (tagId: string, unit: string | null, stats: { documentsRead: number }) => {
   const sample = await getHistorianCollection(tagId).findOne<{ value: number; occurredAt: Date }>(
     {},
     { sort: { occurredAt: -1 }, projection: { _id: 0, value: 1, occurredAt: 1 } },
   )
   if (!sample) return null
   stats.documentsRead++
-  return { value: sample.value, occurredAt: sample.occurredAt.toISOString() }
+  return { value: sample.value, occurredAt: sample.occurredAt.toISOString(), unit }
 }
 
 /**
- * Summarizes many tags in one call. The tags are read with one `find` and the edge devices of the
- * items that ask for `device` with one more, whatever the number of items; the windows of each
- * item go through the multi-window calculations, all items in parallel.
+ * Summarizes many tags in one call. The tags are read with one `find`, the edge devices of the
+ * items that ask for `device` and the tag types of those that ask for `latest` with one more
+ * each, whatever the number of items; the windows of each item go through the multi-window
+ * calculations, all items in parallel.
  */
 export const getSummariesBatch = async (
   items: SummaryBatchRequest[],
@@ -50,7 +53,7 @@ export const getSummariesBatch = async (
   const stats = { documentsRead: 0 }
 
   const tags = await Tag.find({ _id: { $in: items.map(item => item.tagId) } })
-    .select('behavior binding.deviceKey')
+    .select('behavior tagTypeId binding.deviceKey')
     .lean<TagInfo[]>()
   stats.documentsRead += tags.length
   const tagById = new Map(tags.map(tag => [tag._id.toString(), tag]))
@@ -68,6 +71,20 @@ export const getSummariesBatch = async (
       : []
   stats.documentsRead += devices.length
   const statusByKey = new Map(devices.map(device => [device.deviceKey, device.status]))
+
+  const typeIds = new Set<string>()
+  for (const item of items) {
+    const typeId = item.latest ? tagById.get(item.tagId)?.tagTypeId : undefined
+    if (typeId) typeIds.add(typeId.toString())
+  }
+  const tagTypes =
+    typeIds.size > 0
+      ? await TagType.find({ _id: { $in: [...typeIds] } })
+          .select('unit')
+          .lean<Array<{ _id: { toString(): string }; unit?: string | null }>>()
+      : []
+  stats.documentsRead += tagTypes.length
+  const unitByTypeId = new Map(tagTypes.map(type => [type._id.toString(), type.unit ?? null]))
 
   let windowCount = 0
   const entries = await Promise.all(
@@ -98,7 +115,11 @@ export const getSummariesBatch = async (
       }
       if (item.latest) {
         jobs.push(
-          readLatest(item.tagId, stats).then(r => {
+          readLatest(
+            item.tagId,
+            (tag.tagTypeId ? unitByTypeId.get(tag.tagTypeId.toString()) : null) ?? null,
+            stats,
+          ).then(r => {
             summary.latest = r
           }),
         )

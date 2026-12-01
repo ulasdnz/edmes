@@ -1,9 +1,13 @@
+import babel from '@rolldown/plugin-babel'
 import tailwindcss from '@tailwindcss/vite'
+import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
-  plugins: [tailwindcss()],
+  // Compiled as the build compiles it: the React Compiler caches what a component computes, and a
+  // test without it passes a component the build freezes
+  plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
   resolve: { dedupe: ['react', 'react-dom'] },
   // Bundled before the first test: a dependency found mid-run makes Vite reload the tests, which
   // then fail on a cold cache (CI).
@@ -18,6 +22,10 @@ export default defineConfig({
       '@tanstack/react-query',
       '@tanstack/react-router',
       '@tanstack/react-table',
+      'echarts/core',
+      'echarts/charts',
+      'echarts/components',
+      'echarts/renderers',
       'i18next',
       'lucide-react',
       'react-i18next',

@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
-import { renderInApp } from '../test/render'
+import { serveApi } from '../test/fake-api'
+import { createTestCore, renderInApp } from '../test/render'
+import { fakeToken, signIn } from '../test/session'
 import { AppSidebar } from './app-sidebar'
 
 const USER = 'sidebar-test-user'
@@ -80,5 +82,73 @@ describe('AppSidebar brand', () => {
       .map(entry => entry.name)
       .filter(name => new URL(name).origin !== location.origin)
     expect(elsewhere).toEqual([])
+  })
+})
+
+describe('AppSidebar active item', () => {
+  beforeEach(() => localStorage.clear())
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+    await page.viewport(414, 896)
+  })
+
+  async function renderAt(path: string, width = 1280) {
+    serveApi(() => ({
+      body: {
+        data: {
+          _id: '0123456789abcdef01234567',
+          roles: [],
+          workCenterIds: [],
+          specialities: [],
+          props: {},
+        },
+        meta: {
+          plantTimezone: 'Europe/Istanbul',
+          serverTime: new Date().toISOString(),
+          permissions: ['accessWebApp', 'readPlantMetrics', 'readJobOrders'],
+        },
+      },
+    }))
+    const core = createTestCore()
+    await signIn(core, fakeToken(new Date()))
+    await page.viewport(width, 900)
+    return renderInApp(<AppSidebar userId={USER} />, { core, router: true, path })
+  }
+
+  // scenario: Sidebar.active / happy path / on / the Overview is active
+  it('marks Overview active on / and Live floor not', async () => {
+    const screen = await renderAt('/')
+    const overview = screen.getByRole('link', { name: 'Overview' })
+    await expect.element(overview).toHaveAttribute('aria-current', 'page')
+    await expect
+      .element(screen.getByRole('link', { name: 'Live floor' }))
+      .not.toHaveAttribute('aria-current')
+  })
+
+  // scenario: Sidebar.active / happy path / on /live-floor Live floor is active, Overview not
+  it('marks Live floor active on /live-floor and Overview not', async () => {
+    const screen = await renderAt('/live-floor')
+    await expect
+      .element(screen.getByRole('link', { name: 'Live floor' }))
+      .toHaveAttribute('aria-current', 'page')
+    await expect
+      .element(screen.getByRole('link', { name: 'Overview' }))
+      .not.toHaveAttribute('aria-current')
+  })
+
+  // the collapsed rail links a group by its first item, which for Monitoring is /
+  it('marks the Monitoring rail link active on / and on /live-floor, not on /users', async () => {
+    for (const [path, active] of [
+      ['/', true],
+      ['/live-floor', true],
+      ['/users', false],
+    ] as const) {
+      const screen = await renderAt(path, 1000)
+      const link = screen.getByRole('link', { name: 'Monitoring' })
+      if (active) await expect.element(link).toHaveAttribute('aria-current', 'page')
+      else await expect.element(link).not.toHaveAttribute('aria-current')
+      screen.unmount()
+    }
   })
 })

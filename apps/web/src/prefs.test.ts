@@ -33,6 +33,25 @@ describe('prefs', () => {
     expect(readPrefs(storage, 'u4')).toEqual({ sidebar: 'full' })
   })
 
+  it('keeps the chart unit beside the sidebar, each write changing only its own choice', () => {
+    const storage = memoryStorage()
+    writePrefs(storage, 'u1', { chartUnit: 'm' })
+    writePrefs(storage, 'u1', { sidebar: 'rail' })
+    expect(readPrefs(storage, 'u1')).toEqual({ sidebar: 'rail', chartUnit: 'm' })
+    writePrefs(storage, 'u1', { chartUnit: 'pcs' })
+    expect(readPrefs(storage, 'u1')).toEqual({ sidebar: 'rail', chartUnit: 'pcs' })
+    expect(readPrefs(storage, 'u2')).toEqual({ sidebar: 'full' })
+  })
+
+  it('reads each choice on its own from a record with a broken one', () => {
+    const storage = memoryStorage()
+    storage.setItem('edmes.web.prefs.u5', '{"sidebar":"rail","chartUnit":5}')
+    expect(readPrefs(storage, 'u5')).toEqual({ sidebar: 'rail' })
+    expect(readPrefs(storage, 'u5')).not.toHaveProperty('chartUnit')
+    storage.setItem('edmes.web.prefs.u6', '{"sidebar":"wide","chartUnit":"m"}')
+    expect(readPrefs(storage, 'u6')).toEqual({ sidebar: 'full', chartUnit: 'm' })
+  })
+
   it('works when storage is unavailable', () => {
     const blocked = {
       getItem: () => {

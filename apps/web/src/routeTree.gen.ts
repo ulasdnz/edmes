@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppLiveFloorRouteImport } from './routes/_app/live-floor'
 import { Route as AppProfileRouteImport } from './routes/_app/profile'
 import { Route as AppUsersIndexRouteImport } from './routes/_app/users/index'
 
@@ -29,6 +30,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppLiveFloorRoute = AppLiveFloorRouteImport.update({
+  id: '/live-floor',
+  path: '/live-floor',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProfileRoute = AppProfileRouteImport.update({
   id: '/profile',
   path: '/profile',
@@ -43,11 +49,13 @@ const AppUsersIndexRoute = AppUsersIndexRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
+  '/live-floor': typeof AppLiveFloorRoute
   '/profile': typeof AppProfileRoute
   '/users/': typeof AppUsersIndexRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
+  '/live-floor': typeof AppLiveFloorRoute
   '/profile': typeof AppProfileRoute
   '/': typeof AppIndexRoute
   '/users': typeof AppUsersIndexRoute
@@ -56,19 +64,21 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/_app/live-floor': typeof AppLiveFloorRoute
   '/_app/profile': typeof AppProfileRoute
   '/_app/': typeof AppIndexRoute
   '/_app/users/': typeof AppUsersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/login' | '/profile' | '/users/'
+  fullPaths: '/' | '/login' | '/live-floor' | '/profile' | '/users/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/login' | '/profile' | '/' | '/users'
+  to: '/login' | '/live-floor' | '/profile' | '/' | '/users'
   id:
     | '__root__'
     | '/_app'
     | '/login'
+    | '/_app/live-floor'
     | '/_app/profile'
     | '/_app/'
     | '/_app/users/'
@@ -102,6 +112,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/live-floor': {
+      id: '/_app/live-floor'
+      path: '/live-floor'
+      fullPath: '/live-floor'
+      preLoaderRoute: typeof AppLiveFloorRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/profile': {
       id: '/_app/profile'
       path: '/profile'
@@ -120,12 +137,14 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppLiveFloorRoute: typeof AppLiveFloorRoute
   AppProfileRoute: typeof AppProfileRoute
   AppIndexRoute: typeof AppIndexRoute
   AppUsersIndexRoute: typeof AppUsersIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppLiveFloorRoute: AppLiveFloorRoute,
   AppProfileRoute: AppProfileRoute,
   AppIndexRoute: AppIndexRoute,
   AppUsersIndexRoute: AppUsersIndexRoute,

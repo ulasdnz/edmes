@@ -70,7 +70,7 @@ export interface Floor {
   // The scrap entries and quantity adjustments of each job order; none when not listed
   records: Map<string, { scrap: unknown[]; adjustments: unknown[] }>
   // The latest value of each speed tag, and the steady speed of its windows
-  speeds: Map<string, { value: number; occurredAt: string }>
+  speeds: Map<string, { value: number; occurredAt: string; unit?: string | null }>
   // The edge device status of each tag; a tag not listed has no device
   devices: Map<string, 'online' | 'offline' | 'unknown'>
   // Tags answered with this item error instead of their summaries

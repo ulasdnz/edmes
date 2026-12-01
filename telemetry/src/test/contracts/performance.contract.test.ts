@@ -11,6 +11,7 @@ import { initExpress } from '../../core/loaders/express.js'
 import EdgeDevice from '../../modules/edge-device/edge-device.model.js'
 import { ingestValue } from '../../modules/ingestion/ingestion.pipeline.js'
 import Tag from '../../modules/tag/tag.model.js'
+import TagType from '../../modules/tag-type/tag-type.model.js'
 
 setupMongoDatabase()
 
@@ -168,9 +169,10 @@ describe('POST /internal/v1/historian/summaries:batch (performance summariesBatc
       ipAddress: '10.0.0.7',
       status: 'online',
     })
+    const strokes = await TagType.create({ name: 'Strokes', unit: 'strokes' })
     const counter = await Tag.create({
       name: 'Press stroke counter',
-      tagTypeId: new Types.ObjectId(),
+      tagTypeId: strokes._id,
       behavior: 'counter',
       binding: { deviceKey: 'press-gw' },
     })
@@ -212,7 +214,7 @@ describe('POST /internal/v1/historian/summaries:batch (performance summariesBatc
           ],
           total: 10,
         },
-        latest: { value: 1020, occurredAt: at(2).toISOString() },
+        latest: { value: 1020, occurredAt: at(2).toISOString(), unit: 'strokes' },
         device: { status: 'online' },
       },
       [speed.id]: { error: { code: 'historian.counter_only' } },
