@@ -28,7 +28,17 @@ import * as requestMetrics from '../../lib/request-metrics.js'
 import { withRequestMetrics } from '../../lib/request-metrics.js'
 import { resolveRange } from '../monitoring/range.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
-import { countBased, type Floor, occurrence, oid, rawJob, stubFloor } from './_test-floor.js'
+import {
+  countBased,
+  counterOf,
+  type Floor,
+  occurrence,
+  oid,
+  rawJob,
+  stubFloor,
+} from './_test-floor.js'
+import { KeptPass } from './kept-pass.model.js'
+import { dropAllKept } from './kept-passes.js'
 import type { OeeContext, PassRequest } from './oee.compute.js'
 import * as oeeLoad from './oee.load.js'
 import {
@@ -1013,5 +1023,50 @@ describe('getPasses under one weight limit for the whole process (Ruling 40)', (
       await Promise.all(loads)
       expect(starts(events)).toEqual(['start A1', 'start L1', 'start B', 'start C'])
     })
+  })
+})
+
+describe('kept passes', () => {
+  const keepUntil = new Date(Date.now() + 3_600_000)
+
+  beforeEach(async () => {
+    await dropAllKept('test')
+  })
+
+  it('a kept closed pass is read from MongoDB and not computed again once Redis forgot it', async () => {
+    const [id] = seed(1)
+    const first = await getPasses([closedRequest(id as string, { keepUntil })], PARTS)
+    await redisClient.flushall()
+    const loads = vi.spyOn(oeeLoad, 'loadContexts')
+
+    const request = closedRequest(id as string, { keepUntil })
+    const second = await getPasses([request], PARTS)
+
+    expect(loads).not.toHaveBeenCalled()
+    expect(second.get(request)).toEqual([...first.values()][0])
+    expect(await raw.keys('performance:pass:*')).toEqual([])
+    const stored = await KeptPass.find({}).lean()
+    expect(stored.map(s => s.expiresAt)).toEqual([keepUntil])
+    expect(stored[0]?.tagIds).toEqual([counterOf(id as string)])
+  })
+
+  it('keeps a pass until the latest keepUntil its requests ask', async () => {
+    const [id] = seed(1)
+    const later = new Date(keepUntil.getTime() + 60_000)
+    await getPasses(
+      [
+        closedRequest(id as string, { keepUntil }),
+        closedRequest(id as string, { keepUntil: later }),
+      ],
+      PARTS,
+    )
+    expect((await KeptPass.find({}).lean()).map(s => s.expiresAt)).toEqual([later])
+  })
+
+  it('keeps no pass without keepUntil, nor a live one: those stay in Redis as before', async () => {
+    const [id] = seed(1)
+    await getPasses([closedRequest(id as string), shiftRequest(id as string, { keepUntil })], PARTS)
+    expect(await KeptPass.countDocuments()).toBe(0)
+    expect(await raw.keys('performance:pass:*')).toHaveLength(8)
   })
 })

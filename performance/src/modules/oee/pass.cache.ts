@@ -2,8 +2,10 @@ import { currentShiftsKnown } from '../../lib/internal-api/shift.client.js'
 import { logger } from '../../lib/logger.js'
 import { redisClient } from '../../lib/redis.js'
 import { countCache, countPass } from '../../lib/request-metrics.js'
+import { beginKeptLoad, endKeptLoad, type KeptWrite, readKept, writeKept } from './kept-passes.js'
 import {
   computePass,
+  measuredTag,
   type OeeContext,
   type PassRequest,
   type PassResult,
@@ -44,6 +46,11 @@ const passKey = (r: PassRequest): string =>
 
 const isLive = (r: PassRequest, now: number): boolean =>
   r.end.getTime() > r.to.getTime() || r.to.getTime() > now
+
+// A closed pass its reader asks to keep lives in MongoDB until a change drops it or its keepUntil
+// (closed-period figures spec, sections 3 and 5); every other pass lives in Redis
+const isKept = (r: PassRequest, now: number): boolean =>
+  r.keepUntil !== undefined && !isLive(r, now)
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -255,31 +262,56 @@ async function computeChunk(
   budget: number,
 ): Promise<{ error: unknown } | undefined> {
   const passes: Array<[PassRequest, PassResult]> = []
+  // The tag each computed pass read, for a kept one's late samples
+  const tags = new Map<PassRequest, string | null>()
   let outage: { error: unknown } | undefined
   const weight = chunk.reduce((sum, r) => sum + workCenterDaysOf(r), 0)
-  await withLoadWeight(load, weight, budget, async () => {
-    try {
-      const contexts = await loadContexts(chunk)
-      for (const request of chunk) {
-        const context = contexts.get(request) as OeeContext
-        try {
-          const result = computePass(context, request)
-          computed.set(request, { ok: true, result })
-          passes.push([request, result])
-        } catch (error) {
-          const { failure } = context.telemetry
-          const isOutage = failure !== undefined && error === failure
-          computed.set(request, { ok: false, error, outage: isOutage })
-          if (isOutage && !outage) outage = { error }
+  // The drops numbered after this, which the loaded data may predate, keep a pass from being kept
+  let since: number | null = null
+  try {
+    await withLoadWeight(load, weight, budget, async () => {
+      since = beginKeptLoad()
+      try {
+        const contexts = await loadContexts(chunk)
+        for (const request of chunk) {
+          const context = contexts.get(request) as OeeContext
+          try {
+            const result = computePass(context, request)
+            computed.set(request, { ok: true, result })
+            passes.push([request, result])
+            tags.set(
+              request,
+              context.workCenter && (measuredTag(context.workCenter)?.tagId ?? null),
+            )
+          } catch (error) {
+            const { failure } = context.telemetry
+            const isOutage = failure !== undefined && error === failure
+            computed.set(request, { ok: false, error, outage: isOutage })
+            if (isOutage && !outage) outage = { error }
+          }
         }
+      } catch (error) {
+        for (const request of chunk) computed.set(request, { ok: false, error, outage: true })
+        outage = { error }
       }
-    } catch (error) {
-      for (const request of chunk) computed.set(request, { ok: false, error, outage: true })
-      outage = { error }
-    }
-  })
-  countPass(passes.length)
-  await writeParts(passes)
+    })
+    countPass(passes.length)
+    const now = Date.now()
+    const kept: KeptWrite[] = passes
+      .filter(([request]) => isKept(request, now))
+      .map(([request, result]) => ({
+        key: passKey(request),
+        request,
+        result,
+        tagId: tags.get(request) ?? null,
+      }))
+    await Promise.all([
+      writeParts(passes.filter(([request]) => !isKept(request, now))),
+      since === null ? undefined : writeKept(kept, since),
+    ])
+  } finally {
+    if (since !== null) endKeptLoad(since)
+  }
   return outage
 }
 
@@ -337,7 +369,9 @@ function startPasses(requests: PassRequest[], kind: PassLoad): Map<string, Promi
  *    history load (`load`, the default) within the bound less the current shift's reserve and
  *    behind any current-shift load that waits;
  * 4. all four parts of each chunk's computed passes are written with one pipeline as the chunk ends,
- *    30 s for a live period and 60 s for a closed one;
+ *    30 s for a live period and 60 s for a closed one; a closed pass whose request names a
+ *    keepUntil is kept in MongoDB instead, until a change drops it or keepUntil (kept-passes.ts),
+ *    and read from there with one query;
  * 5. countPass gets the number computed.
  * A failed pass is never cached; the requests waiting on it get the same error, and the other
  * passes of the call are answered.
@@ -355,7 +389,24 @@ export async function getPasses(
     else byKey.set(key, [request])
   }
   const keys = [...byKey.keys()]
-  const cached = await readParts(keys, parts)
+  // One pass per key, kept until the latest keepUntil any of its requests asks
+  const passOf = new Map<string, PassRequest>()
+  for (const [key, same] of byKey) {
+    const first = same[0] as PassRequest
+    const until = Math.max(...same.map(r => r.keepUntil?.getTime() ?? Number.NEGATIVE_INFINITY))
+    passOf.set(key, Number.isFinite(until) ? { ...first, keepUntil: new Date(until) } : first)
+  }
+  const now = Date.now()
+  const keptKeys = keys.filter(key => isKept(passOf.get(key) as PassRequest, now))
+  const kept = new Set(keptKeys)
+  const [fromRedis, fromKept] = await Promise.all([
+    readParts(
+      keys.filter(key => !kept.has(key)),
+      parts,
+    ),
+    readKept(keptKeys, parts),
+  ])
+  const cached = new Map([...fromRedis, ...fromKept])
 
   // Nothing awaits between this check and the in-flight entries startPasses adds, so two requests
   // never start the same pass
@@ -366,7 +417,7 @@ export async function getPasses(
     if (cached.has(key)) continue
     const running = inflight.get(key)
     if (running) pending.set(key, running)
-    else missing.push(byKey.get(key)?.[0] as PassRequest)
+    else missing.push(passOf.get(key) as PassRequest)
   }
   if (missing.length > 0) {
     for (const [key, pass] of startPasses(missing, load)) pending.set(key, pass)
