@@ -178,16 +178,28 @@
 - [CRITICAL] `readPlantMetrics` only → Overview only
 - [CRITICAL] `readUsers` only → no Monitoring group
 
-## Routes.startPage
+## Sidebar.active
 > target: apps/web/src/components/app-sidebar.browser.test.tsx
 > plan-task: 6
 
 ### happy path
 - on `/` → Overview item active; on `/live-floor` → Live floor active, Overview not
 
+## Routes.startPage
+> target: apps/web/src/navigation.test.ts
+> plan-task: 6
+
 ### authorization
-- [CRITICAL] `/` for a user who cannot see the Overview → redirect to the first visible item that is not `/`
-- [CRITICAL] `/live-floor` by direct link without any section permission → no-permission state
+- [CRITICAL] `startPageRedirect` for a user who can see the Overview → `null` (the Overview renders at `/`)
+- [CRITICAL] `startPageRedirect` for a holder of `readUsers` only → `/users`
+- [CRITICAL] `startPageRedirect` for a holder of no menu permission → `null` (the empty state)
+
+## Routes.liveFloorGuard
+> target: apps/ui-e2e/src/web-live-floor.spec.ts
+> plan-task: 11
+
+### authorization
+- [CRITICAL] `/live-floor` by direct link without any section permission (the seed's `limited` user) → no-permission state
 
 ## Format.monitoring
 > target: apps/web/src/features/monitoring/format.test.ts
@@ -277,7 +289,7 @@
 
 ## OverviewPage
 > target: apps/web/src/features/overview/overview-page.browser.test.tsx
-> plan-task: 9
+> plan-task: 9 (the production request is added by 10)
 
 ### happy path
 - Viewer → requests: Q1 `include=state,stops` (no ids), Q2 the 8 most urgent ids sorted with `include=shift,job,production,operators,oee,oeePrevious,timeline,signal`, `/monitoring/plant`, `/monitoring/production?range=currentShift`; no other monitoring request
