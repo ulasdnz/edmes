@@ -284,7 +284,25 @@ describe('plant cards', () => {
 
 describe('overview header', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  // The build's React Compiler caches what a component computes: the time to the shift end must
+  // still follow the clock
+  it('counts the time to the shift end down as the clock advances', async () => {
+    const core = await signedIn()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const screen = await renderInApp(<OverviewHeader plant={plant()} canReadPlant />, { core })
+    const line = () => screen.container.querySelector('p')?.textContent
+    // polling would advance the fake clock itself, so read the text as it is
+    expect(line()).toBe(
+      'Morning shift 06:00–14:00 · Tuesday, December 1, 2026 · 3 h 05 min to shift end',
+    )
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(line()).toBe(
+      'Morning shift 06:00–14:00 · Tuesday, December 1, 2026 · 3 h 04 min to shift end',
+    )
   })
 
   // scenario: PlantCards / happy path / one shift

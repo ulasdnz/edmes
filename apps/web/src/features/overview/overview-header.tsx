@@ -3,13 +3,16 @@ import type { PlantAnswer } from '@mes/frontend/data/performance/monitoring-type
 import { formatInstant } from '@mes/frontend/time'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useServerNow } from '../monitoring/elapsed'
 import { formatDuration } from '../monitoring/format'
 
 export function OverviewHeader(props: { plant?: PlantAnswer; canReadPlant: boolean }): ReactNode {
   const { t, i18n } = useTranslation()
-  const { plantTimezone, serverClock } = useSession()
+  const { plantTimezone } = useSession()
   const timeZone = plantTimezone ?? 'UTC'
-  const now = serverClock ? serverClock.now() : new Date()
+  // Ticks each second; the line it draws changes once a minute
+  const nowMs = useServerNow()
+  const now = new Date(nowMs)
   const time = (instant: string) =>
     formatInstant(instant, { timeZone, locale: i18n.language, style: 'time' })
   const date = new Intl.DateTimeFormat(i18n.language, {

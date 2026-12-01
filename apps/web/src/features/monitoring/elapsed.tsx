@@ -1,19 +1,21 @@
 import { useSession } from '@mes/frontend/core'
-import type { ServerClock } from '@mes/frontend/time'
-import { type ReactNode, useSyncExternalStore } from 'react'
+import { type ReactNode, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatDuration } from './format'
 
 const listeners = new Set<() => void>()
-let ticks = 0
+// The device's epoch milliseconds at the last tick, 0 while the ticker sleeps. It is the store's
+// snapshot, so a component reads the time only through it and draws again on every tick, compiled
+// or not.
+let tickedAt = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
-// One interval for every Elapsed on the page, running only while something listens
+// One interval for every clock reader on the page, running only while something listens
 function subscribe(listener: () => void) {
   listeners.add(listener)
   if (timer === undefined) {
     timer = setInterval(() => {
-      ticks++
+      tickedAt = Date.now()
       for (const notify of listeners) notify()
     }, 1000)
   }
@@ -22,23 +24,21 @@ function subscribe(listener: () => void) {
     if (listeners.size === 0 && timer !== undefined) {
       clearInterval(timer)
       timer = undefined
+      tickedAt = 0
     }
   }
 }
 
-const getTicks = () => ticks
+const getTickedAt = () => tickedAt
 
-// The React Compiler caches a call by its arguments: the tick is one, so the clock is read again on
-// every tick instead of once per server clock
-function readNow(clock: ServerClock | null, _tick: number): number {
-  return clock ? clock.now().getTime() : Date.now()
-}
-
-// The server clock's now in milliseconds, read again on the shared one-second ticker
+// The server clock's now in milliseconds, moved on by the shared one-second ticker
 export function useServerNow(): number {
   const { serverClock } = useSession()
-  const tick = useSyncExternalStore(subscribe, getTicks)
-  return readNow(serverClock, tick)
+  // A component that mounts reads its own moment until the next tick
+  const [mountedAt] = useState(Date.now)
+  const lastTick = useSyncExternalStore(subscribe, getTickedAt)
+  const deviceNow = Math.max(lastTick, mountedAt)
+  return serverClock ? serverClock.fromDevice(new Date(deviceNow)).getTime() : deviceNow
 }
 
 export function Elapsed(props: { since: string }): ReactNode {

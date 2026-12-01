@@ -1,16 +1,27 @@
+import { useAppCore } from '@mes/frontend/core'
+import { type Section, workCentersOptions } from '@mes/frontend/data/performance/monitoring'
 import type { WorkCenterEntry } from '@mes/frontend/data/performance/monitoring-types'
+import { useQuery } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { unavailable } from '../../test/fake-api'
 import { renderInApp } from '../../test/render'
-import { OverviewPage } from './overview-page'
+import { OverviewPage, WorkCenters } from './overview-page'
 import {
   has,
   monitoringRequests,
   rowEntry,
   serve,
   signedInCore,
+  tenWorkCenters,
   URGENT_CODES,
 } from './test-fixtures'
+
+// The work centers part with request 1 asked for the given sections, as the page asks it
+function WorkCentersWith(props: { include: Section[] }) {
+  const { api } = useAppCore()
+  const query = useQuery(workCentersOptions(api, { include: props.include }, { timer: false }))
+  return <WorkCenters query={query} include={props.include} />
+}
 
 async function show() {
   const core = await signedInCore()
@@ -114,6 +125,34 @@ describe('overview page', () => {
     failing = false
     await screen.getByRole('button', { name: 'Try again' }).click()
     await has(row(screen, 'INJ-02'), 'JO-INJ-02')
+  })
+
+  // state and stops need the same two permissions today, so no permission set leaves stops out of
+  // request 1; the case is built from the include the page computes and hands to its part
+  it('draws no open stops when request 1 holds no stops section', async () => {
+    const withoutStops = tenWorkCenters().map(({ stops: _stops, ...entry }) => entry)
+    const asked = serve({ list: withoutStops })
+    const core = await signedInCore()
+    const screen = await renderInApp(<WorkCentersWith include={['state']} />, {
+      core,
+      router: true,
+      path: '/',
+    })
+    await has(row(screen, 'INJ-03'), 'JO-INJ-03')
+    expect(monitoringRequests(asked)[0]?.query.get('include')).toBe('state')
+    expect(screen.getByRole('region', { name: 'Open stops' }).elements()).toHaveLength(0)
+    expect(screen.container.textContent).not.toContain('No open stops')
+  })
+
+  it('draws the open stops when request 1 holds the stops section', async () => {
+    serve()
+    const core = await signedInCore()
+    const screen = await renderInApp(<WorkCentersWith include={['state', 'stops']} />, {
+      core,
+      router: true,
+      path: '/',
+    })
+    await expect.element(screen.getByRole('region', { name: 'Open stops' })).toBeVisible()
   })
 
   it('shows skeleton rows, no numbers, while the list loads', async () => {

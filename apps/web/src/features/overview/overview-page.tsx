@@ -5,6 +5,7 @@ import {
   type ProductionRange,
   permittedSections,
   plantOptions,
+  type Section,
   workCentersOptions,
 } from '@mes/frontend/data/performance/monitoring'
 import type { WorkCenterEntry } from '@mes/frontend/data/performance/monitoring-types'
@@ -43,7 +44,10 @@ function SkeletonRows(): ReactNode {
 
 // Request 1 feeds the rows' order and the open stops; it fails or loads where they stand, the
 // plant parts above stay
-function WorkCenters(props: { query: UseQueryResult<WorkCentersAnswer, unknown> }): ReactNode {
+export function WorkCenters(props: {
+  query: UseQueryResult<WorkCentersAnswer, unknown>
+  include: readonly Section[]
+}): ReactNode {
   const { t } = useTranslation()
   const { plantTimezone, serverClock } = useSession()
   const { query } = props
@@ -80,7 +84,7 @@ function WorkCenters(props: { query: UseQueryResult<WorkCentersAnswer, unknown> 
   return (
     <>
       <WorkCenterRows entries={entries} />
-      <OpenStops entries={entries} />
+      {props.include.includes('stops') && <OpenStops entries={entries} />}
     </>
   )
 }
@@ -107,7 +111,7 @@ export function OverviewPage(_props: {
       <OverviewHeader plant={plant.data} canReadPlant={canReadPlant} />
       <ConnectionBanner />
       {canReadPlant && <PlantCards query={plant} openStopsAnchor={openStopsShown} />}
-      {include.length > 0 && <WorkCenters query={list} />}
+      {include.length > 0 && <WorkCenters query={list} include={include} />}
     </>
   )
 }

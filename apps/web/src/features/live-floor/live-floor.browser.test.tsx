@@ -153,6 +153,7 @@ const monitoringRequests = (asked: ApiRequest[]) =>
 
 describe('live floor', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -175,7 +176,12 @@ describe('live floor', () => {
     const codes = screen
       .getByRole('article')
       .elements()
-      .map(element => element.getAttribute('aria-label')?.match(/INJ-\d\d/)?.[0])
+      .map(
+        element =>
+          document
+            .getElementById(element.getAttribute('aria-labelledby') ?? '')
+            ?.textContent?.match(/INJ-\d\d/)?.[0],
+      )
     expect(codes).toEqual([
       'INJ-01',
       'INJ-02',
@@ -200,6 +206,27 @@ describe('live floor', () => {
     await has(tile, 'BÇ')
     await expect
       .element(screen.getByRole('article', { name: /INJ-01, Running \d+ min/ }))
+      .toBeVisible()
+  })
+
+  // The tile's name says how long its state has lasted; under the build's React Compiler it must
+  // follow the clock
+  it('keeps a tile named by how long its state has lasted as the clock advances', async () => {
+    serve([entry('INJ-01')])
+    const core = createTestCore()
+    await signIn(core, fakeToken(new Date()))
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const screen = await renderInApp(<LiveFloorPage onStateChange={() => {}} />, { core })
+    await expect
+      .element(
+        screen.getByRole('article', { name: /^Press INJ-01 INJ-01, Running 25 min \d\d s$/ }),
+      )
+      .toBeVisible()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect
+      .element(
+        screen.getByRole('article', { name: /^Press INJ-01 INJ-01, Running 26 min \d\d s$/ }),
+      )
       .toBeVisible()
   })
 

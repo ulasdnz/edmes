@@ -5,11 +5,10 @@ import { formatInstant } from '@mes/frontend/time'
 import { Skeleton } from '@mes/ui/components/skeleton'
 import { StatePill } from '@mes/ui/components/state-pill'
 import { cn } from '@mes/ui/lib/utils'
-import type { TFunction } from 'i18next'
-import { memo, type ReactNode } from 'react'
+import { memo, type ReactNode, useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Elapsed } from '../monitoring/elapsed'
-import { formatDuration, formatPercent, formatQuantity } from '../monitoring/format'
+import { formatPercent, formatQuantity } from '../monitoring/format'
 import { initials, Missing, whyMissing } from '../monitoring/sections'
 import { type PillState, pillState, stateLabelKey } from '../monitoring/state'
 
@@ -211,19 +210,29 @@ function Oee(props: { entry: WorkCenterEntry }): ReactNode {
   )
 }
 
-function labelFor(entry: WorkCenterEntry, t: TFunction, serverNow: Date): string {
+// The tile's name, state and duration as one accessible name; the duration ticks in its own leaf,
+// so the tile does not draw itself again every second
+function TileLabel(props: { id: string; entry: WorkCenterEntry }): ReactNode {
+  const { t } = useTranslation()
+  const { entry } = props
+  const { state } = entry
   const name = [entry.name ?? entry.code, entry.name ? entry.code : null].filter(Boolean).join(' ')
-  const state = entry.state
-  if (!state) return name
-  const duration = state.since
-    ? ` ${formatDuration((serverNow.getTime() - Date.parse(state.since)) / 1000, t)}`
-    : ''
-  return `${name}, ${t(stateLabelKey(state.value))}${duration}`
+  return (
+    <span id={props.id} hidden>
+      {state ? `${name}, ${t(stateLabelKey(state.value))}` : name}
+      {state?.since && (
+        <>
+          {' '}
+          <Elapsed since={state.since} />
+        </>
+      )}
+    </span>
+  )
 }
 
 export const Tile = memo(function Tile(props: { entry: WorkCenterEntry }): ReactNode {
   const { t } = useTranslation()
-  const { serverClock } = useSession()
+  const labelId = useId()
   const { entry } = props
   const { state } = entry
   const tone = state ? pillState(state.value) : 'idle'
@@ -232,9 +241,10 @@ export const Tile = memo(function Tile(props: { entry: WorkCenterEntry }): React
   const operators = <Operators entry={entry} />
   return (
     <article
-      aria-label={labelFor(entry, t, serverClock ? serverClock.now() : new Date())}
+      aria-labelledby={labelId}
       className='flex flex-col overflow-hidden rounded-lg border border-line bg-surface'
     >
+      <TileLabel id={labelId} entry={entry} />
       {(state || (stateGap && stateGap !== 'hidden')) && (
         <div
           className={cn(
