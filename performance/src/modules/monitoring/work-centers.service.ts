@@ -18,7 +18,7 @@ import type { WorkCenterSnapshot } from '../../lib/internal-api/work-center.clie
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type { PassRequest, PassResult, PassStep, PassSummary } from '../oee/oee.compute.js'
-import { getPasses, type PassLoad, type PassOutcome, type PassPart } from '../oee/pass.cache.js'
+import { getPasses, type PassOutcome, type PassPart } from '../oee/pass.cache.js'
 import { logFailure, passErrorCode } from './failure-log.js'
 import { type MonitoringRange, resolveRange } from './range.js'
 import { deriveState } from './state.js'
@@ -254,12 +254,11 @@ export async function readWorkCenters(input: {
   const readShifts = shared(() => getShifts(ids, now))
 
   // Each work center's `full` pass over one of its shifts, by work center; none without that shift.
-  // The current shift's passes load in its own lane, the previous shift's as history.
+  // The current shift's passes load in its own lane, the previous shift's as history (passLoadOf).
   const passesOver = async (
     pick: (shifts: WorkCenterShifts) => MonitoringRange | null,
     step: PassStep,
     parts: PassPart[],
-    load: PassLoad,
   ): Promise<Map<string, PassOutcome>> => {
     const shifts = await readShifts()
     const requests = new Map<string, PassRequest>()
@@ -270,7 +269,7 @@ export async function readWorkCenters(input: {
       requests.set(workCenterId, { workCenterId, from, to, end, step, variant: 'full' })
     }
     if (requests.size === 0) return new Map()
-    const outcomes = await getPasses([...requests.values()], parts, load)
+    const outcomes = await getPasses([...requests.values()], parts)
     return new Map([...requests].map(([id, r]) => [id, outcomes.get(r) as PassOutcome]))
   }
 
@@ -291,19 +290,13 @@ export async function readWorkCenters(input: {
     }),
     // The keys GET /oee with range=currentShift or previousShift, and the series, use
     current: shared(() =>
-      passesOver(
-        shifts => resolveRange('currentShift', now, shifts),
-        'hour',
-        currentParts,
-        'currentShift',
-      ),
+      passesOver(shifts => resolveRange('currentShift', now, shifts), 'hour', currentParts),
     ),
     previous: shared(() =>
       passesOver(
         shifts => (shifts.current ? resolveRange('previousShift', now, shifts) : null),
         null,
         ['summary'],
-        'history',
       ),
     ),
   }

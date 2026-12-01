@@ -33,6 +33,7 @@ import oeeRoutes from './oee.routes.js'
 import { getSeries, type SeriesBucket } from './oee.series.js'
 import { calculate } from './oee.service.js'
 import { oeeSeriesQuerySchema } from './oee.validators.js'
+import * as passCache from './pass.cache.js'
 
 // A plant-local time on 2026-11-23 (Berlin, UTC+1), or on the given day
 const local = (hhmm: string, day = '2026-11-23', offset = '+01:00') =>
@@ -101,6 +102,53 @@ describe('getSeries', () => {
       range: { from: iso(local('06:00')), to: iso(local('13:42')) },
       oee: { status: 'ok' },
     })
+  })
+
+  it.each([
+    ['currentShift', 'currentShift'],
+    ['today', 'history'],
+    ['yesterday', 'history'],
+  ] as const)('[HIGH] range=%s loads its passes in the %s lane, as the Live floor would (owner, 2026-11-30)', async (range, load) => {
+    const wc = onShift(local('06:00'), local('14:00'))
+    now(local('10:42'))
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    await getSeries({ workCenterId: wc, range, ...system })
+
+    expect(passes).toHaveBeenCalledOnce()
+    expect(passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))).toEqual([load])
+  })
+
+  it.each([
+    ['currentShift', 'currentShift'],
+    ['today', 'history'],
+    ['yesterday', 'history'],
+  ] as const)('[HIGH] GET /oee range=%s loads its passes in the %s lane, as the Live floor would (owner, 2026-11-30)', async (range, load) => {
+    const wc = onShift(local('06:00'), local('14:00'))
+    now(local('10:42'))
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    await calculate({ workCenterId: wc, range, ...system })
+
+    expect(passes).toHaveBeenCalledOnce()
+    expect(passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))).toEqual([load])
+  })
+
+  it('[HIGH] GET /oee over a from/to reaching back before the current shift into it loads as history, whole', async () => {
+    const wc = onShift(local('06:00'), local('14:00'))
+    now(local('10:42'))
+    // The Live floor has read the work center's current shift
+    await getSeries({ workCenterId: wc, range: 'currentShift', ...system })
+    const passes = vi.spyOn(passCache, 'getPasses')
+
+    await calculate({
+      workCenterId: wc,
+      from: local('22:00', '2026-11-22'),
+      to: local('10:42'),
+      ...system,
+    })
+
+    expect(passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))).toEqual(['history'])
   })
 
   it('the same shift asked at 10:42 → 5 buckets, the last 10:00–10:42', async () => {

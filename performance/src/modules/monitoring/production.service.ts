@@ -265,12 +265,8 @@ export async function readProduction(
 
       const outcomes =
         plan.requests.length > 0
-          ? await getPasses(
-              plan.requests,
-              ['summary', 'buckets'],
-              // The current shift loads in its own lane, the other ranges as history
-              name === 'currentShift' ? 'currentShift' : 'history',
-            )
+          ? // The current shift loads in its own lane, the other ranges as history (passLoadOf)
+            await getPasses(plan.requests, ['summary', 'buckets'])
           : new Map<PassRequest, PassOutcome>()
       const passes: Array<{ summary: PassSummary; buckets: PassBucket[] }> = []
       const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []
