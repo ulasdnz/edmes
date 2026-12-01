@@ -85,7 +85,7 @@
 ### Hidden Fields (`select: false`)
 
 These fields are never returned in standard queries:
-- `password` — bcrypt hash, only selected for login verification
+- `password` — argon2id hash in the PHC string format (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`), only selected for login verification
 - `failedLoginAttempts` — brute force counter
 - `lastFailedLoginAt` — last failed login timestamp
 
@@ -427,7 +427,7 @@ The schemas own every index above: they are created at startup (`MONGO_INDEX_STR
 **File:** `user/src/database/seeders/user.seeder.ts`
 
 - Generates `N` users (default 10) using `@faker-js/faker`
-- All get password `'Test123456'` (bcrypt, 10 rounds)
+- All get password `'Test123456'` (argon2id, one hash shared by all)
 - Wipes collection first (`deleteMany({})`)
 - Uses `insertMany` — bypasses `save` hooks, so **audit log does not fire** for seeded data
 - No roles, specialities, or departments assigned

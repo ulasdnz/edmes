@@ -665,7 +665,7 @@ operators section through performance, with performance's names cache dropped be
   the burst's last 23 s or so; the 190 ms one did not. The 190 ms deadline stays for now, and the operators section
   answers `monitoring.section_unavailable` until the logins have cleared. The owner moved password checks off
   user-service's event loop to a session of its own (N2); the user deadline is resized after that fix, in that
-  session.
+  session. That fix and its measurement: [login-burst.md](login-burst.md).
 
 ## The call deadlines with the screens open together
 

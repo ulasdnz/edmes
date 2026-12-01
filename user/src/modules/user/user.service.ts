@@ -1,5 +1,4 @@
 import { type PaginatedResult, paginate } from '@mes/core/pagination'
-import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { config } from '../../config/index.js'
 import { SYSTEM_IDENTITY } from '../../constants/identity.js'
@@ -10,6 +9,7 @@ import { saveImage } from '../../core/middleware/upload.js'
 import { invalidateAuthCache } from '../../jobs/auth-cache.events.js'
 import { emitUserCreated, emitUserDeleted, emitUserUpdated } from '../../jobs/events.js'
 import { logger } from '../../lib/logger.js'
+import { hashPassword, verifyPassword } from '../../lib/password.js'
 import Role from '../role/role.model.js'
 import User, { type IUser } from './user.model.js'
 import type { AuthResponse, UserResponse } from './user.types.js'
@@ -30,7 +30,7 @@ export const registerUser = async (data: RegisterInput): Promise<UserResponse> =
     throw new CustomError(409, 'user.email_in_use')
   }
 
-  const hashedPassword = await bcrypt.hash(data.password, 10)
+  const hashedPassword = await hashPassword(data.password)
 
   const user = await User.create({
     ...data,
@@ -69,7 +69,7 @@ export const loginUser = async (data: LoginInput): Promise<AuthResponse> => {
   }
 
   // ── Password comparison ──────────────────────────────────────────────────
-  const isValid = await bcrypt.compare(data.password, user.password)
+  const isValid = await verifyPassword(data.password, user.password)
 
   if (!isValid) {
     await recordFailedLogin(
@@ -508,7 +508,7 @@ export const adminCreateUser = async (data: AdminCreateUserInput): Promise<UserR
     throw new CustomError(409, 'user.email_in_use')
   }
 
-  const hashedPassword = await bcrypt.hash(data.password, 10)
+  const hashedPassword = await hashPassword(data.password)
 
   const user = await User.create({
     ...data,
@@ -575,7 +575,7 @@ export const adminResetPassword = async (
     throw new CustomError(404, 'user.not_found')
   }
 
-  const hashedPassword = await bcrypt.hash(data.password, 10)
+  const hashedPassword = await hashPassword(data.password)
 
   user.password = hashedPassword
   user.passwordChangedAt = new Date()
