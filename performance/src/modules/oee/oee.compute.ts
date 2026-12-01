@@ -50,6 +50,9 @@ export interface PassRequest {
   shiftOccurrences?: ShiftOccurrence[]
   // `production` computes production and plan only: no unplanned stops, no OEE factor
   variant: 'full' | 'production'
+  // Until when the pass is kept once its period has closed (closed-period figures spec, section 3):
+  // the moment the range that reads it can no longer ask for it. Not part of the key.
+  keepUntil?: Date
 }
 
 export interface TelemetryFacts {
