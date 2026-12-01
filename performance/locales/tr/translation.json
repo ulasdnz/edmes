@@ -34,7 +34,8 @@
   },
   "monitoring": {
     "section_unavailable": "Bu bilgi şu anda yüklenemiyor. Lütfen biraz sonra tekrar deneyin.",
-    "no_context": "Bu iş merkezinde şu anda çalışan bir vardiya yok."
+    "no_context": "Bu iş merkezinde şu anda çalışan bir vardiya yok.",
+    "productivity_not_calculable": "Bu iş merkezlerindeki bir iş emrinin verimliliği hesaplanamıyor; örneğin ona uygulanabilecek bir ürün standardı yok. Bu iş emri fabrika verimliliğine katılmadı; eksik ürün standartlarını ekleyin."
   },
   "diagnostic": {
     "no_job_order_in_range": "İstenen zaman aralığında iş emri bulunamadı",

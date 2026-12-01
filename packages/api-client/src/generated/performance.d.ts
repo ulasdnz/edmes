@@ -739,7 +739,7 @@ export interface paths {
         };
         /**
          * Plant OEE, work centers by state and the current shifts
-         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null.
+         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null. A job order whose productivity cannot be calculated (such as one with no product standard) is left out of the productivity weights, and its work centers are named in a monitoring.productivity_not_calculable entry.
          */
         get: {
             parameters: {
@@ -797,7 +797,7 @@ export interface paths {
                                     /** @enum {string} */
                                     part: "oee" | "states" | "shifts";
                                     /** @enum {string} */
-                                    code: "monitoring.section_unavailable" | "error.tag_kind_mismatch";
+                                    code: "monitoring.section_unavailable" | "error.tag_kind_mismatch" | "monitoring.productivity_not_calculable";
                                     workCenterIds?: string[];
                                     message: string;
                                 }[];

@@ -498,7 +498,8 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - the standard changes from 40/min to 60/min halfway → `plan` = 40 × the planned minutes before the change + 60 × the planned minutes after it
 - the same standard change → `byUom.pcs.planMinutes` is still the planned minutes (each segment's plan ÷ its own rate, summed)
 - two job orders of different units on one work center → `byUom` has both, each with its own `good`, `plan`, `scrap` and `planMinutes`
-- `composition.plannedMs` and `composition.runMs` equal the availability result's `oeeEligibleTimeMs` and `effectiveRunTimeMs`; `composition.jobs` equal the productivity breakdown's ratios and run times
+- CHANGED (Ruling 59): `composition.plannedMs` and `composition.runMs` equal the availability result's `oeeEligibleTimeMs` and `effectiveRunTimeMs`; `composition.jobs` equal the productivity breakdown's ratios and run times of the jobs that can be calculated; `composition.notCalculableJobs` is 0 when every job can
+- [Ruling 59] a job whose productivity cannot be calculated (no standard) → left out of `composition.jobs` and counted in `composition.notCalculableJobs`; `plannedMs`, `runMs` and `quality` unchanged
 - a job started before the shift → `jobProduced` > `produced`
 - `planToEnd` with 3 h left, a recorded 30 min planned stop in it, at 40/min → 6,000
 - `summary.oee` carries `status, oee, availability, productivity, quality` as unrounded ratios
@@ -574,7 +575,7 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - every needed key is read with one `MGET`
 - the four parts (`summary`, `timeline`, `buckets`, `detail`) of each computed pass are written with one pipeline
 - `countPass` is called with the number of passes computed
-- CHANGED (Ruling 57): keys are `pass:v2:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}` under the service's Redis prefix
+- CHANGED (Rulings 57 and 59): keys are `pass:v3:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}` under the service's Redis prefix
 
 ### boundaries
 - a pass over a live period → its keys expire after 30 s
@@ -826,6 +827,11 @@ RESOLVED: `oee.previous` composes the same work centers as `oee.current` (those 
 RESOLVED: run time with no output enters productivity with ratio 0 and its run time, as the formula says; the §3.3 edge case means a job order with job time but no run time (machine stopped all along), which adds no weight to productivity or quality (reason: a machine running without output is a real speed loss; a stopped machine is an availability loss; spec wording clarified).
 - [HIGH] a job with 120 min run time and 0 output → productivity sums gain 0 × 120 in the numerator and 120 in the denominator
 - [HIGH] a job with 120 min job time and 0 run time → availability counts 120 planned minutes with no run; productivity and quality get no weight from it
+
+Ruling 59 (owner's question M2, decided 2026-12-01): a job order whose productivity cannot be calculated leaves productivity's weights, and the plant answer names its work centers.
+- [Ruling 59] a job order whose productivity cannot be calculated (its product has no standard) beside one at 0.90 → plant productivity 0.90, not lowered by it; availability and quality unchanged; `workCenterCount` counts both
+- [Ruling 59] the work centers whose current-shift productivity had such a job → one `{ part: 'oee', code: 'monitoring.productivity_not_calculable', workCenterIds }` entry in `errors`, with its message in every performance locale; `oee` still composed
+- [Ruling 59] a job with run time and 0 output can be calculated → it counts with ratio 0, as the 120-minute line above says, and is not named in `errors`
 
 RESOLVED: `monitoring/plant` isolates its three parts like 3.1's sections: HTTP 200, a failed part (`oee`, `states`, `shifts`) is `null` with `{ part, code: 'monitoring.section_unavailable' }` in `errors` and one `warn` log. `monitoring/production` is one part: when a dependency fails it answers 503 `monitoring.section_unavailable` (reason: the spec's "one failing part does not fail the response" applies where there are parts; a chart without production or plan has nothing true to draw).
 - [HIGH] telemetry stops answering → `monitoring/plant` 200 with `oee: null` and its error, `states` and `shifts` present; `monitoring/production` 503 `monitoring.section_unavailable`

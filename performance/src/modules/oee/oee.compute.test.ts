@@ -384,6 +384,40 @@ describe('computePass OEE summary', () => {
     })
   })
 
+  it('[Ruling 59] composition: a job whose productivity cannot be calculated (no standard) is left out of jobs and counted in notCalculableJobs; plannedMs, runMs and quality are unchanged', () => {
+    const f = shiftFacts({
+      jobWindows: [job('jo-a', at('06:00'), at('08:00')), job('jo-1', at('08:00'), at('10:00'))],
+      standards: { 'jo-a': [], 'jo-1': [standard(40)] },
+    })
+    const r = request()
+    const ctx = measured(f, r, counter(45))
+    const { composition } = computePass(ctx, r).summary
+    const output = computeOee(ctx, { from: r.from, to: r.to })
+
+    expect(output.productivity.jobOrders.map(j => [j.jobOrderId, j.notCalculable])).toEqual([
+      ['jo-a', true],
+      ['jo-1', false],
+    ])
+    const calculable = output.productivity.jobOrders[1]
+    expect(composition?.jobs).toEqual([
+      { runMs: calculable?.productionRunMs, ratio: calculable?.ratio },
+    ])
+    expect(composition?.notCalculableJobs).toBe(1)
+    expect(composition?.plannedMs).toBe(output.availability.oeeEligibleTimeMs)
+    expect(composition?.runMs).toBe(output.availability.effectiveRunTimeMs)
+    expect(composition?.quality).toEqual({
+      status: output.quality.status,
+      ratio: output.quality.ratio,
+    })
+  })
+
+  it('[Ruling 59] composition: every job calculable → notCalculableJobs 0', () => {
+    const r = request()
+    const { composition } = computePass(measured(shiftFacts(), r, steady), r).summary
+
+    expect(composition?.notCalculableJobs).toBe(0)
+  })
+
   // 44 counts a minute against a 40/min standard, with no adjustment: the job runs at 1.10
   const fastJob = (allowProductivityOver100: boolean) => {
     const f = shiftFacts({
