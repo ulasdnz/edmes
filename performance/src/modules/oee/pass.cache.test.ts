@@ -697,7 +697,7 @@ describe('getPasses in slices of the event loop', () => {
     expect(order.indexOf('waiting work')).toBeGreaterThanOrEqual(0)
     expect(order.indexOf('waiting work')).toBeLessThan(order.lastIndexOf('set'))
     // Written whole all the same
-    expect(await raw.keys('performance:pass:v1:*')).toHaveLength(40)
+    expect(await raw.keys('performance:pass:v3:*')).toHaveLength(40)
   })
 
   it('answers exactly what one unsliced load answers', async () => {
