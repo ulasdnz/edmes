@@ -226,7 +226,7 @@
 > plan-task: 7
 
 ### happy path
-- one request `include=state,job,production,oee,operators` without `workCenterIds` for a Viewer
+- one request `include=state,job,production,operators,oee` without `workCenterIds` for a Viewer
 - tiles in `code` order; INJ-01 → "18,400 / 24,000 pcs", "77%", "Produced this shift 18,400 pcs", "Shift OEE 78.2%"
 - speed tile with `unit: 'm/min'` → "Speed 12.4 m/min"; `unit: null` → "Speed 12.4"
 - chips "All 10", "Running 6", "Unplanned stop 1", "Planned stop 2", "Idle 1"; clicking Idle → `onStateChange('idle')`; `state='idle'` → idle tiles only

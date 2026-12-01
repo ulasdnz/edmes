@@ -88,6 +88,7 @@ export const tr: typeof en = {
     producedThisShift: 'Bu vardiyada üretilen',
     shiftOee: 'Vardiya OEE',
     noOperator: 'Giriş yapmış operatör yok',
+    noneInState: 'Bu durumda iş merkezi yok',
   },
   home: {
     emptyTitle: 'Henüz gösterilecek bir şey yok',

@@ -318,6 +318,9 @@ describe('monitoring patcher', () => {
       { ...before[1], state: stopped, stops: openStop },
       before[2],
     ])
+    // the entries no event touched are the same objects, so a memoised row does not render again
+    expect(overview.data()[0]).toBe(before[0])
+    expect(overview.data()[2]).toBe(before[2])
   })
 
   it('patches the Live floor list with state, job and operators only', async () => {

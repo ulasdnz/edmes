@@ -445,4 +445,44 @@ describe('live floor', () => {
     await has(tile, 'Vardiya OEE')
     await has(tile, 'Bu vardiyada üretilen')
   })
+  // scenario: LiveFloor / authorization / none of the five sections → no-permission state, no request
+  it('says there is no access and asks nothing without any of the five sections', async () => {
+    const asked = serve(tenWorkCenters(), { permissions: ['accessWebApp', 'readSchedules'] })
+    const screen = await show()
+    await expect.element(screen.getByText('You don’t have access to Live floor')).toBeVisible()
+    expect(monitoringRequests(asked)).toHaveLength(0)
+  })
+
+  it('ignores a state filter in the address when the state section is not permitted', async () => {
+    const jobOnly = entry('JO-01')
+    serve(
+      [
+        {
+          workCenterId: jobOnly.workCenterId,
+          code: jobOnly.code,
+          name: jobOnly.name,
+          job: jobOnly.job,
+          errors: [],
+        },
+      ],
+      {
+        permissions: ['accessWebApp', 'readJobOrders'],
+      },
+    )
+    const screen = await show({ state: 'running' })
+    await expect.element(screen.getByRole('article', { name: /JO-01/ })).toBeVisible()
+  })
+
+  it.each([
+    ['en', 'No work centers in this state', 'Idle 0'],
+    ['tr', 'Bu durumda iş merkezi yok', 'Boşta 0'],
+  ] as const)('keeps the chips and says so when no work center is in the chosen state (%s)', async (language, line, chip) => {
+    serve([entry('INJ-01')])
+    const onStateChange = vi.fn()
+    const screen = await show({ state: 'idle', onStateChange }, language)
+    await expect.element(screen.getByText(line)).toBeVisible()
+    expect(screen.getByRole('article').elements()).toHaveLength(0)
+    await screen.getByRole('button', { name: chip }).click()
+    expect(onStateChange).toHaveBeenCalledExactlyOnceWith('idle')
+  })
 })

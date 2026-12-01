@@ -17,6 +17,8 @@ export const Route = createFileRoute('/_app/live-floor')({
 function LiveFloor() {
   const { t } = useTranslation()
   const { canSee } = Route.useRouteContext()
+  const navigate = Route.useNavigate()
+  const { state } = Route.useSearch()
   if (!canSee) {
     return (
       <NoPermission
@@ -25,8 +27,6 @@ function LiveFloor() {
       />
     )
   }
-  const navigate = Route.useNavigate()
-  const { state } = Route.useSearch()
   return (
     <LiveFloorPage
       state={state}

@@ -144,7 +144,9 @@ export function LiveFloorPage(props: {
   for (const entry of entries) {
     if (entry.state) counts[entry.state.value]++
   }
-  const shown = props.state ? entries.filter(entry => entry.state?.value === props.state) : entries
+  // Without the state section the chips are hidden and a filter in the address cannot be undone
+  const filter = include.includes('state') ? props.state : undefined
+  const shown = filter ? entries.filter(entry => entry.state?.value === filter) : entries
 
   return (
     <>
@@ -152,20 +154,26 @@ export function LiveFloorPage(props: {
         {title}
         <Header entries={entries} shifts={query.data.meta.shifts ?? []} />
       </div>
-      {include.includes('state') && (
+      {include.includes('state') ? (
         <StateFilterChips
-          value={props.state}
+          value={filter}
           total={entries.length}
           counts={counts}
           onChange={props.onStateChange}
         />
-      )}
+      ) : null}
       <ConnectionBanner />
-      <div className={GRID}>
-        {shown.map(entry => (
-          <Tile key={entry.workCenterId} entry={entry} />
-        ))}
-      </div>
+      {shown.length === 0 ? (
+        <p className='px-1 py-8 text-center text-[13px] text-text-2'>
+          {t('liveFloor.noneInState')}
+        </p>
+      ) : (
+        <div className={GRID}>
+          {shown.map(entry => (
+            <Tile key={entry.workCenterId} entry={entry} />
+          ))}
+        </div>
+      )}
     </>
   )
 }

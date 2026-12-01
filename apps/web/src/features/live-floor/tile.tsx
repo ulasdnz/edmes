@@ -6,7 +6,7 @@ import { Skeleton } from '@mes/ui/components/skeleton'
 import { StatePill } from '@mes/ui/components/state-pill'
 import { cn } from '@mes/ui/lib/utils'
 import type { TFunction } from 'i18next'
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Elapsed } from '../monitoring/elapsed'
 import { formatDuration, formatPercent, formatQuantity } from '../monitoring/format'
@@ -252,7 +252,7 @@ function labelFor(entry: WorkCenterEntry, t: TFunction, serverNow: Date): string
   return `${name}, ${t(stateLabelKey(state.value))}${duration}`
 }
 
-export function Tile(props: { entry: WorkCenterEntry }): ReactNode {
+export const Tile = memo(function Tile(props: { entry: WorkCenterEntry }): ReactNode {
   const { t } = useTranslation()
   const { serverClock } = useSession()
   const { entry } = props
@@ -316,4 +316,4 @@ export function Tile(props: { entry: WorkCenterEntry }): ReactNode {
       </div>
     </article>
   )
-}
+})

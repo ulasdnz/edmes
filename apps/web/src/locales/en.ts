@@ -88,6 +88,7 @@ export const en = {
     producedThisShift: 'Produced this shift',
     shiftOee: 'Shift OEE',
     noOperator: 'No operator checked in',
+    noneInState: 'No work centers in this state',
   },
   home: {
     emptyTitle: 'Nothing to show yet',
