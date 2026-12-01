@@ -1,7 +1,7 @@
 import { buildAuthContextCacheKey } from '@mes/auth'
 import { runInContext } from '@mes/core'
 import { createStreamConsumer } from '@mes/events'
-import { sharedCacheInvalidate } from '../lib/cache.js'
+import { sharedCacheDel } from '../lib/cache.js'
 import { logger } from '../lib/logger.js'
 import { streamClient } from '../lib/redis.js'
 
@@ -10,7 +10,9 @@ const CONSUMER_ID = `prod-${process.pid}`
 const streams = {
   'events.user': {
     'user.updated': async (data: { userId: string }) => {
-      await sharedCacheInvalidate(buildAuthContextCacheKey(data.userId))
+      // user-service bumped the generation before it emitted this; a bump here as well would only
+      // split the loads that share one generation, so a plain delete is enough
+      await sharedCacheDel(buildAuthContextCacheKey(data.userId))
       logger.debug('Invalidated auth context cache', {
         event: 'cache.auth_context.invalidated',
         userId: data.userId,

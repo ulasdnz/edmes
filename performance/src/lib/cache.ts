@@ -35,4 +35,5 @@ export const cacheWrapDedup = counted(cache.cacheWrapDedup)
 export const {
   cacheWrapVersioned: sharedCacheWrapVersioned,
   cacheInvalidate: sharedCacheInvalidate,
+  cacheDel: sharedCacheDel,
 } = shared

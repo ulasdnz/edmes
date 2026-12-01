@@ -9,4 +9,5 @@ export const { cacheGet, cacheSet, cacheDel, cacheDelPattern, cacheWrap, cacheWr
 export const {
   cacheWrapVersioned: sharedCacheWrapVersioned,
   cacheInvalidate: sharedCacheInvalidate,
+  cacheDel: sharedCacheDel,
 } = shared

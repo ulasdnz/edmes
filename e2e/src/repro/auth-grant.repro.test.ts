@@ -95,6 +95,7 @@ it('counts 404s on fresh work centers', { timeout: 3_600_000 }, async () => {
         notFound: notFound.length,
         notFoundCodes: [...new Set(notFound.map(a => a.code))],
         authKeys: await redisCli('--scan', '--pattern', 'auth:*'),
+        generation: await redisCli('GET', `auth:ctx:${userId}:gen`),
         other: other.map(a => `${a.status} ${a.code}`),
         missingFromCache: cached.startsWith('{')
           ? ids.filter(id => !cachedIds.includes(id)).length

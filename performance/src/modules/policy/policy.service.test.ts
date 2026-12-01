@@ -30,6 +30,7 @@ vi.mock('../../lib/cache.js', () => ({
   cacheWrapDedup: vi.fn(),
   sharedCacheWrapVersioned: vi.fn(),
   sharedCacheInvalidate: vi.fn(),
+  sharedCacheDel: vi.fn(),
 }))
 
 const { getWorkCenter } = vi.hoisted(() => ({
