@@ -43,8 +43,9 @@ const readLatest = async (tagId: string, unit: string | null, stats: { documents
 
 /**
  * Summarizes many tags in one call. The tags are read with one `find`, the edge devices of the
- * items that ask for `device` and the tag types of those that ask for `latest` with one more each, whatever the number of items; the windows of each
- * item go through the multi-window calculations, all items in parallel.
+ * items that ask for `device` and the tag types of those that ask for `latest` with one more
+ * each, whatever the number of items; the windows of each item go through the multi-window
+ * calculations, all items in parallel.
  */
 export const getSummariesBatch = async (
   items: SummaryBatchRequest[],

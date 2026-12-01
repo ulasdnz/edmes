@@ -128,6 +128,50 @@ describe('getSummariesBatch', () => {
     })
   })
 
+  it('reads no tag type for items that do not ask for latest', async () => {
+    const tagType = await TagType.create({ name: `Speed ${new Types.ObjectId()}`, unit: 'm/min' })
+    const tag = await Tag.create({
+      name: 'Press counter',
+      tagTypeId: tagType._id,
+      behavior: 'counter',
+    })
+    await ingestValue(tag, 1000, at(0))
+    await ingestValue(tag, 1010, at(1))
+    const typeFind = vi.spyOn(TagType, 'find')
+    const info = vi.spyOn(logger, 'info')
+
+    await getSummariesBatch([{ tagId: tag.id, produced: [win(at(0), at(1))] }])
+
+    expect(typeFind).not.toHaveBeenCalled()
+    const calls = info.mock.calls as unknown as Array<[string, Record<string, unknown>]>
+    const line = calls.find(([, meta]) => meta?.event === 'historian.summary_batch')
+    // 1 tag + 2 counter samples, no tag type
+    expect(line?.[1].documentsRead).toBe(3)
+  })
+
+  it('reads the tag types of many tags of one type with one find', async () => {
+    const tagType = await TagType.create({ name: `Speed ${new Types.ObjectId()}`, unit: 'm/min' })
+    const tags = await Promise.all(
+      Array.from({ length: 5 }, (_, n) =>
+        Tag.create({ name: `Loom ${n}`, tagTypeId: tagType._id, behavior: 'speed' }),
+      ),
+    )
+    for (const tag of tags) await ingestValue(tag, 300, at(1))
+    const typeFind = vi.spyOn(TagType, 'find')
+    const info = vi.spyOn(logger, 'info')
+
+    const data = await getSummariesBatch(
+      tags.map(tag => ({ tagId: tag.id, latest: true as const })),
+    )
+
+    expect(typeFind).toHaveBeenCalledTimes(1)
+    for (const tag of tags) expect(data[tag.id]?.latest?.unit).toBe('m/min')
+    const calls = info.mock.calls as unknown as Array<[string, Record<string, unknown>]>
+    const line = calls.find(([, meta]) => meta?.event === 'historian.summary_batch')
+    // 5 tags + 1 tag type + 5 latest samples
+    expect(line?.[1].documentsRead).toBe(11)
+  })
+
   it('answers device as the status of the edge device whose deviceKey the tag carries', async () => {
     await createDevice('press-1', 'online')
     await createDevice('press-2', 'offline')

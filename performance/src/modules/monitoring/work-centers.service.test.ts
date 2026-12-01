@@ -603,26 +603,20 @@ describe('GET /monitoring/work-centers: sections', () => {
     expect((rowOf(res.body, counted).production as Record<string, unknown>).speed).toBeNull()
   })
 
-  it('production.speed carries unit null when telemetry answers none', async () => {
+  it('production.speed carries unit null when the answer has no unit', async () => {
     const speed = workCenter({
       snapshot: {
         productivityMode: 'speed_based',
         tagBindings: { speedTagId: 'speed-tag', runModeTagId: 'run-tag' },
       },
     })
-    floor.speeds.set('speed-tag', {
-      value: 310,
-      occurredAt: iso(local('10:41:58')),
-      unit: null,
-    })
+    floor.speeds.set('speed-tag', { value: 310, occurredAt: iso(local('10:41:58')) })
 
     const res = await get(caller({ workCenterIds: [speed] }), { include: 'production' })
 
-    expect((rowOf(res.body, speed).production as Record<string, unknown>).speed).toEqual({
-      value: 310,
-      occurredAt: iso(local('10:41:58')),
-      unit: null,
-    })
+    const answered = (rowOf(res.body, speed).production as Record<string, unknown>).speed
+    expect(answered).toEqual({ value: 310, occurredAt: iso(local('10:41:58')), unit: null })
+    expect(answered).toHaveProperty('unit', null)
   })
 
   it('production.asOf and oee.asOf = the pass to, now floored to 30 s (07:42:11 → 07:42:00)', async () => {
