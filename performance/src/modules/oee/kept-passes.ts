@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Types } from 'mongoose'
 import { logger } from '../../lib/logger.js'
+import { slicer } from '../../lib/slices.js'
 import { retryDelayMs } from '../run-mode/run-mode.decisions.js'
 import { KeptPass } from './kept-pass.model.js'
 import type { PassRequest, PassResult } from './oee.compute.js'
@@ -109,8 +110,10 @@ export async function readKept(
     })
     return found
   }
-  if (!trusted) return found
+  // A long range reads thousands: they are parsed in slices of the event loop, a pass at a time
+  const slice = slicer()
   for (const doc of docs) {
+    await slice()
     try {
       const all = JSON.parse(doc.parts) as PassResult
       found.set(doc.key, Object.fromEntries(parts.map(part => [part, all[part]])))
@@ -122,7 +125,8 @@ export async function readKept(
       })
     }
   }
-  return found
+  // A drop that failed meanwhile may have left one of them wrong
+  return trusted ? found : new Map()
 }
 
 /**
@@ -136,8 +140,12 @@ export async function writeKept(passes: KeptWrite[], since: number): Promise<voi
   const fresh = passes.filter(p => p.request.keepUntil !== undefined && !reached(p))
   if (fresh.length === 0) return
   try {
-    await KeptPass.bulkWrite(
-      fresh.map(({ key, request, result, tagId }) => ({
+    // Each pass serialised in slices of the event loop, as writeParts does
+    const slice = slicer()
+    const writes = []
+    for (const { key, request, result, tagId } of fresh) {
+      await slice()
+      writes.push({
         updateOne: {
           filter: { key },
           update: {
@@ -153,9 +161,9 @@ export async function writeKept(passes: KeptWrite[], since: number): Promise<voi
           },
           upsert: true,
         },
-      })),
-      { ordered: false },
-    )
+      })
+    }
+    await KeptPass.bulkWrite(writes, { ordered: false })
     const late = fresh.filter(reached).map(p => p.key)
     if (late.length > 0) await KeptPass.deleteMany({ key: { $in: late } })
     // The passes no range asks for any more: the store grows only with writes, so it is bounded
