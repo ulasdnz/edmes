@@ -762,19 +762,19 @@ export interface paths {
                                     current: {
                                         /** @enum {string} */
                                         status: "ok" | "no_context";
-                                        oee: number;
+                                        oee: number | null;
                                         availability: number;
-                                        productivity: number;
-                                        quality: number;
+                                        productivity: number | null;
+                                        quality: number | null;
                                         asOf: string;
                                     };
                                     previous: {
                                         /** @enum {string} */
                                         status: "ok" | "no_context";
-                                        oee: number;
+                                        oee: number | null;
                                         availability: number;
-                                        productivity: number;
-                                        quality: number;
+                                        productivity: number | null;
+                                        quality: number | null;
                                     } | null;
                                     workCenterCount: number;
                                 } | null;

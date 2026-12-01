@@ -20,12 +20,14 @@ export const PARTS = ['oee', 'states', 'shifts'] as const
 
 export type Part = (typeof PARTS)[number]
 
+// A factor with no weight is null, not 0 (Ruling 60): productivity with no job run time, quality
+// with no net run time, and the OEE with either of them null, unless availability is 0
 export interface PlantRatios {
   status: 'ok' | 'no_context'
-  oee: number
+  oee: number | null
   availability: number
-  productivity: number
-  quality: number
+  productivity: number | null
+  quality: number | null
 }
 
 export interface PlantOee {
@@ -69,6 +71,9 @@ function shared<T>(read: () => Promise<T>): () => Promise<T> {
  *   productivity cannot be calculated not entering (Ruling 59);
  * - quality = Σ (quality × net run) ÷ Σ net run, net run being the same Σ (ratio × run), so that
  *   OEE = A × P × Q = good output time ÷ planned time.
+ * Productivity is null when Σ job run is 0 and quality when Σ net run is 0: nothing ran to weigh
+ * them, and 0% would read as bad production. The OEE is A × P × Q when all three are numbers, 0 when
+ * availability is 0, and null otherwise (Ruling 60).
  * A work center with no planned time (no job order in its shift) adds nothing to any sum and is not
  * counted; with none left the status is no_context.
  */
@@ -97,21 +102,21 @@ export function composePlant(summaries: PassSummary[]): {
   }
   if (workCenterCount === 0) {
     return {
-      ratios: { status: 'no_context', oee: 0, availability: 0, productivity: 0, quality: 0 },
+      ratios: { status: 'no_context', oee: 0, availability: 0, productivity: null, quality: null },
       workCenterCount,
     }
   }
   const availability = runMs / plannedMs
-  const productivity = jobRunMs > 0 ? netRunMs / jobRunMs : 0
-  const quality = netRunMs > 0 ? goodRunMs / netRunMs : 0
+  const productivity = jobRunMs > 0 ? netRunMs / jobRunMs : null
+  const quality = netRunMs > 0 ? goodRunMs / netRunMs : null
+  const oee =
+    productivity !== null && quality !== null
+      ? availability * productivity * quality
+      : availability === 0
+        ? 0
+        : null
   return {
-    ratios: {
-      status: 'ok',
-      oee: availability * productivity * quality,
-      availability,
-      productivity,
-      quality,
-    },
+    ratios: { status: 'ok', oee, availability, productivity, quality },
     workCenterCount,
   }
 }

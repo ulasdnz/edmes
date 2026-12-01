@@ -245,6 +245,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
   - productivity = Σ (job ratio × job run time) ÷ Σ job run time, over every job order of every work center. A ratio above 1 is capped at 1 when the policy does not allow productivity over 100%. This is the policy's `run_time_weighted_ratio` rule carried across work centers, and it is the only rule that works across units;
   - quality = Σ (work center quality × its net run time) ÷ Σ net run time, where net run time = Σ job ratio × job run time;
   - OEE = availability × productivity × quality, which equals good output time ÷ planned time.
+  - A factor with no weight is `null`, not 0 (Ruling 60): productivity is `null` when Σ job run time is 0, quality `null` when Σ net run time is 0. OEE is availability × productivity × quality when all three are numbers, 0 when availability is 0 (job time with no run time is a real loss), and `null` otherwise. A 0% productivity or quality with nothing run would read as bad production and make the biggest loss arbitrary. `status` keeps its meaning: `no_context` means no planned time, and then productivity and quality are `null` while availability and OEE stay 0.
 - **Edge cases:**
   - A work center without a job order in its shift has no planned time and adds nothing to any sum. It does not pull the plant down. When no work center has a job order, `current.status` is `no_context`, never 0%.
   - Several job orders in one shift each enter with their own run time and ratio, clipped to the shift.
@@ -254,7 +255,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
   - Work centers on different shifts each count inside their own shift; their times add up.
   - A machine that ran for 2 minutes weighs 2 minutes, not as much as one that ran 4 hours. That is why the plant OEE is not the average of the rows.
 - The composition reads the work centers' passes that 3.1 already calculates, and calculates nothing else.
-- The biggest loss is the lowest factor; the client picks it.
+- The biggest loss is the lowest factor among those that are numbers; the client picks it.
 - The three parts are isolated like 3.1's sections: a part whose dependency does not answer is `null`, with `{ part, code: 'monitoring.section_unavailable' }` in `errors`, and the answer is still 200. For a dependency that is down the figure is complete or absent: the load failing, or a batch call the passes need failing, leaves `oee` `null` (or only `previous`, when only the previous shift's passes failed).
 - A work center whose own pass fails while the load succeeded (its tag cannot measure its mode, `error.tag_kind_mismatch`, or its computation fails, `monitoring.section_unavailable`) is left out of `oee.current` and `oee.previous`, which are composed over the work centers that computed (owner, 2026-11-29: "Kalanlarla göster", show it with the rest). `errors` gets one `{ part: 'oee', code, workCenterIds }` entry per code, over both shifts. `oee.workCenterCount` keeps its meaning: the work centers composed into `current` (those with planned time in their current shift), so a work center left out is not counted. When every work center with a shift now is left out, `oee` is `null`, with those entries. `states` and `shifts` do not change.
 - Permission: `readPlantMetrics`.

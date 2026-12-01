@@ -9,12 +9,14 @@ import { securityRequirement } from '../../lib/openapi/setup.js'
 // Instants are ISO 8601 UTC ending in Z
 const instant = z.string()
 
+// A factor with no weight is null: productivity with no job run time, quality with no net run
+// time; the OEE is A × P × Q when all three are numbers, 0 when availability is 0, else null
 const ratiosSchema = z.object({
   status: z.enum(['ok', 'no_context']),
-  oee: z.number(),
+  oee: z.number().nullable(),
   availability: z.number(),
-  productivity: z.number(),
-  quality: z.number(),
+  productivity: z.number().nullable(),
+  quality: z.number().nullable(),
 })
 
 const plantSchema = z.object({

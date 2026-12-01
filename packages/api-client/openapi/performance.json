@@ -2511,16 +2511,25 @@
                                       ]
                                     },
                                     "oee": {
-                                      "type": "number"
+                                      "type": [
+                                        "number",
+                                        "null"
+                                      ]
                                     },
                                     "availability": {
                                       "type": "number"
                                     },
                                     "productivity": {
-                                      "type": "number"
+                                      "type": [
+                                        "number",
+                                        "null"
+                                      ]
                                     },
                                     "quality": {
-                                      "type": "number"
+                                      "type": [
+                                        "number",
+                                        "null"
+                                      ]
                                     },
                                     "asOf": {
                                       "type": "string"
@@ -2549,16 +2558,25 @@
                                           ]
                                         },
                                         "oee": {
-                                          "type": "number"
+                                          "type": [
+                                            "number",
+                                            "null"
+                                          ]
                                         },
                                         "availability": {
                                           "type": "number"
                                         },
                                         "productivity": {
-                                          "type": "number"
+                                          "type": [
+                                            "number",
+                                            "null"
+                                          ]
                                         },
                                         "quality": {
-                                          "type": "number"
+                                          "type": [
+                                            "number",
+                                            "null"
+                                          ]
                                         }
                                       },
                                       "required": [

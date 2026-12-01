@@ -62,10 +62,10 @@ import workCenterRoutes from './work-centers.routes.js'
 
 type Ratios = {
   status: string
-  oee: number
+  oee: number | null
   availability: number
-  productivity: number
-  quality: number
+  productivity: number | null
+  quality: number | null
 }
 type PlantAnswer = {
   oee: {
@@ -507,6 +507,56 @@ describe('GET /monitoring/plant: edge cases', () => {
 
     expect(data.oee?.current.productivity).toBeCloseTo((1 * 120 + 0 * 120) / 240, 10)
     expect(data.errors).toEqual([])
+  })
+
+  it('[Ruling 60] every work center has job time and no run time → availability 0, productivity null, quality null, OEE 0; status ok', async () => {
+    for (const _ of [1, 2]) {
+      const down = workCenter({ counts: 0 })
+      job(down, local('06:00'), null)
+      await unplannedStop(down, local('06:00'), null)
+    }
+
+    const { oee } = await plant()
+
+    expect(oee?.current).toEqual({
+      status: 'ok',
+      oee: 0,
+      availability: 0,
+      productivity: null,
+      quality: null,
+      asOf: iso(local('10:42')),
+    })
+    expect(oee?.workCenterCount).toBe(2)
+  })
+
+  it('[Ruling 60] run time with no job order in the productivity weights (its only job cannot be calculated) → availability 1, productivity null, quality null, OEE null; status ok', async () => {
+    const wc = workCenter({ counts: 30 })
+    floor.standards.set(job(wc, local('06:00'), null), [])
+
+    const current = await currentOf()
+
+    expect(current).toEqual({
+      status: 'ok',
+      oee: null,
+      availability: 1,
+      productivity: null,
+      quality: null,
+      asOf: iso(local('10:42')),
+    })
+  })
+
+  it('[Ruling 60] no work center with a job order → no_context; productivity and quality null, availability and OEE 0 as before', async () => {
+    workCenter()
+
+    const current = await currentOf()
+
+    expect(current).toMatchObject({
+      status: 'no_context',
+      oee: 0,
+      availability: 0,
+      productivity: null,
+      quality: null,
+    })
   })
 
   it('[HIGH] a job with 120 min job time and 0 run time → availability counts 120 planned minutes with no run; productivity and quality get no weight from it', async () => {

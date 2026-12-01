@@ -808,6 +808,7 @@ RESOLVED: over the whole job window, minus planned stops, as spec §3.2's formul
 - a job ratio of 1.10 when the policy forbids productivity over 100% → counts as 1.00
 - a job ratio of 1.10 when the policy allows it → counts as 1.10
 - no work center with a job order → `current.status` `no_context`, never 0
+- [Ruling 60] the same → `productivity` and `quality` `null`, `availability` and `oee` 0 as before
 - no work center with a current shift → `current.status` `no_context`
 
 ### boundaries
@@ -832,6 +833,10 @@ Ruling 59 (owner's question M2, decided 2026-12-01): a job order whose productiv
 - [Ruling 59] a job order whose productivity cannot be calculated (its product has no standard) beside one at 0.90 → plant productivity 0.90, not lowered by it; availability and quality unchanged; `workCenterCount` counts both
 - [Ruling 59] the work centers whose current-shift productivity had such a job → one `{ part: 'oee', code: 'monitoring.productivity_not_calculable', workCenterIds }` entry in `errors`, with its message in every performance locale; `oee` still composed
 - [Ruling 59] a job with run time and 0 output can be calculated → it counts with ratio 0, as the 120-minute line above says, and is not named in `errors`
+
+Ruling 60 (owner's question M3, decided 2026-12-01): a plant factor with no weight is `null`, not 0; OEE is A × P × Q when all three are numbers, 0 when availability is 0, `null` otherwise. The mixed cases above (a stopped job beside a running one, 0 output beside output) keep their values.
+- [Ruling 60] every work center has job time and no run time → `availability` 0, `productivity` `null`, `quality` `null`, `oee` 0; `status` `ok`
+- [Ruling 60] run time with no job order in the productivity weights (its only job order cannot be calculated) → `availability` 1, `productivity` `null`, `quality` `null`, `oee` `null`; `status` `ok`
 
 RESOLVED: `monitoring/plant` isolates its three parts like 3.1's sections: HTTP 200, a failed part (`oee`, `states`, `shifts`) is `null` with `{ part, code: 'monitoring.section_unavailable' }` in `errors` and one `warn` log. `monitoring/production` is one part: when a dependency fails it answers 503 `monitoring.section_unavailable` (reason: the spec's "one failing part does not fail the response" applies where there are parts; a chart without production or plan has nothing true to draw).
 - [HIGH] telemetry stops answering → `monitoring/plant` 200 with `oee: null` and its error, `states` and `shifts` present; `monitoring/production` 503 `monitoring.section_unavailable`
