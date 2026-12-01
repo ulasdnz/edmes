@@ -14,4 +14,8 @@ const cache = setupCache(redisClient, logger)
 const shared = setupCache(sharedClient, logger)
 
 export const { cacheGet, cacheSet, cacheDel, cacheDelPattern, cacheWrap, cacheWrapDedup } = cache
-export const { cacheWrapDedup: sharedCacheWrapDedup, cacheDel: sharedCacheDel } = shared
+export const {
+  cacheWrapVersioned: sharedCacheWrapVersioned,
+  cacheInvalidate: sharedCacheInvalidate,
+  cacheDel: sharedCacheDel,
+} = shared

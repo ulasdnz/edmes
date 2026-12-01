@@ -1,6 +1,7 @@
 # Test Scenarios: monitoring-read-api
 
-> Generated: 2026-11-28 | Spec: docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md (revised 2026-11-27, 2026-11-28) | Plan: docs/superpowers/plans/2026-11-27-monitoring-read-api.md
+> Generated: 2026-11-28 | Spec: docs/superpowers/specs/2026-11-25-monitoring-read-api-design.md (revised 2026-11-27, 2026-11-28, 2026-12-01) | Plan: docs/superpowers/plans/2026-11-27-monitoring-read-api.md
+> Updated 2026-12-01 for Rulings 56–61: new bullets are marked `[Ruling N]`, changed ones `CHANGED (Ruling N)`.
 > Status: READY
 > Immutable after implementation starts.
 >    To change: update this file, then re-run /write-scenario-tests.
@@ -76,7 +77,9 @@ Scope: telemetry window summaries and the batch read, the production, work-cente
 ### edge cases
 - [HIGH] a counter reset inside the window → value and `qualityFlags` equal the oracle's (Review Focus 2)
 - [HIGH] a window whose `from` or `to` falls exactly on a sample → equal to the oracle, flags included; the window is `(from, to]` (Review Focus 2)
-- [HIGH] a tag with no sample before the window (first sample's `prevValue` null and no baseline) → equal to the oracle, flags included (Review Focus 2)
+- CHANGED (Ruling 58): [HIGH] a tag with no sample before the window (first sample's `prevValue` null and no baseline) → equal to the oracle, flags included; the window opens from that first sample's own value, so the sample alone counts 0 with `missing_baseline` (Review Focus 2)
+- [Ruling 58] a new tag's first report 125,000 rising to 125,600 inside one window → 600, flagged `missing_baseline`, equal to the oracle
+- [Ruling 58] the reset stream (10, 40, 90, then 5 and 30) split at its post-drop sample → 80 and 25: the window that starts on that sample adds no peak (the reset add needs `prevTs > from`), and the two never sum above the union window's 110; equal to the oracle
 - a window inside a gap in the stream → equal to the oracle
 
 ---
@@ -420,13 +423,16 @@ Scope: telemetry window summaries and the batch read, the production, work-cente
 ### happy path
 - `bucketsOf` for 06:30–10:42 with `hour` → 5 buckets: 06:30–07:00, 07:00–08:00, 08:00–09:00, 09:00–10:00, 10:00–10:42 (plant-local clock hours clipped to the range, the last partial)
 - `bucketsOf(last7Days, 'day')` → 7 buckets
-- `shiftBuckets` → one bucket per occurrence whatever its length, labelled with the shift name and its plant-local start date
+- CHANGED (Ruling 57): `shiftBuckets` → one bucket per occurrence whatever its length, labelled with the shift name and its plant-local start date, `outsideShifts: false`; and the steps outside the shifts the range leaves around them
+- [Ruling 57] `shiftBuckets` → each part of the range no occurrence covers (before the first, between two, after the last) is one step with `outsideShifts: true`, labelled with the plant date it starts on, also when it runs past midnight (14:00 on the 22nd to 06:00 on the 23rd is one step labelled `2026-11-22`)
+- [Ruling 57] `shiftBuckets` with no occurrence → the whole range is one step outside the shifts
+- [Ruling 57] `shiftBuckets` with occurrences that touch or overlap → no step between them; the steps cover the range from its `from` to its `to`
 - `fixedBuckets` for a shift 06:00–14:00 asked at 10:42 → 20-minute steps from 06:00, 15 buckets: 14 whole ones (06:00–10:40) and the partial 10:40–10:42
 - [HIGH] the same shift asked at 10:43 → the first 14 buckets keep exactly the same `from`/`to`; only the last one changes (10:40–10:43)
 - `fixedBuckets` for a shift 06:00–16:00 → 25-minute steps
 
 ### boundaries
-- `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start
+- CHANGED (Ruling 57): `shiftBuckets` for a night shift 22:00–06:00 that started before the range → its bucket starts at the range's start, and the rest of the range after it is a step outside the shifts
 - [HIGH] `fixedBuckets` asked again at 10:43 → every earlier bucket keeps its times; only the last becomes 10:40–10:43 (steps are fixed from the period's start, never from the time elapsed)
 
 RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmetic slip in the plan, fixed in commit e68ff18).
@@ -493,7 +499,8 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - the standard changes from 40/min to 60/min halfway → `plan` = 40 × the planned minutes before the change + 60 × the planned minutes after it
 - the same standard change → `byUom.pcs.planMinutes` is still the planned minutes (each segment's plan ÷ its own rate, summed)
 - two job orders of different units on one work center → `byUom` has both, each with its own `good`, `plan`, `scrap` and `planMinutes`
-- `composition.plannedMs` and `composition.runMs` equal the availability result's `oeeEligibleTimeMs` and `effectiveRunTimeMs`; `composition.jobs` equal the productivity breakdown's ratios and run times
+- CHANGED (Ruling 59): `composition.plannedMs` and `composition.runMs` equal the availability result's `oeeEligibleTimeMs` and `effectiveRunTimeMs`; `composition.jobs` equal the productivity breakdown's ratios and run times of the jobs that can be calculated; `composition.notCalculableJobs` is 0 when every job can
+- [Ruling 59] a job whose productivity cannot be calculated (no standard) → left out of `composition.jobs` and counted in `composition.notCalculableJobs`; `plannedMs`, `runMs` and `quality` unchanged
 - a job started before the shift → `jobProduced` > `produced`
 - `planToEnd` with 3 h left, a recorded 30 min planned stop in it, at 40/min → 6,000
 - `summary.oee` carries `status, oee, availability, productivity, quality` as unrounded ratios
@@ -502,6 +509,8 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - buckets: each bucket's OEE equals `computePass` over that hour alone
 - buckets: the buckets' `good` and `plan` sum to the pass totals
 - `step: 'shift'` with two occurrences → two buckets, each labelled
+- [Ruling 57] `step: 'shift'` with job time before the first occurrence, between two and after the last → a bucket for each of those parts, `outsideShifts: true`, labelled with its start's plant date; the buckets' `good`, `plan` and `scrap` add up to the pass
+- [Ruling 57] steps `hour` and `day` → no bucket carries `outsideShifts`
 - the same context and request computed twice → equal results; the context is not modified (pure)
 
 ### constraints
@@ -567,7 +576,7 @@ RESOLVED: 15 buckets at 10:42, the first 14 unchanged at 10:43 (reason: arithmet
 - every needed key is read with one `MGET`
 - the four parts (`summary`, `timeline`, `buckets`, `detail`) of each computed pass are written with one pipeline
 - `countPass` is called with the number of passes computed
-- keys are `pass:v1:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{part}` under the service's Redis prefix
+- CHANGED (Rulings 57 and 59): keys are `pass:v3:{workCenterId}:{variant}:{step}:{fromIso}:{toIso}:{endIso}:{part}` under the service's Redis prefix
 
 ### boundaries
 - a pass over a live period → its keys expire after 30 s
@@ -651,7 +660,8 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 
 ### happy path
 - no `include` → each entry has `workCenterId`, `code`, `name`, `state`, `job` and `errors`; no other section key is present
-- no `workCenterIds` → every physical work center the caller can see
+- CHANGED (Ruling 56): no `workCenterIds` → every active physical work center the caller can see
+- [Ruling 56] no `workCenterIds`, an archived work center among the caller's `workCenterIds` → left out of the answer
 - a caller who sees no work center → 200 with `data: []`
 - 400 visible work centers → 400 answered (no cap)
 - `state` → `{ value, since, asOf }`, derived as `deriveState` says
@@ -704,6 +714,7 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 ### authorization
 - [CRITICAL] an id outside the caller's `workCenterIds`, even asked explicitly → left out of the answer
 - [CRITICAL] a virtual work center id, even visible and asked explicitly → left out of the answer
+- [Ruling 56] an archived work center id, even visible and asked explicitly → left out of the answer; with only archived ids, 200 with `data: []`
 - [CRITICAL] a caller with `readJobOrders` only, asking `state,job,oee` → `job` present; `state` and `oee` `null` with `auth.insufficient_permissions`; HTTP 200
 - [CRITICAL] `state` or `stops` with only one of `readUnplannedStops` and `readPlannedStops` → `null` with `auth.insufficient_permissions`
 - [CRITICAL] `production` with `readJobOrders` but without `readProductionAdjustments` → `null` with `auth.insufficient_permissions`
@@ -728,10 +739,14 @@ RESOLVED: 200 with `range: null`, every factor and the OEE `status: 'no_context'
 - `currentShift` for an 8-hour shift → `step` `{ kind: 'time', seconds: 1200 }`, 20-minute buckets from the shift's start, `label` null
 - `currentShift` → `range` `{ name: 'currentShift', from: the earliest current-shift start, to: now floored to 30 s, end: the latest current-shift end }`
 - `today` → `step` `{ kind: 'time', seconds: 3600 }`, plant-local hourly buckets from plant midnight, the last partial
-- `last7Days` → `step` `{ kind: 'shift' }`, one bucket per shift occurrence of the six previous plant days and today
+- CHANGED (Ruling 57): `last7Days` → `step` `{ kind: 'shift' }`, one bucket per shift occurrence of the six previous plant days and today, and one per stretch outside the shifts that holds production or plan
 - `last30Days` → `step` `{ kind: 'day' }`, 30 daily buckets
-- `last7Days` with a calendar of two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled with shift name and date
-- `last7Days`: two work centers on the same shift occurrence → one bucket holding both; work centers on a Day shift beside Morning ones → separate buckets, each labelled
+- CHANGED (Ruling 57): `last7Days` with a calendar of two 12-hour shifts on weekdays and one 10-hour shift on Saturday → one bucket per occurrence with its real length, labelled with shift name and date, and the free hours of Saturday and Sunday the job order runs through as steps outside the shifts
+- CHANGED (Ruling 57): `last7Days`: two work centers on the same shift occurrence → one bucket holding both; work centers on a Day shift beside Morning ones → separate buckets, each labelled; their steps outside the shifts that start at the same time on the same date are one
+- [Ruling 57] `last7Days` → production outside the shift occurrences is in a step of its own, `outsideShifts: true`, labelled with the plant date it starts on; the shift steps carry `outsideShifts: false`; one work center's steps add up to its totals
+- [Ruling 57] `last7Days` → a step outside the shifts whose `good`, `plan` and `scrap` are zero in every unit (a night with no job order) is left out of every series; a step stays when any unit has something in it
+- [Ruling 57] `last7Days` → a shift step stays when it is zero in every unit, while an empty step outside the shifts is left out
+- [Ruling 57] `last7Days` → a job order running through the night with no output keeps its step outside the shifts, with plan and zero `good`
 - `planAtEnd` = plan to now + Σ `planToEnd` of the running job orders
 - `forecastAtEnd` = `planAtEnd × good ÷ plan`: good 10,620, plan 11,280, planAtEnd 19,200 → 18,076.6 (unrounded)
 - `asOf` = the range's `to`
@@ -762,8 +777,8 @@ RESOLVED: 200 with `range: null`, `step: null`, `series: []` (reason: same no-co
 RESOLVED: `forecastAtEnd` is `null` while the plan to now is 0; `planAtEnd` is still given (reason: "at the current pace" has no pace to carry forward yet; 0 would look like a collapse and `planAtEnd` would claim the plan will be met).
 - [HIGH] `currentShift` asked in the first seconds of the shift, or with all job time so far inside a planned stop (plan to now 0) → `forecastAtEnd: null`, `planAtEnd` present, no division by zero
 
-RESOLVED: over the whole job window, minus planned stops, as spec §3.2's formula says (reason: it is the planned time the OEE calculation already uses; performance has no shift-aware planned time, so a chart limited to shifts would disagree with OEE; a job left running overnight adds plan and shows as a gap, as it already lowers availability).
-- [HIGH] `today` with a job order left running through a night without any shift and no planned stop covering it → the night's buckets carry plan and zero `good`, the same planned time the OEE calculation counts
+RESOLVED: over the whole job window, minus planned stops, as spec §3.2's formula says (reason: performance has no shift-aware planned time, so a chart limited to shifts would disagree with OEE; a job left running overnight adds plan and shows as a gap, as it already lowers availability). CHANGED (Ruling 61): the chart's planned time is not the OEE's: the chart takes out every planned stop whatever its reason and keeps every unplanned stop, while the OEE takes out the stops whose reason does not affect OEE; they differ on purpose.
+- CHANGED (Ruling 61): [HIGH] `today` with a job order left running through a night without any shift and no planned stop covering it → the night's buckets carry plan and zero `good` (the night is job time, which the OEE's planned time also counts here, as no stop covers it)
 
 ### authorization
 - [CRITICAL] a user with `readPlantMetrics` and `workCenterIds: []` → the whole plant: every active physical work center
@@ -795,6 +810,7 @@ RESOLVED: over the whole job window, minus planned stops, as spec §3.2's formul
 - a job ratio of 1.10 when the policy forbids productivity over 100% → counts as 1.00
 - a job ratio of 1.10 when the policy allows it → counts as 1.10
 - no work center with a job order → `current.status` `no_context`, never 0
+- [Ruling 60] the same → `productivity` and `quality` `null`, `availability` and `oee` 0 as before
 - no work center with a current shift → `current.status` `no_context`
 
 ### boundaries
@@ -814,6 +830,16 @@ RESOLVED: `oee.previous` composes the same work centers as `oee.current` (those 
 RESOLVED: run time with no output enters productivity with ratio 0 and its run time, as the formula says; the §3.3 edge case means a job order with job time but no run time (machine stopped all along), which adds no weight to productivity or quality (reason: a machine running without output is a real speed loss; a stopped machine is an availability loss; spec wording clarified).
 - [HIGH] a job with 120 min run time and 0 output → productivity sums gain 0 × 120 in the numerator and 120 in the denominator
 - [HIGH] a job with 120 min job time and 0 run time → availability counts 120 planned minutes with no run; productivity and quality get no weight from it
+
+Ruling 59 (owner's question M2, decided 2026-12-01): a job order whose productivity cannot be calculated leaves productivity's weights, and the plant answer names its work centers.
+- [Ruling 59] a job order whose productivity cannot be calculated (its product has no standard) beside one at 0.90 → plant productivity 0.90, not lowered by it; availability and quality unchanged; `workCenterCount` counts both
+- [Ruling 59] the work centers whose current-shift productivity had such a job → one `{ part: 'oee', code: 'monitoring.productivity_not_calculable', workCenterIds }` entry in `errors`, with its message in every performance locale; `oee` still composed
+- [Ruling 59] a job with run time and 0 output can be calculated → it counts with ratio 0, as the 120-minute line above says, and is not named in `errors`
+
+Ruling 60 (owner's question M3, decided 2026-12-01): a plant factor with no weight is `null`, not 0; OEE is 0 when availability or productivity is 0 (no good output), A × P × Q when all three are numbers, `null` otherwise. The mixed cases above (a stopped job beside a running one, 0 output beside output) keep their values.
+- [Ruling 60] every work center has job time and no run time → `availability` 0, `productivity` `null`, `quality` `null`, `oee` 0; `status` `ok`
+- [Ruling 60] every job ran and produced nothing → `productivity` 0, `quality` `null`, `oee` 0 (no good output)
+- [Ruling 60] run time with no job order in the productivity weights (its only job order cannot be calculated) → `availability` 1, `productivity` `null`, `quality` `null`, `oee` `null`; `status` `ok`
 
 RESOLVED: `monitoring/plant` isolates its three parts like 3.1's sections: HTTP 200, a failed part (`oee`, `states`, `shifts`) is `null` with `{ part, code: 'monitoring.section_unavailable' }` in `errors` and one `warn` log. `monitoring/production` is one part: when a dependency fails it answers 503 `monitoring.section_unavailable` (reason: the spec's "one failing part does not fail the response" applies where there are parts; a chart without production or plan has nothing true to draw).
 - [HIGH] telemetry stops answering → `monitoring/plant` 200 with `oee: null` and its error, `states` and `shifts` present; `monitoring/production` 503 `monitoring.section_unavailable`

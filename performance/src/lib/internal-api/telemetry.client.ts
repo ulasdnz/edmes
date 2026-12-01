@@ -1,3 +1,4 @@
+import { slicer } from '../slices.js'
 import { request, unreachable } from './telemetry-request.client.js'
 
 export interface SummaryWindow {
@@ -100,7 +101,8 @@ const SUMMARIES_BATCH_LIMIT = 200
 /**
  * Summarize many tags: produced and speed windows, the last sample and the device status. Items
  * beyond 200 go in further calls sent in parallel; the answers merge into one record keyed by
- * `tagId`, `null` for a tag telemetry does not know. One failed call fails the whole one.
+ * `tagId`, `null` for a tag telemetry does not know. One failed call fails the whole one. The bodies
+ * are built in slices of the event loop, an item at a time, before the calls are sent.
  */
 export async function summariesBatch(
   items: SummaryRequest[],
@@ -110,21 +112,22 @@ export async function summariesBatch(
     chunks.push(items.slice(i, i + SUMMARIES_BATCH_LIMIT))
   }
 
+  const slice = slicer()
+  const bodies: string[] = []
+  for (const chunk of chunks) {
+    const wire = []
+    for (const item of chunk) {
+      await slice()
+      wire.push({ ...item, produced: item.produced?.map(toWire), speed: item.speed?.map(toWire) })
+    }
+    bodies.push(JSON.stringify({ items: wire }))
+  }
+
   const answers = await Promise.all(
-    chunks.map(async chunk => {
+    bodies.map(async body => {
       const answer = await request<Record<string, SummaryItem | null>>(
         '/internal/v1/historian/summaries:batch',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            items: chunk.map(item => ({
-              ...item,
-              produced: item.produced?.map(toWire),
-              speed: item.speed?.map(toWire),
-            })),
-          }),
-        },
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body },
       )
       // `request` answers null for a 404. The route always answers 200 with one entry per tag, so a
       // 404 means telemetry has no such route: a failure, not an empty answer

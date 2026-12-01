@@ -6,9 +6,10 @@ import type { paths } from './paths'
 // They are to shrink once the store of closed-period figures lands: derive them again then, as
 // docs/performance/monitoring-baseline.md, "The web client's timeouts", says.
 
-// Reads of the current shift: 2 x 22,061 ms, the Live floor's request beside long loads. Also more
-// than the 40,000 ms performance waits for production, so an answer with a failed section arrives.
-const CURRENT_MS = 45_000
+// Reads of the current shift: 2 x 32,347 ms, the Live floor's request beside long loads (sliced-1's
+// (c), 2026-12-01). Also more than the 46,000 ms performance waits for production, so an answer with
+// a failed section arrives.
+const CURRENT_MS = 65_000
 // Reads that wait behind history loads: 2 x 83,426 ms, the chart's last7Days beside long loads
 const HISTORY_MS = 170_000
 // 2 x 267,930 ms, the slowest of three last30Days charts asked for at once

@@ -10,6 +10,7 @@ import { unreachable } from '../../lib/internal-api/telemetry-request.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { logger } from '../../lib/logger.js'
 import { timeSection } from '../../lib/request-metrics.js'
+import { slicer } from '../../lib/slices.js'
 import { clip } from '../../utils/intervals.js'
 import * as policyService from '../policy/policy.service.js'
 import * as reasonService from '../reason/reason.service.js'
@@ -102,8 +103,10 @@ async function loadTelemetry(tags: Map<string, TagWindows>): Promise<Map<string,
   const answers = await Promise.all(calls.map(items => telemetryClient.summariesBatch(items)))
 
   const facts = new Map<string, TelemetryFacts>()
-  calls.forEach((items, round) => {
+  const slice = slicer()
+  for (const [round, items] of calls.entries()) {
     for (const item of items) {
+      await slice()
       const answer = answers[round]?.[item.tagId]
       const tag = tags.get(item.tagId) as TagWindows
       const known = facts.get(item.tagId) ?? { measured: new Map(), error: null, latest: null }
@@ -128,7 +131,7 @@ async function loadTelemetry(tags: Map<string, TagWindows>): Promise<Map<string,
         known.measured?.set(windowKey(w), measured[i] as never)
       })
     }
-  })
+  }
   return facts
 }
 
@@ -141,6 +144,8 @@ async function loadTelemetry(tags: Map<string, TagWindows>): Promise<Map<string,
  * center gets a context that computePass rejects as calculateOee always did. Telemetry is asked
  * only for windows a pass reads: a request without a job order in its period asks for none. A
  * failed telemetry call fails only the passes that read it; any other failed read rejects the load.
+ * The work done for every request (its facts, its job orders, its telemetry windows, its context)
+ * runs in slices of the event loop, a request at a time.
  */
 export async function loadContexts(
   requests: PassRequest[],
@@ -190,7 +195,10 @@ export async function loadContexts(
   )
 
   const policyOf = new Map(workCenterIds.map((id, i) => [id, policies[i]]))
-  const facts: WindowFacts[] = requests.map((r, i) => {
+  const slice = slicer()
+  const facts: WindowFacts[] = []
+  for (const [i, r] of requests.entries()) {
+    await slice()
     const workCenter = snapshots[r.workCenterId] ?? null
     const computable = workCenter !== null && workCenter.type !== 'virtual'
     const jobWindows: UnitJobWindow[] = computable
@@ -200,7 +208,7 @@ export async function loadContexts(
       : []
     const running = jobs[r.workCenterId]?.running
     const found = stops[i] as oeeRepository.FindStopsBatchResult
-    return {
+    facts.push({
       workCenter,
       policy: policyOf.get(r.workCenterId) as WindowFacts['policy'],
       nonOeeReasonIds,
@@ -216,8 +224,8 @@ export async function loadContexts(
         computable && running && running.startTime.getTime() < r.to.getTime()
           ? { jobOrderId: running.jobOrderId, startTime: running.startTime, uom: running.uom }
           : null,
-    }
-  })
+    })
+  }
 
   const withoutUnit = new Set(
     facts.flatMap(f => f.jobWindows.filter(w => w.uom === null).map(w => w.jobOrderId)),
@@ -234,7 +242,8 @@ export async function loadContexts(
   // has job time in the period.
   const standardItems = new Map<string, TimelinesBatchItem>()
   const recordItems = new Map<string, { jobOrderId: string; from: Date; to: Date }>()
-  requests.forEach((r, i) => {
+  for (const [i, r] of requests.entries()) {
+    await slice()
     const f = facts[i] as WindowFacts
     for (const jw of f.jobWindows) {
       const inside = clip(jw, { start: r.from, end: r.to })
@@ -259,7 +268,7 @@ export async function loadContexts(
         to: r.end.getTime() > r.to.getTime() ? r.end : r.to,
       })
     }
-  })
+  }
 
   // Without a job order in any period there is nothing to read
   const [standards, records] = await stage(stages, 'records', () =>
@@ -284,16 +293,17 @@ export async function loadContexts(
   // Telemetry: every window a request's pass reads, one item per tag. For the OEE alone, only the
   // windows its factors read over the period
   const tags = new Map<string, TagWindows>()
-  requests.forEach((r, i) => {
+  for (const [i, r] of requests.entries()) {
+    await slice()
     const f = facts[i] as WindowFacts
     const tag = f.workCenter && measuredTag(f.workCenter)
-    if (!tag) return
+    if (!tag) continue
     const known = tags.get(tag.tagId) ?? { kind: tag.kind, windows: new Map(), latest: false }
     tags.set(tag.tagId, known)
     const windows = factorsOnly ? oeeWindows(f, r) : telemetryWindows(f, r)
     for (const w of windows) known.windows.set(windowKey(w), w)
     if (!factorsOnly && readsSpeed(f, r)) known.latest = true
-  })
+  }
   const scrapReasonIds = [
     ...new Set(
       Object.values(records.scrapEntriesByJobOrderId)
@@ -323,7 +333,8 @@ export async function loadContexts(
   // A tag that cannot give what its work center's mode needs fails that work center's passes until
   // its binding is changed: one line per work center and load says which tag
   const mismatched = new Map<string, { tagId: string; cause: string }>()
-  requests.forEach((r, i) => {
+  for (const [i, r] of requests.entries()) {
+    await slice()
     const f = facts[i] as WindowFacts
     const tag = f.workCenter && measuredTag(f.workCenter)
     const error = tag ? telemetry.get(tag.tagId)?.error : null
@@ -337,7 +348,7 @@ export async function loadContexts(
         latest: null,
       },
     })
-  })
+  }
   for (const [workCenterId, { tagId, cause }] of mismatched) {
     logger.warn('The tag bound to a work center cannot measure its productivity mode', {
       event: 'oee.tag_kind_mismatch',

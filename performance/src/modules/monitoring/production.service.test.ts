@@ -65,6 +65,7 @@ type Bucket = {
   from: string
   to: string
   label: string | null
+  outsideShifts?: boolean
   good: number
   plan: number
   scrap: number
@@ -311,9 +312,16 @@ describe('GET /monitoring/production: ranges and steps', () => {
       end: iso(local('00:00', '2026-11-24')),
     })
     expect(data.step).toEqual({ kind: 'shift' })
-    expect(seriesOf(data, 'pcs').buckets.map(b => b.label)).toEqual(
-      ['17', '18', '19', '20', '21', '22', '23'].map(d => `Morning 2026-11-${d}`),
-    )
+    // Ruling 57: the job order runs through the nights, so each part outside Morning is a step
+    // of its own, labelled with the plant date it starts on
+    expect(seriesOf(data, 'pcs').buckets.map(b => [b.label, b.outsideShifts])).toEqual([
+      ['2026-11-17', true],
+      ...['17', '18', '19', '20', '21', '22'].flatMap(d => [
+        [`Morning 2026-11-${d}`, false],
+        [`2026-11-${d}`, true],
+      ]),
+      ['Morning 2026-11-23', false],
+    ])
     // The pass key holds the work center, from and to: the occurrences it was computed with are
     // the ones every request with that key reads
     expect(callsTo('/internal/v1/work-centers/shift-occurrences:batch').map(c => c.body)).toEqual([
@@ -352,6 +360,8 @@ describe('GET /monitoring/production: ranges and steps', () => {
     const buckets = seriesOf(await answer('last7Days'), 'pcs').buckets
 
     const hours = (b: Bucket) => (Date.parse(b.to) - Date.parse(b.from)) / 3_600_000
+    // Ruling 57: the job order runs through Saturday's free hours and Sunday, two steps outside
+    // the shifts, each labelled with the plant date it starts on
     expect(buckets.map(b => [b.label, hours(b)])).toEqual([
       ['Night 2026-11-16', 6],
       ['Day 2026-11-17', 12],
@@ -362,7 +372,9 @@ describe('GET /monitoring/production: ranges and steps', () => {
       ['Night 2026-11-19', 12],
       ['Day 2026-11-20', 12],
       ['Night 2026-11-20', 12],
+      ['2026-11-21', 2],
       ['Saturday 2026-11-21', 10],
+      ['2026-11-21', 36],
       ['Day 2026-11-23', 4.7],
     ])
     const minutes = (b: Bucket) => (Date.parse(b.to) - Date.parse(b.from)) / 60_000
@@ -384,15 +396,123 @@ describe('GET /monitoring/production: ranges and steps', () => {
 
     const buckets = seriesOf(await answer('last7Days'), 'pcs').buckets
 
-    expect(buckets.map(b => b.label)).toEqual(
-      days.flatMap(d => [`Morning 2026-11-${d}`, `Day 2026-11-${d}`]),
-    )
+    // Ruling 57: the job orders run through the nights. The steps before the first shifts start
+    // at the same time with the same label and are one; after each shift, the Morning work
+    // centers' step starts at 14:00 and the Day one's at 19:00.
+    expect(buckets.map(b => b.label)).toEqual([
+      '2026-11-17',
+      ...days.flatMap(d => [
+        `Morning 2026-11-${d}`,
+        `Day 2026-11-${d}`,
+        ...(d === '23' ? [] : [`2026-11-${d}`, `2026-11-${d}`]),
+      ]),
+    ])
+    expect(buckets[0]).toMatchObject({
+      from: iso(local('00:00', '2026-11-17')),
+      to: iso(local('07:00', '2026-11-17')),
+      outsideShifts: true,
+      plan: 2 * IDEAL * 360 + IDEAL * 420,
+    })
     expect(buckets.find(b => b.label === 'Morning 2026-11-22')).toMatchObject({
       from: iso(local('06:00', '2026-11-22')),
       to: iso(local('14:00', '2026-11-22')),
       plan: 2 * IDEAL * 480,
     })
     expect(buckets.find(b => b.label === 'Day 2026-11-22')?.plan).toBe(IDEAL * 720)
+  })
+
+  it('[Ruling 57] last7Days → production outside the shift occurrences is in a step of its own, outsideShifts true, labelled with the plant date it starts on; the steps of the work center add up to its totals', async () => {
+    const wc = workCenter({ occurrences: morningsOfTheWeek() })
+    // 12:00–22:00 on the 20th: two hours in Morning, eight after it; and a job since 06:00 today
+    const late = job(wc, local('12:00', '2026-11-20'), local('22:00', '2026-11-20'))
+    scrap(late, 90, local('20:00', '2026-11-20'), local('21:00', '2026-11-20'))
+    job(wc, local('06:00'), null)
+
+    const pcs = seriesOf(await answer('last7Days'), 'pcs')
+
+    expect(pcs.buckets.find(b => b.from === iso(local('14:00', '2026-11-20')))).toEqual({
+      from: iso(local('14:00', '2026-11-20')),
+      to: iso(local('06:00', '2026-11-21')),
+      label: '2026-11-20',
+      outsideShifts: true,
+      good: IDEAL * 480 - 90,
+      plan: IDEAL * 480,
+      scrap: 90,
+    })
+    expect(pcs.buckets.find(b => b.label === 'Morning 2026-11-20')).toMatchObject({
+      outsideShifts: false,
+      plan: IDEAL * 120,
+    })
+    expect(pcs.totals).toMatchObject({ good: IDEAL * (600 + 282) - 90, plan: IDEAL * (600 + 282) })
+    expect(sum(pcs.buckets, 'good')).toBe(pcs.totals.good)
+    expect(sum(pcs.buckets, 'plan')).toBe(pcs.totals.plan)
+    expect(sum(pcs.buckets, 'scrap')).toBe(pcs.totals.scrap)
+  })
+
+  it('[Ruling 57] last7Days → a step outside the shifts whose good, plan and scrap are zero in every unit is left out of the plant chart; a step stays when any unit has something in it', async () => {
+    // Pieces only inside Morning, metres only inside Day: the nights hold nothing
+    const days = ['17', '18', '19', '20', '21', '22']
+    const morning = workCenter({ occurrences: morningsOfTheWeek() })
+    for (const d of days)
+      job(morning, local('06:00', `2026-11-${d}`), local('14:00', `2026-11-${d}`))
+    job(morning, local('06:00'), null)
+    const dayShifts = [...days, '23'].map(d =>
+      occurrence(local('07:00', `2026-11-${d}`), local('19:00', `2026-11-${d}`), 'Day'),
+    )
+    const metres = workCenter({ occurrences: dayShifts })
+    for (const d of days) {
+      job(metres, local('07:00', `2026-11-${d}`), local('19:00', `2026-11-${d}`), { uom: 'm' })
+    }
+    job(metres, local('07:00'), null, { uom: 'm' })
+
+    const data = await answer('last7Days')
+
+    for (const uom of ['pcs', 'm']) {
+      const { buckets } = seriesOf(data, uom)
+      expect(buckets.map(b => b.label)).toEqual(
+        [...days, '23'].flatMap(d => [`Morning 2026-11-${d}`, `Day 2026-11-${d}`]),
+      )
+      expect(buckets.every(b => b.outsideShifts === false)).toBe(true)
+    }
+    // A step stays when any unit has something in it: Day steps hold no pieces
+    expect(seriesOf(data, 'pcs').buckets.find(b => b.label === 'Day 2026-11-20')).toMatchObject({
+      good: 0,
+      plan: 0,
+      scrap: 0,
+    })
+  })
+
+  it('[Ruling 57] last7Days → a job order running through the night with no output keeps its step outside the shifts: plan, zero good', async () => {
+    const wc = workCenter({ occurrences: morningsOfTheWeek(), counts: 0 })
+    job(wc, local('06:00', '2026-11-20'), local('06:00', '2026-11-21'))
+
+    const pcs = seriesOf(await answer('last7Days'), 'pcs')
+
+    expect(pcs.buckets.find(b => b.from === iso(local('14:00', '2026-11-20')))).toMatchObject({
+      label: '2026-11-20',
+      outsideShifts: true,
+      good: 0,
+      plan: IDEAL * 960,
+      scrap: 0,
+    })
+  })
+
+  it('[Ruling 57] last7Days → a shift step stays when it is zero in every unit, while a step outside the shifts with nothing in it is left out', async () => {
+    // Morning on every day, a job order only on the 20th's Morning and today's
+    const wc = workCenter({ occurrences: morningsOfTheWeek() })
+    job(wc, local('06:00', '2026-11-20'), local('14:00', '2026-11-20'))
+    job(wc, local('06:00'), null)
+
+    const { buckets } = seriesOf(await answer('last7Days'), 'pcs')
+
+    expect(buckets.map(b => [b.label, b.outsideShifts])).toEqual(
+      ['17', '18', '19', '20', '21', '22', '23'].map(d => [`Morning 2026-11-${d}`, false]),
+    )
+    expect(buckets.find(b => b.label === 'Morning 2026-11-18')).toMatchObject({
+      good: 0,
+      plan: 0,
+      scrap: 0,
+    })
   })
 })
 
@@ -617,7 +737,9 @@ describe('GET /monitoring/production: edge cases', () => {
     await answer(range)
 
     expect(passes).toHaveBeenCalledOnce()
-    expect(passes.mock.calls[0]?.[2]).toBe(load)
+    const lanes = passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))
+    expect(lanes?.length).toBeGreaterThan(0)
+    expect(new Set(lanes)).toEqual(new Set([load]))
   })
 
   it('[HIGH] the production passes make no unplanned-stop query', async () => {

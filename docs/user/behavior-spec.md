@@ -36,8 +36,8 @@ Client                    Service                     MongoDB         Redis Stre
   │                          │  check email uniqueness   │                │
   │                          │──────────────────────────▶│                │
   │                          │                           │                │
-  │                          │  bcrypt hash password     │                │
-  │                          │  (cost 10)                │                │
+  │                          │  argon2id hash password   │                │
+  │                          │  (19 MiB, t=2, p=1)       │                │
   │                          │                           │                │
   │                          │  User.create()            │                │
   │                          │──────────────────────────▶│                │
@@ -72,7 +72,7 @@ Client                    Service                     MongoDB         Redis
   │                          │  check blocking window    │              │
   │                          │  (≥5 failures in 5 min?)  │              │
   │                          │                           │              │
-  │                          │  bcrypt.compare()         │              │
+  │                          │  verifyPassword()         │              │
   │                          │                           │              │
   │                          │  [if wrong] increment     │              │
   │                          │  failedLoginAttempts      │              │
@@ -187,7 +187,7 @@ Failed login counter updates use `findByIdAndUpdate` with `$set`. `findByIdAndUp
 | Admin Create | username, name, surname, email, password | all admin fields | JWT | `createUsers` |
 
 **Side effects on create:**
-1. Password bcrypt-hashed (cost 10)
+1. Password hashed with argon2id (19 MiB, 2 passes, 1 lane; `user/src/lib/password.ts`)
 2. `User.create()` → Mongoose save
 3. Audit log entry: `operation: 'create'`
 4. Event: `user.created` → `events.user` stream
@@ -228,7 +228,7 @@ POST /users/:id/reset-password   (permission: writeUsers)
 ```
 
 **Side effects:**
-1. New password bcrypt-hashed
+1. New password hashed with argon2id
 2. `passwordChangedAt = new Date()` → all existing JWTs invalidated
 3. `failedLoginAttempts = 0`, `lastFailedLoginAt = null`
 4. Auth cache invalidated (scope `status`)

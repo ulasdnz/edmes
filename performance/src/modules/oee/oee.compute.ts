@@ -159,7 +159,11 @@ export interface OeeHeadline {
 export interface OeeComposition {
   plannedMs: number
   runMs: number
+  // The jobs whose productivity can be calculated
   jobs: Array<{ runMs: number; ratio: number }>
+  // How many jobs were left out of `jobs` because their productivity cannot be calculated, such as
+  // one whose product has no standard (Ruling 59)
+  notCalculableJobs: number
   quality: { status: QualityStatus; ratio: number }
 }
 
@@ -206,6 +210,9 @@ export interface PassBucket {
   from: string
   to: string
   label: string | null
+  // A shift step's buckets only: true for a part of the period none of the work center's shift
+  // occurrences covers (Ruling 57)
+  outsideShifts?: boolean
   oee: OeeHeadline | null
   composition: OeeComposition | null
   production: Pick<ProductionFigures, 'byUom'>
@@ -406,7 +413,7 @@ function speedSummaryOf(telemetry: TelemetryFacts, windows: SummaryWindow[]): Sp
   }
 }
 
-type Bucket = OeeRange & { label: string | null }
+type Bucket = OeeRange & { label: string | null; outsideShifts?: boolean }
 
 function bucketRanges(request: PassRequest): Bucket[] | null {
   const { step } = request
@@ -703,15 +710,19 @@ function headlineOf(output: OeeOutput): OeeHeadline {
   }
 }
 
-// Each job's ratio is capped at 1 when the policy forbids productivity over 100% (spec §3.3)
+// Each job's ratio is capped at 1 when the policy forbids productivity over 100% (spec §3.3). A job
+// whose productivity cannot be calculated is left out: its ratio 0 would be a loss nobody made, so
+// its run time leaves the plant's productivity weights (Ruling 59).
 function compositionOf(output: OeeOutput, policy: IPerformanceRuntimePolicy): OeeComposition {
+  const calculable = output.productivity.jobOrders.filter(j => !j.notCalculable)
   return {
     plannedMs: output.availability.oeeEligibleTimeMs,
     runMs: output.availability.effectiveRunTimeMs,
-    jobs: output.productivity.jobOrders.map(j => ({
+    jobs: calculable.map(j => ({
       runMs: j.productionRunMs,
       ratio: !policy.allowProductivityOver100 && j.ratio > 1 ? 1 : j.ratio,
     })),
+    notCalculableJobs: output.productivity.jobOrders.length - calculable.length,
     quality: { status: output.quality.status, ratio: output.quality.ratio },
   }
 }
@@ -935,6 +946,7 @@ export function computePass(ctx: OeeContext, request: PassRequest): PassResult {
         from: bucket.from.toISOString(),
         to: bucket.to.toISOString(),
         label: bucket.label,
+        ...(bucket.outsideShifts !== undefined && { outsideShifts: bucket.outsideShifts }),
         oee: bucketOutput && headlineOf(bucketOutput),
         composition: bucketOutput && compositionOf(bucketOutput, ctx.policy),
         production: {

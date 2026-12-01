@@ -89,7 +89,10 @@ events, health probes, logging, OpenAPI, the permission registry and test utilit
 - JWT authentication with role-based permissions: every route declares the permission it needs,
   and one registry ([`packages/privileges`](packages/privileges/src/index.ts)) lists them all; the
   system administrator's role syncs to it at every start.
-- Sign-in locks an account for 5 minutes after 5 failed attempts. Passwords are bcrypt hashes.
+- Sign-in locks an account for 5 minutes after 5 failed attempts. Passwords are argon2id hashes
+  (Node's built-in `crypto.argon2` at OWASP's minimum), checked off the event loop and one per CPU
+  at a time, so a shift change's login burst leaves the service answering
+  ([measured](docs/performance/login-burst.md)).
 - WebSocket clients authenticate in the handshake, so the token never appears in a URL or an access
   log. A client may only join the rooms of work centers it can see, and every event is checked
   against each receiving socket before delivery.

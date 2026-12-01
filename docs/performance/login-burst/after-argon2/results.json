@@ -1,0 +1,113 @@
+{
+  "label": "final-argon2",
+  "commit": "f692653d7112c8561925ecda2485b35bcc2ef00a",
+  "power": {
+    "atStart": "2",
+    "beforeBurst": "1",
+    "afterBurst": "1"
+  },
+  "env": {},
+  "limits": {
+    "cpu": 0.5,
+    "memory": 0.5
+  },
+  "operators": 400,
+  "seedMs": 44386,
+  "loginStatuses": {
+    "200": 400
+  },
+  "clearedMs": 100588,
+  "loginMs": {
+    "n": 400,
+    "min": 803,
+    "median": 42067,
+    "p95": 89894,
+    "max": 100510
+  },
+  "names": {
+    "before": {
+      "n": 20,
+      "min": 6,
+      "median": 9,
+      "p95": 191,
+      "max": 191
+    },
+    "encoding": "gzip",
+    "duringFirst": {
+      "ms": 238,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 0
+    },
+    "duringPeak": {
+      "ms": 1150,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 239
+    },
+    "duringLast": {
+      "ms": 120,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 100475
+    },
+    "during": {
+      "n": 1749,
+      "min": 5,
+      "median": 81,
+      "p95": 101,
+      "max": 1150
+    },
+    "duringFailed": 0,
+    "after": {
+      "n": 20,
+      "min": 10,
+      "median": 24,
+      "p95": 76,
+      "max": 76
+    }
+  },
+  "live": {
+    "duringPeak": {
+      "ms": 1217,
+      "status": 200,
+      "atMs": 378
+    },
+    "during": {
+      "n": 3564,
+      "min": 2,
+      "median": 6,
+      "p95": 91,
+      "max": 1217
+    },
+    "duringFailed": 0
+  },
+  "eventLoop": {
+    "longestHoldMs": 531,
+    "longestHoldEndedAtMs": 800,
+    "holdsPerSecond": [
+      531, 486, 92, 102, 80, 81, 95, 80, 81, 96, 82, 94, 79, 87, 91, 82, 82, 78,
+      91, 79, 84, 96, 84, 79, 77, 91, 78, 80, 88, 96, 82, 80, 96, 79, 90, 80,
+      77, 80, 71, 90, 78, 78, 90, 91, 77, 79, 107, 77, 92, 79, 80, 79, 92, 82,
+      71, 80, 90, 77, 80, 95, 77, 95, 79, 79, 80, 93, 80, 80, 89, 79, 82, 84,
+      90, 80, 80, 190, 152, 80, 82, 99, 80, 81, 80, 91, 88, 82, 80, 88, 98, 93,
+      79, 110, 110, 91, 183, 105, 91, 92, 85, 94, 101
+    ]
+  },
+  "cpu": {
+    "cgroupCpuMs": 50744,
+    "throttledMs": 180441,
+    "throttledPeriods": 1014,
+    "processCpuMs": 50744,
+    "windowMs": 102097
+  },
+  "memory": {
+    "peakMb": 122,
+    "maxCurrentMb": 120,
+    "rssMaxMb": 177
+  },
+  "errorLines": 0
+}

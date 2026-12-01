@@ -1,0 +1,426 @@
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 5edacc5..9d356b4 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -1183,6 +1183,12 @@ importers:
+       '@mes/privileges':
+         specifier: workspace:*
+         version: link:../packages/privileges
++      '@node-rs/bcrypt':
++        specifier: 2.0.0
++        version: 2.0.0
++      bcrypt:
++        specifier: 6.0.0
++        version: 6.0.0
+       bcryptjs:
+         specifier: ^3.0.3
+         version: 3.0.3
+@@ -1247,6 +1253,9 @@ importers:
+       '@testcontainers/mongodb':
+         specifier: ^11.14.0
+         version: 11.14.0
++      '@types/bcrypt':
++        specifier: 6.0.0
++        version: 6.0.0
+       '@types/compression':
+         specifier: ^1.8.1
+         version: 1.8.1
+@@ -1941,6 +1950,92 @@ packages:
+     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
+     engines: {node: ^14.21.3 || >=16}
+ 
++  '@node-rs/bcrypt-android-arm-eabi@2.0.0':
++    resolution: {integrity: sha512-BGxkS6uXxDphPoMWevOVCXd3A07x45o1p4uYoXTjcvG7K+6iZXaXzOL5ZrGMUP71BAJ6b89/QStjuhGlMmuxOQ==}
++    engines: {node: '>= 10'}
++    cpu: [arm]
++    os: [android]
++
++  '@node-rs/bcrypt-android-arm64@2.0.0':
++    resolution: {integrity: sha512-aKS02ZDZ26mLM5resokCCXHFhmlixytN0G7GbR1Xm3kq76mL9munu7vS0xk/5OszEls69o7oHH+NDe8xWyolnQ==}
++    engines: {node: '>= 10'}
++    cpu: [arm64]
++    os: [android]
++
++  '@node-rs/bcrypt-darwin-arm64@2.0.0':
++    resolution: {integrity: sha512-gHKuT+80v2jAeJujfmJPbbDt5zzE/ne5x/eoG52Twyfx/1bCWAN+cZoDEnzuD0Yduw484bDFtgq5PKXBPV2PYw==}
++    engines: {node: '>= 10'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@node-rs/bcrypt-darwin-x64@2.0.0':
++    resolution: {integrity: sha512-v8xBU+AZshfQ5fDNUvUDQsmc1mYGASnHXD2yVxjuDvKu/gaEHEz5gHtTFqzkNR9NPdWx3YxJ1UiW8fwSuN4XCQ==}
++    engines: {node: '>= 10'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@node-rs/bcrypt-freebsd-x64@2.0.0':
++    resolution: {integrity: sha512-XSFyizSOH0CWw+60XL4xaeOIRn5F9bgd919EvaIXQcjV7mWuhWbtGc2Z1eOcI8o7Yzh6LSkcIbZJ4fT094S7ww==}
++    engines: {node: '>= 10'}
++    cpu: [x64]
++    os: [freebsd]
++
++  '@node-rs/bcrypt-linux-arm-gnueabihf@2.0.0':
++    resolution: {integrity: sha512-YYXkdl4rQuTayFB7MeQva8/H5AVeaaIkzuTNtD0RDEjBSQCKYMalM23pP673ScCvBAWLuiYHtviMITdubiER6Q==}
++    engines: {node: '>= 10'}
++    cpu: [arm]
++    os: [linux]
++
++  '@node-rs/bcrypt-linux-arm64-gnu@2.0.0':
++    resolution: {integrity: sha512-jLbuJ/MVa4xvFV5lmd71xx6DOfkQvpj4zR0X0AuOopofP0z6SmyA/zKQOrVrfDUCbBwAHoi22VD9umfU8HsrGA==}
++    engines: {node: '>= 10'}
++    cpu: [arm64]
++    os: [linux]
++    libc: [glibc]
++
++  '@node-rs/bcrypt-linux-arm64-musl@2.0.0':
++    resolution: {integrity: sha512-31ORIUbGuBPGyqvZMppQc99l7hdKZrhDxtfsqFcWyeQ5ie4iR7QHv7FGXj+uTLQtJDFVBQQFpVIXTL4jNW7OPQ==}
++    engines: {node: '>= 10'}
++    cpu: [arm64]
++    os: [linux]
++    libc: [musl]
++
++  '@node-rs/bcrypt-linux-x64-gnu@2.0.0':
++    resolution: {integrity: sha512-Kyo2iGkvtGDcfPcqjRQXS1DYDucpAMJbIw0aPmdiKFLAt8tdOeafK2+zfwuWq8/BDs/n9jKV2ajlda53AqFHMA==}
++    engines: {node: '>= 10'}
++    cpu: [x64]
++    os: [linux]
++    libc: [glibc]
++
++  '@node-rs/bcrypt-linux-x64-musl@2.0.0':
++    resolution: {integrity: sha512-NkQN7yL4yRQOPpK80SAgHDlYE352QJmnSP3oKp1SXHS/G92b1IwjGlTB2+9ZKIGEDdqxnyI3dRzP0P/Sabv9zg==}
++    engines: {node: '>= 10'}
++    cpu: [x64]
++    os: [linux]
++    libc: [musl]
++
++  '@node-rs/bcrypt-win32-arm64-msvc@2.0.0':
++    resolution: {integrity: sha512-7BzjgPzfE9GktBafMaOTQR5klfcQ4SnzLS5dPKKdXEJ/rHilKbqm8EBszhGimlBMkutIBd53OE7MAqFVhtgIZw==}
++    engines: {node: '>= 10'}
++    cpu: [arm64]
++    os: [win32]
++
++  '@node-rs/bcrypt-win32-ia32-msvc@2.0.0':
++    resolution: {integrity: sha512-nbbwy8LOd4NxSJ2HrLTrXq5zNy0B6+LtX9wberLp9+DOQZVBfZF7PHlH4KlXi9aHrOpZHoXZNGIhWANtOpJlNA==}
++    engines: {node: '>= 10'}
++    cpu: [ia32]
++    os: [win32]
++
++  '@node-rs/bcrypt-win32-x64-msvc@2.0.0':
++    resolution: {integrity: sha512-9KdovFbXWVUhhdsUjtMR8WLw7+U4dCFMyYFRogmdpe+a4SMy8IcN8rv3azxmGYgtoH5wW63BQ0COKZq6C7O96g==}
++    engines: {node: '>= 10'}
++    cpu: [x64]
++    os: [win32]
++
++  '@node-rs/bcrypt@2.0.0':
++    resolution: {integrity: sha512-perB+8PsvBsJeUJ0pE2GgOFAZZ3IXSfKhQ3Pkr+y/L5yZm6W727659g+ZtHmlhIi9obs3y2euUMjVqRB/DVlvA==}
++    engines: {node: '>= 10'}
++
+   '@oxc-project/types@0.156.0':
+     resolution: {integrity: sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw==}
+ 
+@@ -2366,6 +2461,9 @@ packages:
+   '@tybys/wasm-util@0.10.5':
+     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
+ 
++  '@types/bcrypt@6.0.0':
++    resolution: {integrity: sha512-/oJGukuH3D2+D+3H4JWLaAsJ/ji86dhRidzZ/Od7H/i8g+aCmvkeCc6Ni/f9uxGLSQVCRZkX2/lqEFG2BvWtlQ==}
++
+   '@types/body-parser@1.19.6':
+     resolution: {integrity: sha512-HLFeCYgz89uk22N5Qg3dvGvsv46B8GLvKKo1zKG4NybA8U2DiEO3w9lqGg29t/tfLRJpJ6iQxnVw4OnB7MoM9g==}
+ 
+@@ -2729,6 +2827,10 @@ packages:
+   bcrypt-pbkdf@1.0.2:
+     resolution: {integrity: sha512-qeFIXtP4MSoi6NLqO12WfqARWWuCKi2Rn/9hJLEmtB5yTNr9DqFWkJRCf2qShWzPeAMRnOgCrq0sg/KLv5ES9w==}
+ 
++  bcrypt@6.0.0:
++    resolution: {integrity: sha512-cU8v/EGSrnH+HnxV2z0J7/blxH8gq7Xh2JFT6Aroax7UohdmiJJlxApMxtKfuI7z68NvvVcmR78k2LbT6efhRg==}
++    engines: {node: '>= 18'}
++
+   bcryptjs@3.0.3:
+     resolution: {integrity: sha512-GlF5wPWnSa/X5LKM1o0wz0suXIINz1iHRLvTS+sLyi7XPbe5ycmYI3DlZqVGZZtDgl4DmasFg7gOB3JYbphV5g==}
+     hasBin: true
+@@ -3830,6 +3932,14 @@ packages:
+     resolution: {integrity: sha512-8Ofs/AUQh8MaEcrlq5xOX0CQ9ypTF5dl78mjlMNfOK08fzpgTHQRQPBxcPlEtIw0yRpws+Zo/3r+5WRby7u3Gg==}
+     engines: {node: '>= 0.6'}
+ 
++  node-addon-api@8.9.2:
++    resolution: {integrity: sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==}
++    engines: {node: ^18 || ^20 || >= 21}
++
++  node-gyp-build@4.8.4:
++    resolution: {integrity: sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ==}
++    hasBin: true
++
+   node-releases@2.0.65:
+     resolution: {integrity: sha512-PfvofsGQ+MiOQIPkX9fU8ELUWmy5zL74CdQaph/ismKszfFkfwXaw0cGiwbwym2hT9k5+mdyl8O5WQ1MD8EHmA==}
+     engines: {node: '>=18'}
+@@ -5314,6 +5424,61 @@ snapshots:
+ 
+   '@noble/hashes@1.8.0': {}
+ 
++  '@node-rs/bcrypt-android-arm-eabi@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-android-arm64@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-darwin-arm64@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-darwin-x64@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-freebsd-x64@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-linux-arm-gnueabihf@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-linux-arm64-gnu@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-linux-arm64-musl@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-linux-x64-gnu@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-linux-x64-musl@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-win32-arm64-msvc@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-win32-ia32-msvc@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt-win32-x64-msvc@2.0.0':
++    optional: true
++
++  '@node-rs/bcrypt@2.0.0':
++    optionalDependencies:
++      '@node-rs/bcrypt-android-arm-eabi': 2.0.0
++      '@node-rs/bcrypt-android-arm64': 2.0.0
++      '@node-rs/bcrypt-darwin-arm64': 2.0.0
++      '@node-rs/bcrypt-darwin-x64': 2.0.0
++      '@node-rs/bcrypt-freebsd-x64': 2.0.0
++      '@node-rs/bcrypt-linux-arm-gnueabihf': 2.0.0
++      '@node-rs/bcrypt-linux-arm64-gnu': 2.0.0
++      '@node-rs/bcrypt-linux-arm64-musl': 2.0.0
++      '@node-rs/bcrypt-linux-x64-gnu': 2.0.0
++      '@node-rs/bcrypt-linux-x64-musl': 2.0.0
++      '@node-rs/bcrypt-win32-arm64-msvc': 2.0.0
++      '@node-rs/bcrypt-win32-ia32-msvc': 2.0.0
++      '@node-rs/bcrypt-win32-x64-msvc': 2.0.0
++
+   '@oxc-project/types@0.156.0': {}
+ 
+   '@paralleldrive/cuid2@2.3.1':
+@@ -5672,6 +5837,10 @@ snapshots:
+       tslib: 2.8.1
+     optional: true
+ 
++  '@types/bcrypt@6.0.0':
++    dependencies:
++      '@types/node': 26.6.5
++
+   '@types/body-parser@1.19.6':
+     dependencies:
+       '@types/connect': 3.4.38
+@@ -6107,6 +6276,11 @@ snapshots:
+     dependencies:
+       tweetnacl: 0.14.5
+ 
++  bcrypt@6.0.0:
++    dependencies:
++      node-addon-api: 8.9.2
++      node-gyp-build: 4.8.4
++
+   bcryptjs@3.0.3: {}
+ 
+   bl@4.1.0:
+@@ -7201,6 +7375,10 @@ snapshots:
+ 
+   negotiator@1.0.0: {}
+ 
++  node-addon-api@8.9.2: {}
++
++  node-gyp-build@4.8.4: {}
++
+   node-releases@2.0.65: {}
+ 
+   normalize-path@3.0.0: {}
+diff --git a/user/package.json b/user/package.json
+index 05fef55..ba95686 100644
+--- a/user/package.json
++++ b/user/package.json
+@@ -29,6 +29,7 @@
+     "@faker-js/faker": "^10.6.0",
+     "@mes/testing": "workspace:*",
+     "@testcontainers/mongodb": "^11.14.0",
++    "@types/bcrypt": "6.0.0",
+     "@types/compression": "^1.8.1",
+     "@types/cors": "^2.8.19",
+     "@types/express": "^5.0.6",
+@@ -56,6 +57,8 @@
+     "@mes/logger": "workspace:*",
+     "@mes/openapi": "workspace:*",
+     "@mes/privileges": "workspace:*",
++    "@node-rs/bcrypt": "2.0.0",
++    "bcrypt": "6.0.0",
+     "bcryptjs": "^3.0.3",
+     "compression": "^1.8.2",
+     "cors": "^2.8.6",
+diff --git a/user/src/core/loaders/system-admin.ts b/user/src/core/loaders/system-admin.ts
+index 5feb0e5..a57c171 100644
+--- a/user/src/core/loaders/system-admin.ts
++++ b/user/src/core/loaders/system-admin.ts
+@@ -1,5 +1,5 @@
+ import { PRIVILEGES } from '@mes/privileges'
+-import bcrypt from 'bcryptjs'
++import { hashPassword } from '../../lib/password.js'
+ import { config } from '../../config/index.js'
+ import {
+   SYSTEM_ADMIN_DEV_PASSWORD,
+@@ -90,7 +90,7 @@ const ensureSystemAdminUser = async (roleId: string): Promise<void> => {
+ 
+   if (!existingUser) {
+     const password = config.SYSTEM_ADMIN_PASSWORD ?? SYSTEM_ADMIN_DEV_PASSWORD
+-    const hashedPassword = await bcrypt.hash(password, 10)
++    const hashedPassword = await hashPassword(password)
+     // A password someone chose stays; the default one and a generated one are replaced at first
+     // sign-in, since both were shown or are known
+     const mustChangePassword =
+diff --git a/user/src/database/seeders/user.seeder.ts b/user/src/database/seeders/user.seeder.ts
+index f710775..137e4f8 100644
+--- a/user/src/database/seeders/user.seeder.ts
++++ b/user/src/database/seeders/user.seeder.ts
+@@ -1,5 +1,5 @@
+ import { faker } from '@faker-js/faker'
+-import bcrypt from 'bcryptjs'
++import { hashPassword } from '../../lib/password.js'
+ import { logger } from '../../lib/logger.js'
+ import User from '../../modules/user/user.model.js'
+ 
+@@ -11,7 +11,7 @@ export async function seedUsers(count = 10) {
+   await User.deleteMany({})
+   logger.info('Cleared existing users collection', { event: 'seed.user.cleared' })
+ 
+-  const hashedPassword = await bcrypt.hash(DEFAULT_PASSWORD, 10)
++  const hashedPassword = await hashPassword(DEFAULT_PASSWORD)
+ 
+   const users = Array.from({ length: count }, (_, i) => {
+     const gender = faker.helpers.arrayElement(['male', 'female'] as const)
+diff --git a/user/src/lib/limiter.ts b/user/src/lib/limiter.ts
+new file mode 100644
+index 0000000..e8247c8
+--- /dev/null
++++ b/user/src/lib/limiter.ts
+@@ -0,0 +1,30 @@
++// At most HASH_CONCURRENCY hashes on libuv's threadpool at once; the rest wait here, in order.
++// The pool's other threads stay free for what queues behind them: express.static's fs.stat on every
++// GET, compression's zlib, dns.lookup.
++const MAX = Number(process.env.HASH_CONCURRENCY ?? 1)
++let running = 0
++const waiting: Array<() => void> = []
++
++const acquire = (): Promise<void> => {
++  if (running < MAX) {
++    running++
++    return Promise.resolve()
++  }
++  return new Promise(resolve => waiting.push(resolve))
++}
++
++// The slot passes straight to the next waiter
++const release = () => {
++  const next = waiting.shift()
++  if (next) next()
++  else running--
++}
++
++export const limited = async <T>(task: () => Promise<T>): Promise<T> => {
++  await acquire()
++  try {
++    return await task()
++  } finally {
++    release()
++  }
++}
+diff --git a/user/src/lib/password.ts b/user/src/lib/password.ts
+new file mode 100644
+index 0000000..c9dee38
+--- /dev/null
++++ b/user/src/lib/password.ts
+@@ -0,0 +1,6 @@
++import bcrypt from 'bcryptjs'
++
++export const hashPassword = (password: string): Promise<string> => bcrypt.hash(password, 10)
++
++export const verifyPassword = (password: string, hash: string): Promise<boolean> =>
++  bcrypt.compare(password, hash)
+diff --git a/user/src/lib/password.worker.ts b/user/src/lib/password.worker.ts
+new file mode 100644
+index 0000000..d836fed
+--- /dev/null
++++ b/user/src/lib/password.worker.ts
+@@ -0,0 +1,12 @@
++import { parentPort } from 'node:worker_threads'
++import bcrypt from 'bcryptjs'
++
++parentPort?.on('message', ({ id, op, args }: { id: number; op: string; args: [string, never] }) => {
++  try {
++    const result =
++      op === 'hash' ? bcrypt.hashSync(args[0], args[1]) : bcrypt.compareSync(args[0], args[1])
++    parentPort?.postMessage({ id, result })
++  } catch (error) {
++    parentPort?.postMessage({ id, error: String(error) })
++  }
++})
+diff --git a/user/src/modules/user/user.service.ts b/user/src/modules/user/user.service.ts
+index 1010fad..eb1016c 100644
+--- a/user/src/modules/user/user.service.ts
++++ b/user/src/modules/user/user.service.ts
+@@ -1,5 +1,5 @@
+ import { type PaginatedResult, paginate } from '@mes/core/pagination'
+-import bcrypt from 'bcryptjs'
++import { hashPassword, verifyPassword } from '../../lib/password.js'
+ import jwt from 'jsonwebtoken'
+ import { config } from '../../config/index.js'
+ import { SYSTEM_IDENTITY } from '../../constants/identity.js'
+@@ -30,7 +30,7 @@ export const registerUser = async (data: RegisterInput): Promise<UserResponse> =
+     throw new CustomError(409, 'user.email_in_use')
+   }
+ 
+-  const hashedPassword = await bcrypt.hash(data.password, 10)
++  const hashedPassword = await hashPassword(data.password)
+ 
+   const user = await User.create({
+     ...data,
+@@ -69,7 +69,7 @@ export const loginUser = async (data: LoginInput): Promise<AuthResponse> => {
+   }
+ 
+   // ── Password comparison ──────────────────────────────────────────────────
+-  const isValid = await bcrypt.compare(data.password, user.password)
++  const isValid = await verifyPassword(data.password, user.password)
+ 
+   if (!isValid) {
+     await recordFailedLogin(
+@@ -508,7 +508,7 @@ export const adminCreateUser = async (data: AdminCreateUserInput): Promise<UserR
+     throw new CustomError(409, 'user.email_in_use')
+   }
+ 
+-  const hashedPassword = await bcrypt.hash(data.password, 10)
++  const hashedPassword = await hashPassword(data.password)
+ 
+   const user = await User.create({
+     ...data,
+@@ -575,7 +575,7 @@ export const adminResetPassword = async (
+     throw new CustomError(404, 'user.not_found')
+   }
+ 
+-  const hashedPassword = await bcrypt.hash(data.password, 10)
++  const hashedPassword = await hashPassword(data.password)
+ 
+   user.password = hashedPassword
+   user.passwordChangedAt = new Date()

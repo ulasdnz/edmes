@@ -47,7 +47,8 @@ const computeWindow = (
 
   const resolvedOpening = first.prevValue ?? baseline?.value ?? null
   if (resolvedOpening == null) flags.push('missing_baseline')
-  const openingValue = resolvedOpening ?? 0
+  // A tag's first sample opens from its own value, so only the rise after it counts (Ruling 58)
+  const openingValue = resolvedOpening ?? first.value
 
   let normalDelta: number
   if (String(first._id) === String(last._id)) {
@@ -59,8 +60,11 @@ const computeWindow = (
 
   let peakSum = 0
   let resetObserved = false
+  // A reset sample follows the post-drop sample (prevTs): the drop lies in this window only when
+  // that sample does. One exactly on `from` belongs to the window before, whose closing holds the
+  // peak already.
   for (const d of resets) {
-    if (d.prev2Value != null && d.prevTs != null && d.prevTs >= from) {
+    if (d.prev2Value != null && d.prevTs != null && d.prevTs > from) {
       peakSum += d.prev2Value
       resetObserved = true
     }

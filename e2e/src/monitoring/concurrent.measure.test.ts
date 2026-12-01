@@ -25,7 +25,7 @@ import {
   workCentersOf,
 } from '../support/monitoring.js'
 import { type LogLine, readPerformanceLog } from '../support/perf-log.js'
-import { plantClock } from '../support/seed-floor.js'
+import { oeeOf, plantClock } from '../support/seed-floor.js'
 import {
   SHIFT as SEEDED_SHIFT_MS,
   type SeededHistory,
@@ -363,9 +363,13 @@ type Outcome = {
   overview?: unknown
 }
 
-// One request, its time on the client and its own monitoring.read line; a failed request is
-// recorded, not thrown, so the scenario's other requests are still recorded
-async function send(name: string, request: Send<unknown>): Promise<Outcome> {
+// One request, its time on the client and its own monitoring.read line (oee.read for GET /oee); a
+// failed request is recorded, not thrown, so the scenario's other requests are still recorded
+async function send(
+  name: string,
+  request: Send<unknown>,
+  event: 'monitoring.read' | 'oee.read' = 'monitoring.read',
+): Promise<Outcome> {
   const sentAt = Date.now()
   const traceId = randomUUID()
   const base = { name, sentAt: new Date(sentAt).toISOString(), window: windowOf(sentAt) }
@@ -376,7 +380,7 @@ async function send(name: string, request: Send<unknown>): Promise<Outcome> {
     return { ...base, clientMs: Date.now() - sentAt, ok: false, error: String(error) }
   }
   const clientMs = Date.now() - sentAt
-  const line: Read = await lineOf('monitoring.read', traceId)
+  const line: Read = await lineOf(event, traceId)
   return {
     ...base,
     clientMs,
@@ -671,10 +675,26 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
     }
   }
 
+  // GET /oee for one work center, over a named range or a from/to
+  const oeeRangeOf =
+    (user: Api, workCenterId: string, range: string): Send<unknown> =>
+    headers =>
+      user
+        .with(headers ?? {})
+        .get('performance', `/api/v1/oee?workCenterId=${workCenterId}&range=${range}`)
+  const oeeFromTo =
+    (user: Api, workCenterId: string, from: Date, to: () => Date): Send<unknown> =>
+    headers =>
+      oeeOf(user.with(headers ?? {}), workCenterId, from, to())
+
   // Two last30Days from two windows, and with the second a last7Days, the Live floor at 400, the
   // Overview's own requests and its chart switched to today (a history load), for the owner to see
-  // whether the Overview waits behind long loads
+  // whether the Overview waits behind long loads. Beside them, two GET /oee for the first work
+  // center of the Live floor: its current shift, sent just before the Live floor so that its pass is
+  // likely the one the Live floor shares, and a from/to from the previous shift's start to now, a
+  // history load with a current part.
   const mixed = async () => {
+    const oeeWorkCenter = history.workCenters[0]?.id as string
     await beforeBoundary(3000)
     const one = chart30('last30Days 1')
     await afterBoundary(1000)
@@ -682,9 +702,20 @@ describe('Monitoring API with requests at once, under compose limits, over 30 da
       one,
       chart30('last30Days 2'),
       send('last7Days', chartOf(floor400(), 'last7Days')),
+      send('oee currentShift', oeeRangeOf(floor400(), oeeWorkCenter, 'currentShift'), 'oee.read'),
       send('live floor 400', workCentersOf(floor400(), `include=${LIVE_FLOOR}`)),
       overviewLoad(),
       send('overview chart today', chartOf(floor400(), 'today')),
+      send(
+        'oee from the previous shift to now',
+        oeeFromTo(
+          floor400(),
+          oeeWorkCenter,
+          new Date(shiftStartMs - SEEDED_SHIFT_MS),
+          () => new Date(),
+        ),
+        'oee.read',
+      ),
     ])
   }
 

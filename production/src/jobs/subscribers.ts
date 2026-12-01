@@ -10,6 +10,8 @@ const CONSUMER_ID = `prod-${process.pid}`
 const streams = {
   'events.user': {
     'user.updated': async (data: { userId: string }) => {
+      // user-service bumped the generation before it emitted this; a bump here as well would only
+      // split the loads that share one generation, so a plain delete is enough
       await sharedCacheDel(buildAuthContextCacheKey(data.userId))
       logger.debug('Invalidated auth context cache', {
         event: 'cache.auth_context.invalidated',

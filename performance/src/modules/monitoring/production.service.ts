@@ -31,6 +31,8 @@ export interface ChartBucket {
   from: string
   to: string
   label: string | null
+  // The shift step's buckets only: true for a part no shift occurrence covers (Ruling 57)
+  outsideShifts?: boolean
   good: number
   plan: number
   scrap: number
@@ -61,7 +63,7 @@ export interface ProductionAnswer {
   errors: Array<{ part: 'production'; code: string; workCenterIds: string[] }>
 }
 
-type LabelledBucket = Bucket & { label: string | null }
+type LabelledBucket = Bucket & { label: string | null; outsideShifts?: boolean }
 
 // What one request reads: the plant's period, each work center's production pass, and the plant's
 // buckets. A shift step has none of its own: they are the work centers' occurrences.
@@ -78,7 +80,7 @@ interface ChartPlan {
  *   from the earliest current-shift start to the latest end; none without a shift now;
  * - today: plant hours; last30Days: plant days; both over the same period for every work center;
  * - last7Days: each work center's own shift occurrences, read for the range's from and to, the
- *   period the pass key holds.
+ *   period the pass key holds, and the parts of the range they leave uncovered.
  */
 async function chartPlan(
   name: ProductionRange,
@@ -139,14 +141,17 @@ async function chartPlan(
   }
 }
 
-// The distinct occurrences of the work centers' shift buckets, by start and label, in time order
+// The distinct steps of the work centers' shift buckets, by start, label and whether they lie
+// outside the shifts, in time order. Work centers' steps outside the shifts that start at the same
+// time on the same plant date are one, as their occurrences of one shift are.
 function occurrenceBuckets(passBuckets: PassBucket[]): LabelledBucket[] {
   const byKey = new Map<string, LabelledBucket>()
   for (const b of passBuckets) {
-    const key = `${b.from}|${b.label}`
+    const outsideShifts = b.outsideShifts === true
+    const key = `${b.from}|${b.label}|${outsideShifts}`
     const known = byKey.get(key)
     const to = new Date(b.to)
-    if (!known) byKey.set(key, { from: new Date(b.from), to, label: b.label })
+    if (!known) byKey.set(key, { from: new Date(b.from), to, label: b.label, outsideShifts })
     else if (to.getTime() > known.to.getTime()) known.to = to
   }
   return [...byKey.values()].sort(
@@ -167,8 +172,9 @@ const add = (into: UnitFigures, figures: UnitFigures) => {
 
 /**
  * One series per unit: each work center's buckets added into the plant bucket holding their start
- * (by start and label for shift buckets), the totals from the passes' whole periods. The end of the
- * period is planned for currentShift only.
+ * (by start, label and outsideShifts for shift buckets), the totals from the passes' whole periods.
+ * The end of the period is planned for currentShift only. Steps outside the shifts with nothing in
+ * any unit are left out of every series.
  */
 function seriesOf(
   plan: ChartPlan,
@@ -180,7 +186,12 @@ function seriesOf(
     const from = Date.parse(b.from)
     const index =
       plan.buckets === null
-        ? plantBuckets.findIndex(p => p.from.getTime() === from && p.label === b.label)
+        ? plantBuckets.findIndex(
+            p =>
+              p.from.getTime() === from &&
+              p.label === b.label &&
+              p.outsideShifts === (b.outsideShifts === true),
+          )
         : plantBuckets.findIndex(p => p.from.getTime() <= from && from < p.to.getTime())
     if (index < 0) throw new Error(`A bucket from ${b.from} lies in no plant bucket`)
     return index
@@ -209,18 +220,32 @@ function seriesOf(
     }
   }
 
+  // A step outside the shifts whose good, plan and scrap are zero in every unit is left out, such as
+  // a night with no job order (Ruling 57); one with plan and no good stays, a loss to see. Every
+  // shift occurrence keeps its step, empty or not, as the canvas draws one bar per occurrence.
+  const shown = plantBuckets.map(
+    (b, i) =>
+      b.outsideShifts !== true ||
+      [...units.values()].some(({ buckets }) => {
+        const figures = buckets[i] as UnitFigures
+        return figures.good !== 0 || figures.plan !== 0 || figures.scrap !== 0
+      }),
+  )
+
   return [...units.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([uom, { totals, buckets }]) => {
       const planAtEnd = withEnd ? totals.plan + totals.toEnd : null
       return {
         uom: uom === '' ? null : uom,
-        buckets: plantBuckets.map((b, i) => {
+        buckets: plantBuckets.flatMap((b, i) => {
+          if (!shown[i]) return []
           const figures = buckets[i] as UnitFigures
           return {
             from: b.from.toISOString(),
             to: b.to.toISOString(),
             label: b.label,
+            ...(b.outsideShifts !== undefined && { outsideShifts: b.outsideShifts }),
             good: figures.good,
             plan: figures.plan,
             scrap: figures.scrap,
@@ -265,12 +290,8 @@ export async function readProduction(
 
       const outcomes =
         plan.requests.length > 0
-          ? await getPasses(
-              plan.requests,
-              ['summary', 'buckets'],
-              // The current shift loads in its own lane, the other ranges as history
-              name === 'currentShift' ? 'currentShift' : 'history',
-            )
+          ? // The current shift loads in its own lane, the other ranges as history (passLoadOf)
+            await getPasses(plan.requests, ['summary', 'buckets'])
           : new Map<PassRequest, PassOutcome>()
       const passes: Array<{ summary: PassSummary; buckets: PassBucket[] }> = []
       const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []

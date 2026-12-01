@@ -459,7 +459,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description Comma-separated work center ids. Ids the caller cannot see and virtual work centers are left out; without it, every physical work center the caller can see. */
+                    /** @description Comma-separated work center ids. Ids the caller cannot see, virtual work centers and archived work centers are left out; without it, every active physical work center the caller can see. */
                     workCenterIds?: string;
                     /** @description Comma-separated sections of state, shift, job, production, stops, operators, oee, oeePrevious, timeline, signal. Default state,job. */
                     include?: string;
@@ -627,12 +627,12 @@ export interface paths {
         };
         /**
          * Good output against plan for every active physical work center, step by step
-         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.
+         * @description Needs readPlantMetrics only and covers the whole plant, whatever the caller work centers. One series per unit; each bucket holds its own values, not cumulative ones. last7Days steps are the shift occurrences of the work centers and, with outsideShifts true, the parts of the range no occurrence covers, each labelled with the plant date it starts on; a step outside the shifts whose good, plan and scrap are zero in every unit is left out, while every shift occurrence keeps its step. currentShift covers the work centers with a shift now, each inside its own shift, and without any answers range, step and asOf null with no series. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the chart and named in errors; a dependency that did not answer fails the whole chart with 503.
          */
         get: {
             parameters: {
                 query: {
-                    /** @description The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence, last30Days by plant day. */
+                    /** @description The period and its fixed step: currentShift in 24 equal steps, today by plant hour, last7Days by shift occurrence and by each stretch outside the shifts, last30Days by plant day. */
                     range: "currentShift" | "today" | "last7Days" | "last30Days";
                 };
                 header?: never;
@@ -673,6 +673,7 @@ export interface paths {
                                         from: string;
                                         to: string;
                                         label: string | null;
+                                        outsideShifts?: boolean;
                                         good: number;
                                         plan: number;
                                         scrap: number;
@@ -739,7 +740,7 @@ export interface paths {
         };
         /**
          * Plant OEE, work centers by state and the current shifts
-         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null.
+         * @description Needs readPlantMetrics only and covers every active physical work center, whatever the caller work centers. The OEE composes the work centers with a shift now in time, each inside its own shift. Each part is isolated: a part whose dependency did not answer is null with an entry in errors, and the answer is still 200. A work center whose own pass failed (such as error.tag_kind_mismatch) is left out of the OEE and named in an errors entry with workCenterIds; with every work center left out, oee is null. A job order whose productivity cannot be calculated (such as one with no product standard) is left out of the productivity weights, and its work centers are named in a monitoring.productivity_not_calculable entry.
          */
         get: {
             parameters: {
@@ -762,19 +763,19 @@ export interface paths {
                                     current: {
                                         /** @enum {string} */
                                         status: "ok" | "no_context";
-                                        oee: number;
+                                        oee: number | null;
                                         availability: number;
-                                        productivity: number;
-                                        quality: number;
+                                        productivity: number | null;
+                                        quality: number | null;
                                         asOf: string;
                                     };
                                     previous: {
                                         /** @enum {string} */
                                         status: "ok" | "no_context";
-                                        oee: number;
+                                        oee: number | null;
                                         availability: number;
-                                        productivity: number;
-                                        quality: number;
+                                        productivity: number | null;
+                                        quality: number | null;
                                     } | null;
                                     workCenterCount: number;
                                 } | null;
@@ -797,7 +798,7 @@ export interface paths {
                                     /** @enum {string} */
                                     part: "oee" | "states" | "shifts";
                                     /** @enum {string} */
-                                    code: "monitoring.section_unavailable" | "error.tag_kind_mismatch";
+                                    code: "monitoring.section_unavailable" | "error.tag_kind_mismatch" | "monitoring.productivity_not_calculable";
                                     workCenterIds?: string[];
                                     message: string;
                                 }[];

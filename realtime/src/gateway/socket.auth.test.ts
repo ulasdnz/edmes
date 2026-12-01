@@ -74,7 +74,7 @@ beforeAll(async () => {
     jwtSecret: JWT_SECRET,
     userServiceInternalUrl: urlOf(userService),
     internalApiToken: INTERNAL_API_TOKEN,
-    cacheWrapDedup: (_key, _ttl, fetcher) => fetcher(),
+    cacheWrapVersioned: (_key, _ttl, fetcher) => fetcher(),
   })
 
   const gateway = http.createServer()

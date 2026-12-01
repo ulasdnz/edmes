@@ -6,7 +6,7 @@ import { getShifts } from '../../lib/internal-api/shift.client.js'
 import * as workCenterClient from '../../lib/internal-api/work-center.client.js'
 import { timeSection } from '../../lib/request-metrics.js'
 import type { PassRequest, PassSummary } from '../oee/oee.compute.js'
-import { getPasses, type PassLoad, type PassOutcome } from '../oee/pass.cache.js'
+import { getPasses, type PassOutcome } from '../oee/pass.cache.js'
 import { type Exclusion, excludedOf, logFailure } from './failure-log.js'
 import { floorToHalfMinute, type MonitoringRange, resolveRange } from './range.js'
 import { deriveState, type StateValue } from './state.js'
@@ -14,17 +14,21 @@ import { findMonitoringStops } from './stops.repository.js'
 import { groupShifts, type MetaShift } from './work-centers.service.js'
 
 const UNAVAILABLE = 'monitoring.section_unavailable'
+const NOT_CALCULABLE = 'monitoring.productivity_not_calculable'
 
 export const PARTS = ['oee', 'states', 'shifts'] as const
 
 export type Part = (typeof PARTS)[number]
 
+// A factor with no weight is null, not 0 (Ruling 60): productivity with no job run time, quality
+// with no net run time; the OEE is 0 with no good output (availability or productivity 0), and
+// otherwise null when productivity or quality is
 export interface PlantRatios {
   status: 'ok' | 'no_context'
-  oee: number
+  oee: number | null
   availability: number
-  productivity: number
-  quality: number
+  productivity: number | null
+  quality: number | null
 }
 
 export interface PlantOee {
@@ -64,9 +68,13 @@ function shared<T>(read: () => Promise<T>): () => Promise<T> {
  * summaries:
  * - availability = Σ run ÷ Σ planned;
  * - productivity = Σ (job ratio × job run) ÷ Σ job run, each ratio already capped at 1 when the
- *   policy forbids over 100%, a job that ran without output entering with ratio 0;
+ *   policy forbids over 100%, a job that ran without output entering with ratio 0 and one whose
+ *   productivity cannot be calculated not entering (Ruling 59);
  * - quality = Σ (quality × net run) ÷ Σ net run, net run being the same Σ (ratio × run), so that
  *   OEE = A × P × Q = good output time ÷ planned time.
+ * Productivity is null when Σ job run is 0 and quality when Σ net run is 0: nothing ran to weigh
+ * them, and 0% would read as bad production. The OEE is 0 when availability or productivity is 0,
+ * as there is no good output; A × P × Q when all three are numbers; and null otherwise (Ruling 60).
  * A work center with no planned time (no job order in its shift) adds nothing to any sum and is not
  * counted; with none left the status is no_context.
  */
@@ -95,37 +103,43 @@ export function composePlant(summaries: PassSummary[]): {
   }
   if (workCenterCount === 0) {
     return {
-      ratios: { status: 'no_context', oee: 0, availability: 0, productivity: 0, quality: 0 },
+      ratios: { status: 'no_context', oee: 0, availability: 0, productivity: null, quality: null },
       workCenterCount,
     }
   }
   const availability = runMs / plannedMs
-  const productivity = jobRunMs > 0 ? netRunMs / jobRunMs : 0
-  const quality = netRunMs > 0 ? goodRunMs / netRunMs : 0
+  const productivity = jobRunMs > 0 ? netRunMs / jobRunMs : null
+  const quality = netRunMs > 0 ? goodRunMs / netRunMs : null
+  // No good output when nothing ran or nothing made counted: 0, whatever quality is
+  const oee =
+    availability === 0 || productivity === 0
+      ? 0
+      : productivity !== null && quality !== null
+        ? availability * productivity * quality
+        : null
   return {
-    ratios: {
-      status: 'ok',
-      oee: availability * productivity * quality,
-      availability,
-      productivity,
-      quality,
-    },
+    ratios: { status: 'ok', oee, availability, productivity, quality },
     workCenterCount,
   }
 }
 
-// The summaries of the passes that computed, and the work centers left out because their own pass
-// failed. A failed read the passes needed throws: the figure is then absent (excludedOf).
+type WorkCenterSummary = { workCenterId: string; summary: PassSummary }
+
+// The summaries of the passes that computed, by work center, and the work centers left out because
+// their own pass failed. A failed read the passes needed throws: the figure is then absent
+// (excludedOf).
 function summariesOf(
   requests: PassRequest[],
   outcomes: Map<PassRequest, PassOutcome>,
-): { summaries: PassSummary[]; excluded: Exclusion[] } {
-  const summaries: PassSummary[] = []
+): { summaries: WorkCenterSummary[]; excluded: Exclusion[] } {
+  const summaries: WorkCenterSummary[] = []
   const failed: Array<{ workCenterId: string; error: unknown; outage: boolean }> = []
   for (const request of requests) {
     const outcome = outcomes.get(request) as PassOutcome
-    if (outcome.ok) summaries.push(outcome.parts.summary as PassSummary)
-    else failed.push({ workCenterId: request.workCenterId, ...outcome })
+    if (outcome.ok) {
+      const summary = outcome.parts.summary as PassSummary
+      summaries.push({ workCenterId: request.workCenterId, summary })
+    } else failed.push({ workCenterId: request.workCenterId, ...outcome })
   }
   const { failure, excluded } = excludedOf(failed)
   if (failure) throw failure.error
@@ -146,13 +160,18 @@ function mergeExcluded(into: Exclusion[], more: Exclusion[]) {
   }
 }
 
-// The current shift's passes load in its own lane, the previous shift's as history
-const passesOf = (requests: PassRequest[], load: PassLoad) =>
-  requests.length > 0 ? getPasses(requests, ['summary'], load) : Promise.resolve(new Map())
+// The current shift's passes load in its own lane, the previous shift's as history (passLoadOf)
+const passesOf = (requests: PassRequest[]) =>
+  requests.length > 0 ? getPasses(requests, ['summary']) : Promise.resolve(new Map())
 
-// What a part answers: its value, the work centers it left out, and the cause of a failure inside it
-// that left the value standing
-type PartResult = { value: unknown; excluded?: Exclusion[]; failure?: unknown }
+// What a part answers: its value, the work centers it left out, the work centers whose figures it
+// names for another reason, and the cause of a failure inside it that left the value standing
+type PartResult = {
+  value: unknown
+  excluded?: Exclusion[]
+  named?: Array<{ code: string; workCenterIds: string[] }>
+  failure?: unknown
+}
 
 /**
  * The plant's cards over every active physical work center, whatever the caller's own:
@@ -164,7 +183,9 @@ type PartResult = { value: unknown; excluded?: Exclusion[]; failure?: unknown }
  * warn. Inside oee, failed previous passes make only `previous` null, with the same error. A work
  * center whose own pass failed, such as one whose tag cannot measure its mode, is left out of
  * `current` and `previous` (owner, 2026-11-29), with one { part: 'oee', code, workCenterIds } entry
- * per code; when it leaves out every work center with a shift now, oee is null.
+ * per code; when it leaves out every work center with a shift now, oee is null. The work centers
+ * whose current-shift productivity left out a job that cannot be calculated are named in one
+ * { part: 'oee', code: 'monitoring.productivity_not_calculable', workCenterIds } entry (Ruling 59).
  */
 export async function readPlant(): Promise<{
   answer: PlantAnswer
@@ -206,8 +227,8 @@ export async function readPlant(): Promise<{
       }
 
       const [currentOutcomes, previousOutcomes] = await Promise.all([
-        passesOf(current, 'currentShift'),
-        passesOf(previous, 'history'),
+        passesOf(current),
+        passesOf(previous),
       ])
       const currentPasses = summariesOf(current, currentOutcomes)
       const excluded: Exclusion[] = []
@@ -220,7 +241,7 @@ export async function readPlant(): Promise<{
           mergeExcluded(excluded, previousPasses.excluded)
           // Every work center left out of it: no figure
           if (previousPasses.summaries.length > 0)
-            previousRatios = composePlant(previousPasses.summaries).ratios
+            previousRatios = composePlant(previousPasses.summaries.map(s => s.summary)).ratios
         } catch (error) {
           failure = error
         }
@@ -229,13 +250,22 @@ export async function readPlant(): Promise<{
       if (current.length > 0 && currentPasses.summaries.length === 0) {
         return { value: null, excluded, failure }
       }
-      const { ratios, workCenterCount } = composePlant(currentPasses.summaries)
+      const { ratios, workCenterCount } = composePlant(currentPasses.summaries.map(s => s.summary))
       const value: PlantOee = {
         current: { ...ratios, asOf: floorToHalfMinute(now).toISOString() },
         previous: previousRatios,
         workCenterCount,
       }
-      return { value, excluded, failure }
+      // The work centers whose current-shift productivity left out a job that cannot be
+      // calculated, so someone sees which machines lack standards (Ruling 59)
+      const notCalculable = currentPasses.summaries
+        .filter(s => (s.summary.composition?.notCalculableJobs ?? 0) > 0)
+        .map(s => s.workCenterId)
+      const named =
+        notCalculable.length > 0
+          ? [{ code: NOT_CALCULABLE, workCenterIds: notCalculable }]
+          : undefined
+      return { value, excluded, named, failure }
     },
     // The stops decide first: only a work center with no open stop needs the job read (spec §4.5)
     states: async () => {
@@ -302,6 +332,9 @@ export async function readPlant(): Promise<{
           { endpoint: 'plant', part, workCenterIds },
           cause,
         )
+      }
+      for (const { code, workCenterIds } of result.value.named ?? []) {
+        errors.push({ part, code, workCenterIds })
       }
     }
     const failure = result.status === 'rejected' ? result.reason : result.value.failure

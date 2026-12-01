@@ -485,6 +485,57 @@ section 8's budgets runs without either. The raw numbers are in `e2e/logs/<run>/
   its chart switched to `today`.
 - (c′) repeats (c) while 50 machines publish 10 tags a second each at QoS 1 (500 messages a second, the capacity
   suite's load model) to tags bound to no work center, so the plant stays 460.
+- Since the lane follows the pass, (c) and (c′) also send two `GET /oee` for the Live floor's first work center: its
+  current shift, sent just before the Live floor so that its pass is likely the one the Live floor shares, and a
+  `from`/`to` from the previous shift's start to now, a history load with a current part.
+
+### With the lane following the pass, on mains power
+
+Measured on 1 December 2026, 13:23 to 13:35 UTC, code 4465888 (a pass's lane follows its period, spec section 5:
+7750cef; the commits after it change only docs), on mains power throughout (`Win32_Battery` status 2, read every
+30 s), with `-t "\(c\)"`: the seed, then (c) and (c′), nothing else, under the shared measurement lock. The run's
+side log lists every container and every other session's vitest process every 30 s:
+- the only containers were the harness's own;
+- no other test ran during (c);
+- during most of (c′) (13:32:00 to 13:34:46) another session ran three to five vitest processes that started no
+  container.
+
+The raw numbers and service logs are kept with the run (`concurrent-measure.json`, run `2026-12-01T13-23-23-310Z`).
+Two earlier attempts that day are discarded:
+- 12:29 to 12:47 ran beside a 16-container demo stack outside the lock;
+- 13:05 to 13:14 died in the seed on a reused keep-alive connection to work-center, with another session's unit
+  suite running beside it.
+
+**What it measures.** Before, `GET /oee` and `/oee/series` for the current shift loaded their passes as history, so
+they waited behind the long loads' chunks. They share their keys with the Live floor, so a Live floor request that
+found such a pass in flight waited with them (Ruling 47's residual). Now every current-shift pass loads in the lane,
+whoever asks for it.
+
+| Scenario | `GET /oee` current shift | Live floor 400 | `GET /oee` previous shift's start to now | Long loads and the Overview | Weight held at once, max: all / history | Heap after a full GC, max | Exits |
+|---|---|---|---|---|---|---|---|
+| (c) | 2.2 s; computed its pass, load started 0.24 s after the request | 15.6 s; shared that pass, its own 399 started 0.25 s after the request | 44.6 s; its load started 37.8 s after the request | `last30Days` 178.5, 186.4 s; `last7Days` 58.5 s; Overview 50.3 s (its chart at `currentShift` 16.1 s); chart `today` 52.8 s | 3,798 / 3,651 | 129.2 MB | none |
+| (c′) | 13.6 s; shared the plant card's current-shift passes, whose load started within 0.8 s of the request | 13.7 s; shared the same passes | 43.9 s; its load started 39.0 s after the request | `last30Days` 195.7, 207.7 s; `last7Days` 73.4 s; Overview 62.1 s (its chart at `currentShift` 12.1 s); chart `today` 68.2 s | 3,781 / 3,622 | 130.0 MB | none |
+
+- **The lane holds for `GET /oee`.** Its current-shift pass never waited for weight.
+  - In (c) it was the first to ask for its work center's pass and loaded it alone (0.17 work center-day) in 2.0 s,
+    beside the first `last30Days`'s history chunk of 3,651. The Live floor, arriving after it, shared it.
+  - In (c′) the plant card's current-shift load had started first, and both shared it. The two plant-wide
+    current-shift loads (the plant card's and the chart's) took 11.0 and 11.9 s.
+- **The Live floor's passes** were loading within 0.8 s of its request in both (its own load in (c), the plant card's
+  in (c′)). It answered within spec section 8's 19,000 ms cold budget, in 15.6 and 13.7 s.
+- **A request reaching back waits for history's room.** The `from`/`to` from the previous shift's start (12 hours, 0.5
+  work center-day) is a history load (spec section 5).
+  - It waited 37.8 and 39.0 s for room, behind the second `last30Days`'s first chunk, then loaded in 6.8 and 4.9 s.
+  - Only its own request waited: its key is no current-shift reader's.
+- **Totals.**
+  - All loads at once stayed within the 3,800 bound (3,798 and 3,781).
+  - History held at most 3,651 in (c), above its 3,646.7. The first chunks of both `last30Days` (3,651.35 and
+    3,651.39) were cut while only the warm-up Live floor's 400 shifts were known, before the plant card read the
+    other 60. That is the limit spec section 5 states, as in the second run below.
+- **Memory and exits.** The heap after a full GC peaked at 129.2 MB in (c) and 130.0 MB in (c′), within the bound's
+  134 MB. Performance's peak RSS was 307 MB, production's 232 MB; no container exited.
+- **Slowest calls.** Production's slowest call was 14.6 and 17.1 s, telemetry's 9.7 and 8.3 s. Telemetry stored all 260
+  seconds of the first counter while ingesting.
 
 ### With the current shift's lane, on mains power
 
@@ -665,7 +716,7 @@ operators section through performance, with performance's names cache dropped be
   the burst's last 23 s or so; the 190 ms one did not. The 190 ms deadline stays for now, and the operators section
   answers `monitoring.section_unavailable` until the logins have cleared. The owner moved password checks off
   user-service's event loop to a session of its own (N2); the user deadline is resized after that fix, in that
-  session.
+  session. That fix and its measurement: [login-burst.md](login-burst.md).
 
 ## The call deadlines with the screens open together
 
@@ -732,6 +783,62 @@ compose limits).
 - **What is still open:** the user value gets the load of operators logging in at once added in user-service's own
   session, after its fix.
 
+## What held the event loop, and slices
+
+Measured on 1 December 2026 with `pnpm --filter e2e-tests test:concurrent` (plant of 460, 30 days, compose limits). Every
+scenario ran on mains power; sliced-1's seeding and single-request pass partly ran on battery (mains from 14:35 UTC).
+
+**What held it.** A CPU profile of performance's container, sampled every 10 ms and written in 2-minute segments, during
+a `last30Days` alone and (c). Time in holds of 300 ms or more:
+- a chunk's compute loop (`computeChunk` over `computePass`, one turn for the whole chunk): about 55 s, of which
+  `productionOf` 15 s, `splitAtBoundaries` 7.8 s and the plant time zone's offsets (`range.ts`) 13.5 s;
+- `loadContexts`' loops over the requests (facts, telemetry windows, call bodies): about 34 s, single stretches up to
+  0.8 s;
+- garbage collection: 69 s, single pauses up to 0.3 to 0.9 s (mark-compact) and 0.1 to 0.3 s (scavenge), which no
+  slicing shortens;
+- serialising cache parts (up to 0.6 s at a time) and parsing large answers (up to 0.3 s).
+
+**Slices** (`performance/src/lib/slices.ts`, ulasdnz/edmes#17): those loops yield with `setImmediate` once they have run
+10 ms. Worker threads were measured and not chosen: handing one chunk of 122 passes (3,627 work center-days, 32 MB)
+to a worker costs 1,235 ms to serialise and 1,471 ms to deserialise on the main thread, against 1,592 ms to compute it.
+
+| Run (code) | Scenario | Longest hold | `last30Days` ×2 | Live floor 400 | `last7Days` | Overview |
+|---|---|---|---|---|---|---|
+| base-1 (`de35dce`, before #17) | reference | 2,389 ms | 74.4 s (alone) | | | |
+| | (c) | 4,404 ms | 174 / 185 s | 21.9 s | 64 s | 58 s |
+| | (c′) | 4,509 ms | 241 / 259 s | 21.2 s | 114 s | 104 s |
+| sliced-1 (`ff7c4c4`) | reference | 717 ms | 77.7 s (alone) | | | |
+| | (a) / (b) | 704 / 1,116 ms | 127 / 139 s; three 188 to 220 s | | | |
+| | (c) | 1,498 ms | 259 / 282 s | 32.3 s | 123 s | 120 s |
+| | (c′) | 1,153 ms | 229 / 245 s | 28.3 s | 87 s | 74 s |
+| sliced-2 (`ff7c4c4`) | (c) | 705 ms | 155 / 164 s | 13.2 s | 67 s | 59 s |
+| | (c′) | 1,178 ms | 158 / 172 s | 19.7 s | 72 s | 64 s |
+
+- Since #15, (c) also sends GET /oee over the current shift and from the previous shift to now, so it is heavier than
+  in the sections above; compare within this table.
+- The loop monitor counted dozens of 1 to 4.5 s holds in base-1's scenarios and one of 1.2 s in sliced-2's.
+- Sliced-1's (c) was the slow outlier. Its production calls in flight (70) matched base-1's (64), and sliced-2 repeated
+  (c) faster than base-1.
+- Heap after a full GC stayed at 122.7 to 140.8 MB in every run.
+- Both base and sliced runs show one hold of 9 to 17 s about 45 s after the seed's start, outside every scenario. It
+  predates the slices and is a follow-up.
+
+**The call deadlines after the slices** (owner, 2026-12-01: sized from the runs after the slices, and they may go down
+when the code that holds the event loop changes). Twice the larger of the slowest call performance saw in sliced-1 and
+sliced-2 and their longest hold (1,498 ms), rounded up to two figures:
+
+| Service | Old | Slowest call after the slices | New |
+|---|---|---|---|
+| production | 40,000 ms | 22,692 ms (sliced-1's (c); 18,758 ms inside production) | **46,000 ms** |
+| telemetry | 24,000 ms | 11,799 ms (sliced-1's (c)) | **24,000 ms** |
+| work-center | 11,000 ms | 3,418 ms (sliced-1's (c′)) | **6,900 ms** |
+| user | 11,000 ms | the hold, 1,498 ms; names call 98 ms; argon2 login burst's names-call peak 1,318 ms | **3,000 ms** |
+
+- Production's rise comes from production itself: at 0.5 CPU it serves the history chunks' calls, and base-1 saw a
+  27,705 ms call too. Measure production and the client timeouts again once the store of closed-period figures lands.
+- The current-shift client timeout follows to 65,000 ms ("The web client's timeouts", below), so it stays above
+  production's deadline.
+
 ## The web client's timeouts
 
 `packages/api-client/src/timeouts.ts`. Every other request of the web app and the operator panel ends after 15 s. A
@@ -746,18 +853,22 @@ after it are not slower.
 
 | Reads | Slowest measured | Timeout |
 |---|---|---|
-| `monitoring/work-centers` without `oeePrevious`; `monitoring/production?range=currentShift` | 22,061 ms, the Live floor at 400 beside long loads (second run, (c)); the chart's `currentShift` 21.7 s | 45,000 ms |
+| `monitoring/work-centers` without `oeePrevious`; `monitoring/production?range=currentShift` | 32,347 ms, the Live floor at 400 beside long loads (sliced-1's (c), "What held the event loop, and slices"); before, 22,061 ms | 65,000 ms (was 45,000) |
 | `monitoring/plant`; `monitoring/work-centers` with `oeePrevious`; the chart's `today` and `last7Days` | 83,426 ms, `last7Days` beside long loads (second run, (c′)); the chart's `today` 79 s; the Overview 63 to 76 s | 170,000 ms |
 | The chart's `last30Days` | 267,930 ms, three `last30Days` at once (first run, (b)); one alone 105.4 s | 540,000 ms |
 
 - Spec section 8's 19,000 ms for the Live floor is not the source: the request took 22,061 ms in one run, and twice
-  the budget would be less than the 40,000 ms performance waits for production, after which it still answers, with
+  the budget would be less than the 46,000 ms performance waits for production, after which it still answers, with
   that section's error.
-- `GET /oee` and `/oee/series` keep 15 s. They wait behind history loads, and they were not measured beside long loads.
+- `GET /oee` and `/oee/series` keep 15 s, not derived yet. Since the lane follows the pass (spec section 5), those for
+  the current shift load in the lane. Beside the long loads, `GET /oee` for the current shift answered in 2.2 and
+  13.6 s, under those 15 s, and one from the previous shift's start to now in 44.6 and 43.9 s, over them ("With the
+  lane following the pass" above). By the rule, the current shift's would join the current-shift reads' 65,000 ms (it
+  waits behind production's 46,000 ms deadline), and the others the history reads' 170,000 ms.
 - Viewers of a long chart take turns, so more than three of `last30Days` at once wait longer than any value measured
   here.
 
 **When to derive them again:** when the store of closed periods lands, and when the load bound, the lane or a call
 deadline changes. Run `test:concurrent` and the one-at-a-time measure again on mains power and apply the rule to the
 new slowest answers; the values go down as well as up. A value for reads of the current shift stays above the call
-deadlines it waits behind (production's 40,000 ms). A class whose value is no longer above that one's joins it.
+deadlines it waits behind (production's 46,000 ms). A class whose value is no longer above that one's joins it.

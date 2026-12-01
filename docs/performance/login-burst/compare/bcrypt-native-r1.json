@@ -1,0 +1,110 @@
+{
+  "label": "bcrypt-native-r1",
+  "commit": "40500f114931832afd44c598b58e3218db215ece",
+  "power": {
+    "atStart": "2",
+    "beforeBurst": "2",
+    "afterBurst": "2"
+  },
+  "env": {},
+  "limits": {
+    "cpu": 0.5,
+    "memory": 0.5
+  },
+  "operators": 400,
+  "seedMs": 53410,
+  "loginStatuses": {
+    "200": 400
+  },
+  "clearedMs": 44873,
+  "loginMs": {
+    "n": 400,
+    "min": 2973,
+    "median": 25314,
+    "p95": 42852,
+    "max": 44758
+  },
+  "names": {
+    "before": {
+      "n": 20,
+      "min": 10,
+      "median": 17,
+      "p95": 193,
+      "max": 193
+    },
+    "encoding": "gzip",
+    "duringFirst": {
+      "ms": 305,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 0
+    },
+    "duringPeak": {
+      "ms": 44314,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 360
+    },
+    "duringLast": {
+      "ms": 99,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 44774
+    },
+    "during": {
+      "n": 5,
+      "min": 50,
+      "median": 104,
+      "p95": 44314,
+      "max": 44314
+    },
+    "duringFailed": 0,
+    "after": {
+      "n": 20,
+      "min": 5,
+      "median": 6,
+      "p95": 47,
+      "max": 47
+    }
+  },
+  "live": {
+    "duringPeak": {
+      "ms": 24103,
+      "status": 200,
+      "atMs": 20377
+    },
+    "during": {
+      "n": 10,
+      "min": 4,
+      "median": 192,
+      "p95": 24103,
+      "max": 24103
+    },
+    "duringFailed": 0
+  },
+  "eventLoop": {
+    "longestHoldMs": 2491,
+    "longestHoldEndedAtMs": 2875,
+    "holdsPerSecond": [
+      2491, 194, 188, 192, 191, 87, 90, 86, 89, 79, 89, 91, 90, 93, 91, 83, 91,
+      91, 90, 90, 92, 91, 90, 89, 92, 93, 92, 87, 91, 88, 90, 88, 90, 91, 84,
+      87, 92, 99, 95, 91, 90, 91, 90, 88
+    ]
+  },
+  "cpu": {
+    "cgroupCpuMs": 22515,
+    "throttledMs": 174779,
+    "throttledPeriods": 449,
+    "processCpuMs": 22514,
+    "windowMs": 45601
+  },
+  "memory": {
+    "peakMb": 96,
+    "maxCurrentMb": 94,
+    "rssMaxMb": 152
+  },
+  "errorLines": 0
+}
