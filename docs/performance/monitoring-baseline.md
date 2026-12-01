@@ -735,7 +735,9 @@ compose limits).
 ## The web client's timeouts
 
 `packages/api-client/src/timeouts.ts`. Every other request of the web app and the operator panel ends after 15 s. A
-client timeout ends only the screen's wait: performance goes on computing the abandoned request.
+client timeout ends only the screen's wait: performance goes on computing the abandoned request. So the app does not
+retry a monitoring read that timed out (it still retries one whose connection failed), and the screen shows the
+timeout.
 
 Each monitoring value is twice the slowest answer measured with the current shift's lane, on mains power, under the
 compose limits (plant of 460, 400 work centers), rounded up to two figures. That is the rule of the call deadlines,

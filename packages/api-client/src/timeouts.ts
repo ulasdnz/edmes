@@ -3,8 +3,8 @@ import type { paths } from './paths'
 // The monitoring reads compute for much longer than any other request. Each value is twice the
 // slowest answer measured on mains power under the compose limits (400 work centers of a plant of
 // 460, 30 days of history), rounded up to two figures: the rule of performance's call deadlines.
-// docs/performance/monitoring-baseline.md, "The web client's timeouts", says when to derive them
-// again.
+// They are to shrink once the store of closed-period figures lands: derive them again then, as
+// docs/performance/monitoring-baseline.md, "The web client's timeouts", says.
 
 // Reads of the current shift: 2 x 22,061 ms, the Live floor's request beside long loads. Also more
 // than the 40,000 ms performance waits for production, so an answer with a failed section arrives.
@@ -31,6 +31,9 @@ const monitoringTimeouts: Partial<Record<keyof paths, (query: Query) => number>>
     return range === 'last30Days' ? LAST_30_DAYS_MS : HISTORY_MS
   },
 }
+
+// The endpoints with a timeout of their own
+export const ownTimeoutPaths: readonly string[] = Object.keys(monitoringTimeouts)
 
 // undefined for an endpoint with no timeout of its own
 export function endpointTimeoutMs(schemaPath: string, query: Query = {}): number | undefined {

@@ -1,4 +1,4 @@
-import { type ApiClient, createApiClient, toApiError } from '@mes/api-client'
+import { type ApiClient, createApiClient, ownTimeoutPaths, toApiError } from '@mes/api-client'
 import { QueryClient } from '@tanstack/react-query'
 import { createRealtimeClient, invalidationMap, type RealtimeClient } from '../realtime'
 import { createSessionStore, type SessionStatus, type SessionStore } from '../session'
@@ -23,6 +23,12 @@ export interface AppCoreOptions {
 }
 
 const RETRIED_KINDS = new Set(['network', 'timeout'])
+// The server goes on computing a monitoring read the client gave up on: after a timeout, asking
+// again only adds to its load, so the screen shows the timeout
+const RETRIED_KINDS_OF_LONG_READS = new Set(['network'])
+
+const retryOn = (kinds: Set<string>) => (failureCount: number, error: unknown) =>
+  failureCount < 2 && kinds.has(toApiError(error).kind)
 const HEARTBEAT_STATUSES = new Set<SessionStatus>(['authenticated', 'unreachable'])
 
 export function createAppCore(options: AppCoreOptions): AppCore {
@@ -51,12 +57,15 @@ export function createAppCore(options: AppCoreOptions): AppCore {
     defaultOptions: {
       queries: {
         staleTime: 30_000,
-        retry: (failureCount, error) =>
-          failureCount < 2 && RETRIED_KINDS.has(toApiError(error).kind),
+        retry: retryOn(RETRIED_KINDS),
       },
       mutations: { retry: false },
     },
   })
+
+  for (const path of ownTimeoutPaths) {
+    queryClient.setQueryDefaults(['get', path], { retry: retryOn(RETRIED_KINDS_OF_LONG_READS) })
+  }
 
   const realtime = createRealtimeClient({
     url: realtimeUrl,
