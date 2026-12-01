@@ -1,4 +1,3 @@
-import bcrypt from 'bcryptjs'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Events and the auth cache go to Redis, so a real one runs. The user service builds its Redis
@@ -11,6 +10,7 @@ const { redis } = await vi.hoisted(async () => {
 })
 
 import { SYSTEM_ADMIN_ROLE_NAME, SYSTEM_ADMIN_USERNAME } from '../../constants/system-admin.js'
+import { hashPassword } from '../../lib/password.js'
 import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
 import Role from '../role/role.model.js'
 import User from './user.model.js'
@@ -48,7 +48,7 @@ const createSystemAdminFixture = async () => {
     email: 'system@factory.local',
     name: 'System',
     surname: 'Admin',
-    password: await bcrypt.hash('Test123456', 1),
+    password: await hashPassword('Test123456'),
     roles: [role._id.toString()],
     isActivated: true,
   })

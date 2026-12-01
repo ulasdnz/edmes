@@ -56,7 +56,6 @@
     "@mes/logger": "workspace:*",
     "@mes/openapi": "workspace:*",
     "@mes/privileges": "workspace:*",
-    "bcryptjs": "^3.0.3",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "express": "^5.3.0",

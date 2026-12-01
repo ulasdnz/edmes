@@ -1,5 +1,4 @@
 import { PRIVILEGES } from '@mes/privileges'
-import bcrypt from 'bcryptjs'
 import { config } from '../../config/index.js'
 import {
   SYSTEM_ADMIN_DEV_PASSWORD,
@@ -16,6 +15,7 @@ import {
   emitUserUpdated,
 } from '../../jobs/events.js'
 import { logger } from '../../lib/logger.js'
+import { hashPassword } from '../../lib/password.js'
 import Role, { type IRole } from '../../modules/role/role.model.js'
 import User from '../../modules/user/user.model.js'
 
@@ -90,7 +90,7 @@ const ensureSystemAdminUser = async (roleId: string): Promise<void> => {
 
   if (!existingUser) {
     const password = config.SYSTEM_ADMIN_PASSWORD ?? SYSTEM_ADMIN_DEV_PASSWORD
-    const hashedPassword = await bcrypt.hash(password, 10)
+    const hashedPassword = await hashPassword(password)
     // A password someone chose stays; the default one and a generated one are replaced at first
     // sign-in, since both were shown or are known
     const mustChangePassword =

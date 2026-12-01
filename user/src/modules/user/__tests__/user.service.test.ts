@@ -1,6 +1,6 @@
-import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { hashPassword, verifyPassword } from '../../../lib/password.js'
 import User from '../user.model.js'
 import { loginUser, registerUser } from '../user.service.js'
 
@@ -14,7 +14,6 @@ vi.mock('../user.model', () => ({
     find: vi.fn(),
   },
 }))
-vi.mock('bcryptjs')
 vi.mock('jsonwebtoken')
 vi.mock('../../../jobs/events', () => ({
   emitUserCreated: vi.fn(),
@@ -45,8 +44,6 @@ describe('UserService', () => {
       }
 
       vi.mocked(User.findOne).mockResolvedValue(null as never)
-
-      vi.mocked(bcrypt.hash).mockResolvedValue('hashedpassword' as never)
       vi.mocked(User.create).mockResolvedValue(mockUser as never)
 
       const result = await registerUser({
@@ -58,8 +55,10 @@ describe('UserService', () => {
       })
 
       expect(User.findOne).toHaveBeenCalledWith({ email: 'test@example.com' })
-      expect(bcrypt.hash).toHaveBeenCalledWith('password123', 10)
-      expect(User.create).toHaveBeenCalled()
+      // The user is stored with a hash of the password, never the password itself
+      const stored = (vi.mocked(User.create).mock.calls[0]?.[0] as { password: string }).password
+      expect(stored).not.toBe('password123')
+      expect(await verifyPassword('password123', stored)).toBe(true)
       expect(result).not.toHaveProperty('password')
       expect(result.email).toBe('test@example.com')
       expect(result.name).toBe('Test')
@@ -86,7 +85,7 @@ describe('UserService', () => {
         _id: '123',
         roles: ['user_role_id'],
         role: 'user',
-        password: 'hashedpassword',
+        password: await hashPassword('password123'),
         email: 'test@example.com',
         deleted: false,
         failedLoginAttempts: 0,
@@ -103,7 +102,6 @@ describe('UserService', () => {
       const mockSelect = { select: vi.fn().mockResolvedValue(mockUser) }
       vi.mocked(User.findOne).mockReturnValue(mockSelect as never)
 
-      vi.mocked(bcrypt.compare).mockResolvedValue(true as never)
       vi.mocked(jwt.sign).mockReturnValue('mock_token' as never)
 
       const result = await loginUser({ email: 'test@example.com', password: 'password123' })
@@ -122,13 +120,12 @@ describe('UserService', () => {
 
       const mockUser = {
         _id: '123',
-        password: 'hashedpassword',
+        password: await hashPassword('password123'),
         failedLoginAttempts: 0,
         lastFailedLoginAt: null,
       }
       const mockSelect = { select: vi.fn().mockResolvedValue(mockUser) }
       vi.mocked(User.findOne).mockReturnValue(mockSelect as never)
-      vi.mocked(bcrypt.compare).mockResolvedValue(false as never)
 
       await expect(
         loginUser({ email: 'test@example.com', password: 'wrongpassword' }),

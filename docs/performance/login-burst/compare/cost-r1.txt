@@ -1,0 +1,7 @@
+bcryptjs cost 10 { cpuMsMedian: 62, cpuMsMax: 71.1, wallMsMedian: 61.6 }
+bcrypt (native) cost 10 { cpuMsMedian: 43.5, cpuMsMax: 45.9, wallMsMedian: 43.2 }
+@node-rs/bcrypt cost 10 { cpuMsMedian: 42, cpuMsMax: 47.3, wallMsMedian: 42 }
+scrypt N=2^17 r=8 p=1 (128 MiB) { cpuMsMedian: 278, cpuMsMax: 377.9, wallMsMedian: 278.1 }
+scrypt N=2^14 r=8 p=5 (16 MiB) { cpuMsMedian: 138.2, cpuMsMax: 170.1, wallMsMedian: 138.2 }
+argon2id m=19 MiB t=2 p=1 { cpuMsMedian: 31.8, cpuMsMax: 37, wallMsMedian: 31.8 }
+argon2id m=7 MiB t=5 p=1 { cpuMsMedian: 21.8, cpuMsMax: 28.8, wallMsMedian: 21.7 }
