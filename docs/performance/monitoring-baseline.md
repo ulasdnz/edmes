@@ -816,3 +816,24 @@ after it are not slower.
 deadline changes. Run `test:concurrent` and the one-at-a-time measure again on mains power and apply the rule to the
 new slowest answers; the values go down as well as up. A value for reads of the current shift stays above the call
 deadlines it waits behind (production's 40,000 ms). A class whose value is no longer above that one's joins it.
+
+## Closed periods kept
+
+Measured on 2026-12-01 with `e2e/src/monitoring/closed-periods.measure.test.ts` under the compose limits, plant 460 over 30 days, the same file run once on `main` at bfabd11 (before) and once on this branch at eec42c5 (after), on mains power (battery status 2, charge 89 to 100 %). Every step starts after a refresh dropped every Redis pass, as a minute later does; durations from each request's `monitoring.read` line, one run each.
+
+| Step | Before | After |
+|---|---|---|
+| `last30Days`, store empty (filling it) | 69.2 s, held 606 ms | 71.5 s, held 893 ms |
+| `last30Days`, a refresh | 62.2 s, 460 passes | 7.5 s, 460 passes (today's) |
+| `last7Days`, store empty | 18.9 s | 19.9 s, held 1,113 ms |
+| `last7Days`, a refresh | 17.8 s | 4.2 s |
+| The Overview alone, a refresh | 17.5 s | 10.5 s |
+| Screens together (both long charts, `today`, the Live floor at 400, the Overview), a refresh: Overview / Live floor | 35.1 s / 13.4 s | 14.4 s / 14.3 s |
+| The same at a shift change (previous shift not kept yet) | 45.3 s / 16.4 s | 16.7 s / 15.1 s |
+| The same with the store empty | 45.3 s / 8.0 s | 35.3 s / 10.3 s |
+| Longest event-loop hold, screens together: refresh / store empty | 601 / 710 ms | 903 / 1,346 ms |
+| Heap after a full GC (`--trace-gc`), max | 128.8 MB | 157.4 MB |
+
+- The Live floor stays within spec 2026-11-25 section 8's 19,000 ms cold budget in every step, before and after.
+- **Cost:** a fill holds the heap and the event loop longer. It happens after a start, a gap in the events or a deploy: one request then holds 13,340 kept day pieces' results where it held 460 passes, and the chunk bound counts loaded contexts, not results held. The peak, 157.4 MB, is 59 % of Node's 268 MB heap. Holding a fill's results within the bound is a follow-up.
+- **The store at plant 460** after both long charts and the Overview: 23,000 kept passes (13,340 days, 9,200 shift pieces, 460 previous shifts), 26.0 MB of data (1.1 KB a pass), 2.7 MB on disk compressed, 2.7 MB of indexes.
