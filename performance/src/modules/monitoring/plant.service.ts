@@ -21,7 +21,8 @@ export const PARTS = ['oee', 'states', 'shifts'] as const
 export type Part = (typeof PARTS)[number]
 
 // A factor with no weight is null, not 0 (Ruling 60): productivity with no job run time, quality
-// with no net run time, and the OEE with either of them null, unless availability is 0
+// with no net run time; the OEE is 0 with no good output (availability or productivity 0), and
+// otherwise null when productivity or quality is
 export interface PlantRatios {
   status: 'ok' | 'no_context'
   oee: number | null
@@ -72,8 +73,8 @@ function shared<T>(read: () => Promise<T>): () => Promise<T> {
  * - quality = Σ (quality × net run) ÷ Σ net run, net run being the same Σ (ratio × run), so that
  *   OEE = A × P × Q = good output time ÷ planned time.
  * Productivity is null when Σ job run is 0 and quality when Σ net run is 0: nothing ran to weigh
- * them, and 0% would read as bad production. The OEE is A × P × Q when all three are numbers, 0 when
- * availability is 0, and null otherwise (Ruling 60).
+ * them, and 0% would read as bad production. The OEE is 0 when availability or productivity is 0,
+ * as there is no good output; A × P × Q when all three are numbers; and null otherwise (Ruling 60).
  * A work center with no planned time (no job order in its shift) adds nothing to any sum and is not
  * counted; with none left the status is no_context.
  */
@@ -109,11 +110,12 @@ export function composePlant(summaries: PassSummary[]): {
   const availability = runMs / plannedMs
   const productivity = jobRunMs > 0 ? netRunMs / jobRunMs : null
   const quality = netRunMs > 0 ? goodRunMs / netRunMs : null
+  // No good output when nothing ran or nothing made counted: 0, whatever quality is
   const oee =
-    productivity !== null && quality !== null
-      ? availability * productivity * quality
-      : availability === 0
-        ? 0
+    availability === 0 || productivity === 0
+      ? 0
+      : productivity !== null && quality !== null
+        ? availability * productivity * quality
         : null
   return {
     ratios: { status: 'ok', oee, availability, productivity, quality },

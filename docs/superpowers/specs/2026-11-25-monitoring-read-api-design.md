@@ -246,7 +246,7 @@ The Overview's plant cards: the OEE card, the work-centers-by-state card and the
   - productivity = Σ (job ratio × job run time) ÷ Σ job run time, over every job order of every work center. A ratio above 1 is capped at 1 when the policy does not allow productivity over 100%. This is the policy's `run_time_weighted_ratio` rule carried across work centers, and it is the only rule that works across units;
   - quality = Σ (work center quality × its net run time) ÷ Σ net run time, where net run time = Σ job ratio × job run time;
   - OEE = availability × productivity × quality, which equals good output time ÷ planned time.
-  - A factor with no weight is `null`, not 0 (Ruling 60): productivity is `null` when Σ job run time is 0, quality `null` when Σ net run time is 0. OEE is availability × productivity × quality when all three are numbers, 0 when availability is 0 (job time with no run time is a real loss), and `null` otherwise. A 0% productivity or quality with nothing run would read as bad production and make the biggest loss arbitrary. `status` keeps its meaning: `no_context` means no planned time, and then productivity and quality are `null` while availability and OEE stay 0.
+  - A factor with no weight is `null`, not 0 (Ruling 60): productivity is `null` when Σ job run time is 0, quality `null` when Σ net run time is 0. OEE is 0 when availability or productivity is 0, as there is no good output (job time with no run time, or run time that made nothing, is a real loss); availability × productivity × quality when all three are numbers; and `null` otherwise. A 0% productivity or quality with nothing run would read as bad production and make the biggest loss arbitrary. `status` keeps its meaning: `no_context` means no planned time, and then productivity and quality are `null` while availability and OEE stay 0.
 - **Edge cases:**
   - A work center without a job order in its shift has no planned time and adds nothing to any sum. It does not pull the plant down. When no work center has a job order, `current.status` is `no_context`, never 0%.
   - Several job orders in one shift each enter with their own run time and ratio, clipped to the shift.
@@ -465,7 +465,7 @@ Settled by the owner:
   - Ruling 57: `last7Days` has a step for every stretch outside a work center's shift occurrences, marked `outsideShifts` and labelled with the plant date it starts on; the plant chart leaves out a step outside the shifts with nothing in any unit, and keeps every shift occurrence (3.2).
   - Ruling 58: a counter tag's first sample with no baseline opens from its own value, still flagged `missing_baseline`; a reset adds the peak before the drop only when the post-drop sample lies after `from` (4.1).
   - Ruling 59: a job order whose productivity cannot be calculated leaves the plant's productivity weights, and the plant answer names its work centers with `monitoring.productivity_not_calculable` (3.3).
-  - Ruling 60: plant productivity and quality with no weight are `null`; the plant OEE is A × P × Q when all three are numbers, 0 when availability is 0, `null` otherwise (3.3).
+  - Ruling 60: plant productivity and quality with no weight are `null`; the plant OEE is 0 when availability or productivity is 0, A × P × Q when all three are numbers, `null` otherwise (3.3).
   - Ruling 61: the chart's planned time (job time minus planned stops, unplanned stops kept in) differs from the OEE's (by reason classification) on purpose (3.2).
 
 Proposed in this document, for the owner to confirm:

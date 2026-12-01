@@ -10,7 +10,8 @@ import { securityRequirement } from '../../lib/openapi/setup.js'
 const instant = z.string()
 
 // A factor with no weight is null: productivity with no job run time, quality with no net run
-// time; the OEE is A × P × Q when all three are numbers, 0 when availability is 0, else null
+// time; the OEE is 0 when availability or productivity is 0, A × P × Q when all three are numbers,
+// else null
 const ratiosSchema = z.object({
   status: z.enum(['ok', 'no_context']),
   oee: z.number().nullable(),

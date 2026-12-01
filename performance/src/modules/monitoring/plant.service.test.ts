@@ -545,6 +545,22 @@ describe('GET /monitoring/plant: edge cases', () => {
     })
   })
 
+  it('[Ruling 60] every job ran and produced nothing → productivity 0, quality null, OEE 0: there is no good output', async () => {
+    job(workCenter({ counts: 0 }), local('06:00'), null)
+    job(workCenter({ counts: 0 }), local('06:00'), null)
+
+    const current = await currentOf()
+
+    expect(current).toEqual({
+      status: 'ok',
+      oee: 0,
+      availability: 1,
+      productivity: 0,
+      quality: null,
+      asOf: iso(local('10:42')),
+    })
+  })
+
   it('[Ruling 60] no work center with a job order → no_context; productivity and quality null, availability and OEE 0 as before', async () => {
     workCenter()
 
