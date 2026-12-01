@@ -60,6 +60,7 @@ A **kept pass** is a pass (spec 2026-11-25, section 4.3) over a closed period th
 - **An adjustment on a boundary.** A pass counts an adjustment at its `to` only when that `to` is the end of the whole read (`oee.compute.ts:813`). Kept passes are read inside longer ranges, so a kept production pass counts an adjustment at its `from` and never at its `to`. The same adjustment would otherwise count in two adjacent days.
 - **The Overview.** The plant card's `oee.previous` and the rows' `oeePrevious` read the kept previous shift. It is computed once, by the first read after the shift change, and read from then on until the next change.
 - **What is missing is computed as today:** in chunks, within the bound, in the history lane, with the in-flight sharing of `getPasses`. Only the lifetime written differs.
+- **A chart reads in batches.** A chart asks `getPasses` for its passes a batch at a time, each no heavier than the bound, and adds each batch into its sums before it asks for the next (`passBatches`). A fill of the 30-day chart then holds one batch's results, not 13,340 pieces'. The passes not kept come first, so a refresh computes today's passes in one load.
 
 ## 5. Where it is kept
 
