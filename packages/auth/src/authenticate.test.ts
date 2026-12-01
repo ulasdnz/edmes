@@ -46,7 +46,7 @@ beforeAll(async () => {
     jwtSecret: JWT_SECRET,
     userServiceInternalUrl: `http://127.0.0.1:${(userService.address() as AddressInfo).port}`,
     internalApiToken: 'test-internal-api-token-at-least-32-chars',
-    cacheWrapDedup: (_key, _ttl, fetcher) => fetcher(),
+    cacheWrapVersioned: (_key, _ttl, fetcher) => fetcher(),
   }
   configureAuth(config)
 })

@@ -10,8 +10,8 @@ vi.mock('../lib/cache.js', () => ({
   cacheGet: vi.fn(),
   cacheSet: vi.fn(),
   cacheDelPattern: vi.fn(),
-  sharedCacheWrapDedup: vi.fn(),
-  sharedCacheDel: vi.fn(),
+  sharedCacheWrapVersioned: vi.fn(),
+  sharedCacheInvalidate: vi.fn(),
 }))
 
 vi.mock('../lib/internal-api/run-mode-telemetry.client.js', () => ({

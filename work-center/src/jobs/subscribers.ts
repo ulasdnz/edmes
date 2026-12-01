@@ -1,7 +1,7 @@
 import { buildAuthContextCacheKey } from '@mes/auth'
 import { runInContext } from '@mes/core'
 import { createStreamConsumer } from '@mes/events'
-import { sharedCacheDel } from '../lib/cache.js'
+import { sharedCacheInvalidate } from '../lib/cache.js'
 import { logger } from '../lib/logger.js'
 import { streamClient } from '../lib/redis.js'
 import { autoCheckOutByShiftEnd } from '../modules/operators/operators.service.js'
@@ -11,7 +11,7 @@ const CONSUMER_ID = `wc-${process.pid}`
 const streams = {
   'events.user': {
     'user.updated': async (data: { userId: string }) => {
-      await sharedCacheDel(buildAuthContextCacheKey(data.userId))
+      await sharedCacheInvalidate(buildAuthContextCacheKey(data.userId))
       logger.debug('Invalidated auth context cache', {
         event: 'cache.auth_context.invalidated',
         userId: data.userId,

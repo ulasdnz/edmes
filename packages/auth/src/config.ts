@@ -13,10 +13,12 @@ export interface AuthMiddlewareConfig {
   userServiceTimeoutMs?: number
 
   /**
-   * Cache wrapper to be injected by the consuming service.
-   * Format matches @mes/cache -> cacheWrapDedup
+   * Cache wrapper to be injected by the consuming service: @mes/cache's cacheWrapVersioned on the
+   * shared client. The auth context changes in user-service while other services load it, so the
+   * cache must refuse a context loaded before an invalidation (cacheInvalidate), which a plain
+   * cache-aside wrapper does not.
    */
-  cacheWrapDedup: <T>(key: string, ttlSeconds: number, fetcher: () => Promise<T>) => Promise<T>
+  cacheWrapVersioned: <T>(key: string, ttlSeconds: number, fetcher: () => Promise<T>) => Promise<T>
 }
 
 let _config: AuthMiddlewareConfig | null = null

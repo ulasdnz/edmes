@@ -232,17 +232,19 @@ export async function seedFloor(
     usages: ['planned_stop'],
   })
 
-  // One work center at a time: the creator's access to each new work center is granted in the user
-  // service, and a request that loads the creator's access while another grant is being written
-  // could see the access without it
-  const created: SeededFloor['workCenters'] = []
-  for (let i = 0; i < workCenters; i++) {
-    const code = `FL-${run}-${String(i + 1).padStart(3, '0')}`
-    const line = await createPressLine(api, code, createdShifts[i % createdShifts.length]._id)
-    await createStandard(api, line, at(-180), 40, 4)
-    await startJobOrder(api, line, `JO-${code}`, at(-120), at(360))
-    created.push({ id: line.press._id, code, line })
-  }
+  // Each standard goes to production right after its work center is created, with the token that
+  // created it, while the other work centers of the chunk are still being created and granted
+  const created: SeededFloor['workCenters'] = await inChunks(
+    Array.from({ length: workCenters }, (_, i) => i),
+    8,
+    async i => {
+      const code = `FL-${run}-${String(i + 1).padStart(3, '0')}`
+      const line = await createPressLine(api, code, createdShifts[i % createdShifts.length]._id)
+      await createStandard(api, line, at(-180), 40, 4)
+      await startJobOrder(api, line, `JO-${code}`, at(-120), at(360))
+      return { id: line.press._id, code, line }
+    },
+  )
 
   await inChunks(created, 8, async ({ id, line }) => {
     // 60 strokes, one a minute, up to two minutes ago

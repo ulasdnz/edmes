@@ -1,7 +1,7 @@
 import { buildAuthContextCacheKey } from '@mes/auth'
 import { runInContext } from '@mes/core'
 import { createStreamConsumer } from '@mes/events'
-import { cacheDel, cacheDelPattern, sharedCacheDel } from '../lib/cache.js'
+import { cacheDel, cacheDelPattern, sharedCacheInvalidate } from '../lib/cache.js'
 import { invalidateUserName } from '../lib/internal-api/user.client.js'
 import { invalidateActivePhysicalIds } from '../lib/internal-api/work-center.client.js'
 import { logger } from '../lib/logger.js'
@@ -27,7 +27,7 @@ const dropAllShifts = async () => {
 
 // The auth context and the cached display name both follow the user record
 const dropUserCaches = async (data: { userId: string }) => {
-  await sharedCacheDel(buildAuthContextCacheKey(data.userId))
+  await sharedCacheInvalidate(buildAuthContextCacheKey(data.userId))
   await invalidateUserName(data.userId)
   logger.debug('Invalidated auth context and name caches', {
     event: 'cache.auth_context.invalidated',

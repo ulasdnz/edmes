@@ -16,11 +16,12 @@ async function fetchInternal(path: string, options?: RequestInit): Promise<Respo
 }
 
 /**
- * Best-effort: add work center to creator's workCenterIds via user-service. Never throws.
+ * Adds the work center to the creator's workCenterIds via user-service and answers whether it
+ * landed. Never throws.
  *
  * user-service adds it atomically, so work centers created at the same time all reach the list.
  */
-export async function addWorkCenterToUser(userId: string, workCenterId: string): Promise<void> {
+export async function addWorkCenterToUser(userId: string, workCenterId: string): Promise<boolean> {
   try {
     const res = await fetchInternal(`/users/${userId}/work-center-ids`, {
       method: 'POST',
@@ -34,14 +35,25 @@ export async function addWorkCenterToUser(userId: string, workCenterId: string):
         status: res.status,
       })
     }
+    return res.ok
   } catch (err) {
     logger.warn('Failed to reach user-service for visibility update', {
       event: 'internal_api.user.visibility_failed',
       userId,
       workCenterId,
-      error: err instanceof Error ? err.message : err,
+      error: describeFetchError(err),
     })
+    return false
   }
+}
+
+// A failed fetch says only "fetch failed"; the reason, such as a reset connection, is its cause
+function describeFetchError(err: unknown) {
+  if (!(err instanceof Error)) return err
+  const cause = err.cause as (Error & { code?: string }) | undefined
+  return cause instanceof Error
+    ? `${err.message}: ${cause.code ?? ''} ${cause.message}`
+    : err.message
 }
 
 /**

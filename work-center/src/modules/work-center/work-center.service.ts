@@ -228,16 +228,42 @@ export async function createWorkCenter(
   })
 
   const saved = await doc.save()
+  const id = String(saved._id)
 
-  await emitWorkCenterCreated(String(saved._id))
-  if (data.type === 'virtual' && data.metricComposition) {
-    await emitMetricCompositionChanged(String(saved._id))
+  // The creator can use the work center once this request returns, so it exists only with its
+  // grant. Without one it is undone before any other service hears of it, and the client can retry
+  // with the same code.
+  if (!(await addWorkCenterToUser(userId, id))) {
+    await undoCreate(id)
+    throw new CustomError(503, 'work_center.create_unavailable')
   }
 
-  // Best-effort, but awaited: the creator can use the work center once this request returns
-  await addWorkCenterToUser(userId, String(saved._id))
+  await emitWorkCenterCreated(id)
+  if (data.type === 'virtual' && data.metricComposition) {
+    await emitMetricCompositionChanged(id)
+  }
 
   return saved
+}
+
+// Nothing was emitted and the id was never answered, so nothing should reference the work center;
+// the guards on this service's own data still run. The user reference guard does not: user-service
+// is what failed, and a grant that landed before its answer was lost names a work center that no
+// longer exists.
+async function undoCreate(id: string): Promise<void> {
+  try {
+    await assertNotReferencedAsContributor(id)
+    if (await WorkCenter.exists({ parentWorkCenterId: id })) throw new Error('it has children')
+    if (await hasActiveCalendars(id)) throw new Error('it has active calendars')
+    if (await hasAnyCheckInRecords(id)) throw new Error('it has check-in records')
+    await WorkCenter.deleteOne({ _id: id })
+  } catch (err) {
+    logger.error('Could not undo a work center created without its grant', {
+      event: 'work_center.create.rollback_failed',
+      workCenterId: id,
+      error: err instanceof Error ? err.message : err,
+    })
+  }
 }
 
 export async function getWorkCenter(
