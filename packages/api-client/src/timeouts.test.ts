@@ -64,12 +64,12 @@ describe('request timeouts', () => {
   })
 
   it.each<[string, number, (c: Client) => Promise<unknown>]>([
-    ['work-centers without include', 45_000, c => workCenters(c)],
-    ['work-centers, urgency rows', 45_000, c => workCenters(c, 'state,stops')],
-    ['work-centers, Live floor', 45_000, c => workCenters(c, 'state,job,production,oee,operators')],
+    ['work-centers without include', 65_000, c => workCenters(c)],
+    ['work-centers, urgency rows', 65_000, c => workCenters(c, 'state,stops')],
+    ['work-centers, Live floor', 65_000, c => workCenters(c, 'state,job,production,oee,operators')],
     ['work-centers with oeePrevious', 170_000, c => workCenters(c, 'job,oee, oeePrevious')],
     ['plant', 170_000, c => c.GET('/monitoring/plant')],
-    ['production currentShift', 45_000, c => production(c, 'currentShift')],
+    ['production currentShift', 65_000, c => production(c, 'currentShift')],
     ['production today', 170_000, c => production(c, 'today')],
     ['production last7Days', 170_000, c => production(c, 'last7Days')],
     ['production last30Days', 540_000, c => production(c, 'last30Days')],
