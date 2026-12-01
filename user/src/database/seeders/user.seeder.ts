@@ -1,6 +1,6 @@
 import { faker } from '@faker-js/faker'
-import bcrypt from 'bcryptjs'
 import { logger } from '../../lib/logger.js'
+import { hashPassword } from '../../lib/password.js'
 import User from '../../modules/user/user.model.js'
 
 const DEFAULT_PASSWORD = 'Test123456'
@@ -11,7 +11,7 @@ export async function seedUsers(count = 10) {
   await User.deleteMany({})
   logger.info('Cleared existing users collection', { event: 'seed.user.cleared' })
 
-  const hashedPassword = await bcrypt.hash(DEFAULT_PASSWORD, 10)
+  const hashedPassword = await hashPassword(DEFAULT_PASSWORD)
 
   const users = Array.from({ length: count }, (_, i) => {
     const gender = faker.helpers.arrayElement(['male', 'female'] as const)

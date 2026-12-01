@@ -1,0 +1,113 @@
+{
+  "label": "argon2-limited-HASH_CONCURRENCY1-r2",
+  "commit": "40500f114931832afd44c598b58e3218db215ece",
+  "power": {
+    "atStart": "2",
+    "beforeBurst": "2",
+    "afterBurst": "2"
+  },
+  "env": {
+    "HASH_CONCURRENCY": "1"
+  },
+  "limits": {
+    "cpu": 0.5,
+    "memory": 0.5
+  },
+  "operators": 400,
+  "seedMs": 35301,
+  "loginStatuses": {
+    "200": 400
+  },
+  "clearedMs": 67993,
+  "loginMs": {
+    "n": 400,
+    "min": 816,
+    "median": 36087,
+    "p95": 64866,
+    "max": 67951
+  },
+  "names": {
+    "before": {
+      "n": 20,
+      "min": 7,
+      "median": 11,
+      "p95": 84,
+      "max": 84
+    },
+    "encoding": "gzip",
+    "duringFirst": {
+      "ms": 184,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 0
+    },
+    "duringPeak": {
+      "ms": 1318,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 186
+    },
+    "duringLast": {
+      "ms": 8,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 67992
+    },
+    "during": {
+      "n": 1727,
+      "min": 4,
+      "median": 9,
+      "p95": 92,
+      "max": 1318
+    },
+    "duringFailed": 0,
+    "after": {
+      "n": 20,
+      "min": 4,
+      "median": 5,
+      "p95": 40,
+      "max": 40
+    }
+  },
+  "live": {
+    "duringPeak": {
+      "ms": 3703,
+      "status": 200,
+      "atMs": 505
+    },
+    "during": {
+      "n": 3546,
+      "min": 1,
+      "median": 4,
+      "p95": 83,
+      "max": 3703
+    },
+    "duringFailed": 0
+  },
+  "eventLoop": {
+    "longestHoldMs": 193,
+    "longestHoldEndedAtMs": 400,
+    "holdsPerSecond": [
+      42, 193, 87, 95, 86, 81, 92, 79, 91, 79, 81, 87, 78, 81, 80, 91, 81, 78,
+      92, 82, 80, 91, 83, 71, 93, 80, 94, 78, 92, 82, 90, 71, 80, 94, 80, 90,
+      83, 77, 91, 80, 94, 76, 90, 91, 80, 88, 79, 92, 72, 87, 80, 89, 73, 91,
+      80, 90, 90, 72, 91, 80, 90, 70, 97, 72, 89, 81, 80, 91, 72, 90
+    ]
+  },
+  "cpu": {
+    "cgroupCpuMs": 34156,
+    "throttledMs": 127999,
+    "throttledPeriods": 682,
+    "processCpuMs": 34156,
+    "windowMs": 69289
+  },
+  "memory": {
+    "peakMb": 124,
+    "maxCurrentMb": 123,
+    "rssMaxMb": 180
+  },
+  "errorLines": 0
+}

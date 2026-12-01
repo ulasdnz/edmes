@@ -1,0 +1,115 @@
+{
+  "label": "bcryptjs-worker-r1",
+  "commit": "40500f114931832afd44c598b58e3218db215ece",
+  "power": {
+    "atStart": "2",
+    "beforeBurst": "2",
+    "afterBurst": "2"
+  },
+  "env": {},
+  "limits": {
+    "cpu": 0.5,
+    "memory": 0.5
+  },
+  "operators": 400,
+  "seedMs": 85196,
+  "loginStatuses": {
+    "200": 400
+  },
+  "clearedMs": 139990,
+  "loginMs": {
+    "n": 400,
+    "min": 1288,
+    "median": 85440,
+    "p95": 134472,
+    "max": 139874
+  },
+  "names": {
+    "before": {
+      "n": 20,
+      "min": 11,
+      "median": 57,
+      "p95": 297,
+      "max": 297
+    },
+    "encoding": "gzip",
+    "duringFirst": {
+      "ms": 309,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 0
+    },
+    "duringPeak": {
+      "ms": 3097,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 312
+    },
+    "duringLast": {
+      "ms": 8,
+      "ok": true,
+      "status": 200,
+      "encoding": "gzip",
+      "atMs": 139983
+    },
+    "during": {
+      "n": 3096,
+      "min": 4,
+      "median": 10,
+      "p95": 95,
+      "max": 3097
+    },
+    "duringFailed": 0,
+    "after": {
+      "n": 20,
+      "min": 5,
+      "median": 5,
+      "p95": 47,
+      "max": 47
+    }
+  },
+  "live": {
+    "duringPeak": {
+      "ms": 2994,
+      "status": 200,
+      "atMs": 404
+    },
+    "during": {
+      "n": 6873,
+      "min": 1,
+      "median": 4,
+      "p95": 85,
+      "max": 2994
+    },
+    "duringFailed": 0
+  },
+  "eventLoop": {
+    "longestHoldMs": 1985,
+    "longestHoldEndedAtMs": 3200,
+    "holdsPerSecond": [
+      24, 861, 1985, 180, 174, 91, 92, 290, 82, 90, 81, 80, 91, 80, 81, 82, 92,
+      83, 81, 80, 81, 80, 92, 80, 81, 102, 89, 76, 91, 89, 80, 82, 168, 71, 90,
+      92, 87, 81, 90, 78, 77, 88, 80, 82, 91, 94, 80, 80, 277, 80, 72, 190, 82,
+      81, 88, 95, 85, 81, 80, 96, 76, 78, 88, 71, 82, 98, 76, 92, 80, 78, 91,
+      72, 82, 79, 80, 95, 82, 91, 79, 91, 81, 89, 78, 88, 72, 92, 77, 95, 86,
+      85, 88, 80, 94, 80, 90, 81, 93, 81, 81, 82, 82, 81, 94, 81, 86, 79, 83,
+      81, 79, 92, 80, 96, 79, 94, 88, 81, 90, 79, 90, 82, 82, 80, 80, 90, 80,
+      89, 80, 91, 83, 178, 80, 90, 72, 89, 81, 81, 83, 80, 83, 94
+    ]
+  },
+  "cpu": {
+    "cgroupCpuMs": 70302,
+    "throttledMs": 277610,
+    "throttledPeriods": 1405,
+    "processCpuMs": 70302,
+    "windowMs": 141593
+  },
+  "memory": {
+    "peakMb": 120,
+    "maxCurrentMb": 119,
+    "rssMaxMb": 161
+  },
+  "errorLines": 0
+}
