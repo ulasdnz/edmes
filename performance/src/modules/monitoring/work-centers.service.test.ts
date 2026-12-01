@@ -1442,8 +1442,8 @@ describe('GET /monitoring/work-centers: cost', () => {
         },
       ],
       ['summary'],
-      'history',
     ])
+    expect(passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))).toEqual(['history'])
   })
 
   it("[HIGH] the Live floor's current-shift passes load in the current shift's lane (owner, 2026-11-30)", async () => {
@@ -1453,7 +1453,7 @@ describe('GET /monitoring/work-centers: cost', () => {
     await get(caller({ workCenterIds: [wc] }), { include: 'oee' })
 
     expect(passes).toHaveBeenCalledOnce()
-    expect(passes.mock.calls[0]?.[2]).toBe('currentShift')
+    expect(passes.mock.calls[0]?.[0].map(r => passCache.passLoadOf(r))).toEqual(['currentShift'])
   })
 })
 

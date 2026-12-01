@@ -651,7 +651,10 @@ describe('GET /monitoring/plant: edge cases', () => {
 
     await plant()
 
-    const lanes = passes.mock.calls.map(([requests, , load]) => [requests[0]?.from, load])
+    const lanes = passes.mock.calls.map(([requests]) => [
+      requests[0]?.from,
+      requests[0] && passCache.passLoadOf(requests[0]),
+    ])
     expect(lanes).toEqual(
       expect.arrayContaining([
         [local('06:00'), 'currentShift'],
