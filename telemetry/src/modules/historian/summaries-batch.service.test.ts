@@ -5,6 +5,7 @@ import { logger } from '../../lib/logger.js'
 import EdgeDevice from '../edge-device/edge-device.model.js'
 import { ingestValue } from '../ingestion/ingestion.pipeline.js'
 import Tag from '../tag/tag.model.js'
+import TagType from '../tag-type/tag-type.model.js'
 import { calculateProducedMulti } from './calculations/counter.calc.js'
 import { calculateSpeedAvgMulti } from './calculations/speed.calc.js'
 import { getSummariesBatch } from './summaries-batch.service.js'
@@ -89,10 +90,42 @@ describe('getSummariesBatch', () => {
     ])
 
     expect(data[counter.id]).toEqual({
-      latest: { value: 1020, occurredAt: at(2).toISOString() },
+      latest: { value: 1020, occurredAt: at(2).toISOString(), unit: null },
     })
     expect(data[counter.id]?.latest?.occurredAt.endsWith('Z')).toBe(true)
     expect(data[empty.id]).toEqual({ latest: null })
+  })
+
+  it('answers the unit of the tag type with the latest value', async () => {
+    const tagType = await TagType.create({ name: `Speed ${new Types.ObjectId()}`, unit: 'm/min' })
+    const tag = await Tag.create({
+      name: 'Loom speed',
+      tagTypeId: tagType._id,
+      behavior: 'speed',
+    })
+    await ingestValue(tag, 312.5, at(1))
+
+    const data = await getSummariesBatch([{ tagId: tag.id, latest: true }])
+
+    expect(data[tag.id]).toEqual({
+      latest: { value: 312.5, occurredAt: at(1).toISOString(), unit: 'm/min' },
+    })
+  })
+
+  it('answers unit null when the tag type has none', async () => {
+    const tagType = await TagType.create({ name: `Plain ${new Types.ObjectId()}` })
+    const tag = await Tag.create({
+      name: 'Loom speed',
+      tagTypeId: tagType._id,
+      behavior: 'speed',
+    })
+    await ingestValue(tag, 312.5, at(1))
+
+    const data = await getSummariesBatch([{ tagId: tag.id, latest: true }])
+
+    expect(data[tag.id]).toEqual({
+      latest: { value: 312.5, occurredAt: at(1).toISOString(), unit: null },
+    })
   })
 
   it('answers device as the status of the edge device whose deviceKey the tag carries', async () => {
@@ -134,7 +167,7 @@ describe('getSummariesBatch', () => {
 
     expect(data[counter.id]).toEqual({
       produced: { windows: [], total: 0 },
-      latest: { value: 1020, occurredAt: at(2).toISOString() },
+      latest: { value: 1020, occurredAt: at(2).toISOString(), unit: null },
     })
     expect(data[counter.id]).not.toHaveProperty('speed')
     expect(data[counter.id]).not.toHaveProperty('device')

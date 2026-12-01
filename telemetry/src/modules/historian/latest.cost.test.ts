@@ -54,6 +54,7 @@ describe('reading the last sample of a tag with 100,000 samples', () => {
       latest: {
         value: SAMPLES - 1,
         occurredAt: new Date(T0 + (SAMPLES - 1) * SECOND).toISOString(),
+        unit: null,
       },
     })
   })

@@ -517,6 +517,7 @@ export interface paths {
                                     speed: {
                                         value: number;
                                         occurredAt: string;
+                                        unit: string | null;
                                     } | null;
                                     asOf: string;
                                 } | null;
