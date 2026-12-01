@@ -266,8 +266,8 @@ export async function readWorkCenters(input: {
     for (const workCenterId of ids) {
       const range = shifts[workCenterId] ? pick(shifts[workCenterId]) : null
       if (!range) continue
-      const { from, to, end } = range
-      requests.set(workCenterId, { workCenterId, from, to, end, step, variant: 'full' })
+      const { from, to, end, keepUntil } = range
+      requests.set(workCenterId, { workCenterId, from, to, end, step, variant: 'full', keepUntil })
     }
     if (requests.size === 0) return new Map()
     const outcomes = await getPasses([...requests.values()], parts, load)

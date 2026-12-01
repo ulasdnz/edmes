@@ -32,7 +32,7 @@ describe('resolveRange', () => {
     })
   })
 
-  it('previousShift is the previous occurrence, closed', () => {
+  it('previousShift is the previous occurrence, closed, kept until the current shift ends', () => {
     const previous = occurrence('2026-11-22T11:00:00.000Z', '2026-11-22T19:00:00.000Z')
     const current = occurrence('2026-11-23T03:00:00.000Z', '2026-11-23T11:00:00.000Z')
     expect(resolveRange('previousShift', now, { current, previous })).toEqual({
@@ -40,7 +40,12 @@ describe('resolveRange', () => {
       to: previous.endsAt,
       end: previous.endsAt,
       live: false,
+      keepUntil: current.endsAt,
     })
+    // With no shift now, nothing says until when it stays the previous one: it is not kept
+    expect(
+      resolveRange('previousShift', now, { current: null, previous })?.keepUntil,
+    ).toBeUndefined()
   })
 
   it('currentShift and previousShift without the shift, or without shifts at all, give null', () => {
@@ -75,13 +80,16 @@ describe('resolveRange', () => {
     expect(midnight && iso(midnight.to)).toBe('2026-11-23T21:00:00.000Z')
   })
 
-  it('yesterday is the previous plant day, closed', () => {
+  it('yesterday is the previous plant day, closed, kept until the next plant midnight', () => {
     const range = resolveRange('yesterday', now, null)
-    expect(range && [iso(range.from), iso(range.to), iso(range.end), range.live]).toEqual([
+    expect(
+      range && [iso(range.from), iso(range.to), iso(range.end), range.live, range.keepUntil],
+    ).toEqual([
       '2026-11-21T21:00:00.000Z',
       '2026-11-22T21:00:00.000Z',
       '2026-11-22T21:00:00.000Z',
       false,
+      new Date('2026-11-23T21:00:00.000Z'),
     ])
   })
 

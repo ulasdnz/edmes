@@ -16,6 +16,9 @@ export interface MonitoringRange {
   to: Date
   end: Date
   live: boolean
+  // Until when a pass over the range, once closed, is kept (closed-period figures spec, section 3):
+  // the moment the range stops naming that period. Only the closed ranges screens ask again have one.
+  keepUntil?: Date
 }
 
 export interface Bucket {
@@ -31,7 +34,7 @@ export const floorToHalfMinute = (at: Date): Date =>
   new Date(Math.floor(at.getTime() / FLOOR_MS) * FLOOR_MS)
 
 // Plant midnight of the day `dayOffset` days from the day `at` falls in
-const plantMidnight = (at: Date, dayOffset: number): Date => {
+export const plantMidnightOf = (at: Date, dayOffset: number): Date => {
   const local = new TZDate(at, config.PLANT_TIMEZONE)
   return new Date(
     new TZDate(
@@ -65,19 +68,22 @@ export function resolveRange(
             to: shifts.previous.endsAt,
             end: shifts.previous.endsAt,
             live: false,
+            // The previous shift until the current one ends; with no shift now, it stays the previous
+            // one until a shift starts, which the calendars do not say here
+            ...(shifts.current ? { keepUntil: shifts.current.endsAt } : {}),
           }
         : null
     case 'today':
-      return live(plantMidnight(now, 0), now, plantMidnight(now, 1))
+      return live(plantMidnightOf(now, 0), now, plantMidnightOf(now, 1))
     case 'yesterday': {
-      const from = plantMidnight(now, -1)
-      const end = plantMidnight(now, 0)
-      return { from, to: end, end, live: false }
+      const from = plantMidnightOf(now, -1)
+      const end = plantMidnightOf(now, 0)
+      return { from, to: end, end, live: false, keepUntil: plantMidnightOf(now, 1) }
     }
     case 'last7Days':
-      return live(plantMidnight(now, -6), now, plantMidnight(now, 1))
+      return live(plantMidnightOf(now, -6), now, plantMidnightOf(now, 1))
     case 'last30Days':
-      return live(plantMidnight(now, -29), now, plantMidnight(now, 1))
+      return live(plantMidnightOf(now, -29), now, plantMidnightOf(now, 1))
   }
 }
 
@@ -95,7 +101,7 @@ export function bucketsOf(range: MonitoringRange, step: 'hour' | 'day'): Bucket[
   let from = range.from
   while (from.getTime() < range.to.getTime()) {
     const next =
-      step === 'hour' ? new Date(hourStart(from).getTime() + HOUR_MS) : plantMidnight(from, 1)
+      step === 'hour' ? new Date(hourStart(from).getTime() + HOUR_MS) : plantMidnightOf(from, 1)
     const to = next.getTime() < range.to.getTime() ? next : range.to
     buckets.push({ from, to })
     from = to

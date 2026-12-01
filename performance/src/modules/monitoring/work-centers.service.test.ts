@@ -1423,7 +1423,7 @@ describe('GET /monitoring/work-centers: cost', () => {
     expect(series.result.total.oee.ratio).toBe((rowOf(res.body, wc).oee as { oee: number }).oee)
   })
 
-  it('oeePrevious uses a full pass over the previous shift with no buckets and reads only its summary part, loaded as history', async () => {
+  it('oeePrevious uses a full pass over the previous shift with no buckets, kept until the current shift ends, and reads only its summary part, loaded as history', async () => {
     const wc = workCenter({ previous: NIGHT })
     const passes = vi.spyOn(passCache, 'getPasses')
 
@@ -1439,6 +1439,7 @@ describe('GET /monitoring/work-centers: cost', () => {
           end: local('06:00'),
           step: null,
           variant: 'full',
+          keepUntil: local('14:00'),
         },
       ],
       ['summary'],

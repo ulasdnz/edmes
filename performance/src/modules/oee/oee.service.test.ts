@@ -1009,6 +1009,8 @@ describe('calculate — named ranges', () => {
             end: new Date('2026-01-01T06:00:00.000Z'),
             step: null,
             variant: 'full',
+            // Kept until each one's current shift ends
+            keepUntil: new Date('2026-01-01T14:00:00.000Z'),
           },
           {
             workCenterId: WC_B,
@@ -1017,6 +1019,7 @@ describe('calculate — named ranges', () => {
             end: new Date('2026-01-01T07:00:00.000Z'),
             step: null,
             variant: 'full',
+            keepUntil: new Date('2026-01-01T19:00:00.000Z'),
           },
         ]),
       )
