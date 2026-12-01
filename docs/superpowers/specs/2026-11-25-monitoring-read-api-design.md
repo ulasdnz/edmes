@@ -398,9 +398,10 @@ How it stays current:
   - the longest the event loop was held while it ran (`eventLoopDelayMaxMs`) and each service's slowest call (`downstreamMaxMs`).
 - Each load (each chunk of a long range) logs `event: 'oee.loaded'` with its stage durations, the number of work centers, its weight in work center-days and the heap before and after it.
 - Each call to another service ends at a deadline (`performance/src/lib/internal-api/deadlines.ts`); a timeout counts as that service unreachable.
-  - The deadlines are sized with the screens open together (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Rulings 52 and 53): twice the largest of the slowest uncut call in the concurrent runs on mains power, the calls cut in earlier concurrent runs, and performance's longest event-loop hold on mains power (5,214 ms), rounded up to two figures and never lowered.
+  - The deadlines are sized from measured runs with the screens open together (owner, 2026-11-30: "Eşzamanlı ölçümle boyutla"; Rulings 52 and 53): twice the larger of the slowest uncut call performance saw and its longest event-loop hold, rounded up to two figures. They are re-measured, and may go down, only when the code that holds performance's event loop changes (owner, 2026-12-01); otherwise never lowered.
+  - Performance's synchronous work runs in slices of the event loop (`performance/src/lib/slices.ts`), so its longest hold was 1,498 ms in the runs after the slices (5,214 ms before).
   - A call in flight during such a hold is seen as at least the hold.
-  - Values: production 40,000 ms and telemetry 24,000 ms, set by their slowest calls (19,510 and 11,884 ms); work-center 11,000 ms and user 11,000 ms, set by the hold. The user value gets the load of operators logging in at once added in user-service's own session.
+  - Values (2026-12-01, after the slices): production 46,000 ms, telemetry 24,000 ms and work-center 6,900 ms, set by their slowest calls (22,692, 11,799 and 3,418 ms); user 3,000 ms, set by the hold, above twice the operators' names call during a login burst (1,318 ms). Production's slowest call comes from production at 0.5 CPU serving the history chunks; it is measured again once the store of closed-period figures lands.
 - Telemetry's batch route logs `event: 'historian.summary_batch'` with the number of tags, the number of windows and the documents it read.
 
 ## 8. Acceptance: measured, not assumed
