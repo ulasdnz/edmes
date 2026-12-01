@@ -16,7 +16,7 @@ export interface Seed {
   limited: Credentials // a role this seed creates with accessWebApp only
   operator: Credentials // the ready-made Operator role, assigned to workCenter
   unassignedOperator: Credentials // the ready-made Operator role, no work center
-  workCenter: { _id: string; name: string }
+  workCenter: { _id: string; name: string; code: string }
   // What startJobOrder needs to make a job order for workCenter
   productId: string
 }
@@ -107,8 +107,12 @@ export async function readyMadeRoleId(
 
 // A count based work center with its signals and a product it can make, as
 // e2e/src/oee.e2e.test.ts builds one.
-export async function createWorkCenter(request: APIRequestContext, token: string) {
-  const code = `E2E-${uniqueSuffix().toUpperCase()}`
+export async function createWorkCenter(
+  request: APIRequestContext,
+  token: string,
+  fixedCode?: string,
+) {
+  const code = fixedCode ?? `E2E-${uniqueSuffix().toUpperCase()}`
   const deviceKey = code.toLowerCase()
   const post = <T = Created>(path: string, body: unknown) =>
     call<T>(request, 'POST', path, token, body)
@@ -160,7 +164,7 @@ export async function createWorkCenter(request: APIRequestContext, token: string
     idealOutputPerMinute: 40,
     counterMultiplier: 4,
   })
-  return { workCenter: { _id: workCenter._id, name }, productId: product._id }
+  return { workCenter: { _id: workCenter._id, name, code }, productId: product._id }
 }
 
 async function ensureUsers(request: APIRequestContext, token: string, roleId: string) {
@@ -211,19 +215,87 @@ export async function seed(request: APIRequestContext): Promise<Seed> {
   }
 }
 
-export async function startJobOrder(
+export async function startJobOrderOn(
   request: APIRequestContext,
-  seed: Seed,
+  token: string,
+  target: { workCenterId: string; productId: string },
 ): Promise<{ code: string }> {
   const code = `JO-${uniqueSuffix().toUpperCase()}`
-  const jobOrder = await call<Created>(request, 'POST', '/api/v1/job-orders', seed.admin.token, {
+  const jobOrder = await call<Created>(request, 'POST', '/api/v1/job-orders', token, {
     code,
-    productId: seed.productId,
-    workCenterId: seed.workCenter._id,
+    productId: target.productId,
+    workCenterId: target.workCenterId,
     targetQuantity: 1000,
   })
-  await call(request, 'POST', `/api/v1/job-orders/${jobOrder._id}/start`, seed.admin.token, {
+  await call(request, 'POST', `/api/v1/job-orders/${jobOrder._id}/start`, token, {
     startTime: new Date().toISOString(),
   })
   return { code }
+}
+
+export function startJobOrder(request: APIRequestContext, seed: Seed): Promise<{ code: string }> {
+  return startJobOrderOn(request, seed.admin.token, {
+    workCenterId: seed.workCenter._id,
+    productId: seed.productId,
+  })
+}
+
+export function openUnplannedStop(
+  request: APIRequestContext,
+  token: string,
+  workCenterId: string,
+): Promise<Created> {
+  return call<Created>(request, 'POST', '/api/v1/unplanned-stops', token, {
+    workCenterId,
+    startAt: new Date().toISOString(),
+  })
+}
+
+export interface MonitoringSeed {
+  user: Credentials
+  // In code order: the first `running` of them have a job order started, the rest are idle
+  workCenters: Array<{ _id: string; name: string; code: string; productId: string }>
+  running: number
+}
+
+// Ten work centers and a user who may read the monitoring sections of them
+export async function seedMonitoring(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<MonitoringSeed> {
+  const suffix = uniqueSuffix().toUpperCase()
+  const workCenters: MonitoringSeed['workCenters'] = []
+  for (let n = 1; n <= 10; n++) {
+    const code = `E2E-${suffix}-${String(n).padStart(2, '0')}`
+    const made = await createWorkCenter(request, adminToken, code)
+    workCenters.push({ ...made.workCenter, productId: made.productId })
+  }
+  const running = 5
+  for (const workCenter of workCenters.slice(0, running)) {
+    await startJobOrderOn(request, adminToken, {
+      workCenterId: workCenter._id,
+      productId: workCenter.productId,
+    })
+  }
+  const role = await call<Created>(request, 'POST', '/api/v1/roles', adminToken, {
+    name: `E2E monitoring ${suffix}`,
+    permissions: [
+      'accessWebApp',
+      'readPlantMetrics',
+      'readUnplannedStops',
+      'readPlannedStops',
+      'readSchedules',
+      'readJobOrders',
+      'readProductionAdjustments',
+      'readOperators',
+      'readOee',
+      'readEdgeDevices',
+    ],
+  })
+  const user = await createUser(request, adminToken, {
+    label: 'monitor',
+    roleIds: [role._id],
+    workCenterIds: workCenters.map(workCenter => workCenter._id),
+  })
+  return { user: { email: user.email, password: user.password }, workCenters, running }
 }

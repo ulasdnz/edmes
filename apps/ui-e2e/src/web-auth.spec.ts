@@ -80,7 +80,7 @@ test.describe('signing in to the web app', () => {
     page,
     seed,
   }) => {
-    await signInToWeb(page, seed.viewer)
+    await signInToWeb(page, seed.viewer, '/users')
     await expect(navigation(page).getByRole('link', { name: 'Users' })).toBeVisible()
     await expect(usersTable(page)).toBeVisible()
 
@@ -366,7 +366,7 @@ test.describe('the shell of the web app', () => {
         expect(shown).not.toBe(hhmm(new Date(Date.now() + deviceOffsetMs), plantTimezone))
       }
 
-      await signInToWeb(page, seed.admin)
+      await signInToWeb(page, seed.admin, '/users')
       await expect(usersTable(page)).toBeVisible()
       await expect(connectionIndicator(page)).toHaveText('Live')
       await expect(connectionIndicator(page)).toHaveAttribute('data-status', 'live')
@@ -410,7 +410,7 @@ test.describe('the shell of the web app', () => {
     page,
     seed,
   }) => {
-    await signInToWeb(page, seed.admin)
+    await signInToWeb(page, seed.admin, '/users')
     await expect(usersTable(page)).toBeVisible()
 
     let released = false
@@ -426,7 +426,7 @@ test.describe('the shell of the web app', () => {
   })
 
   test('a list that fails to load shows the error with its trace id', async ({ page, seed }) => {
-    await signInToWeb(page, seed.admin)
+    await signInToWeb(page, seed.admin, '/users')
     await expect(usersTable(page)).toBeVisible()
     // The next list request asks user-service for more rows than it serves, a real 400. The
     // subtitle's counts (limit=1) are not the list and pass untouched.
@@ -460,7 +460,7 @@ test.describe('the shell of the web app', () => {
   }) => {
     await page.clock.install()
     await page.route('**/version.json', route => route.fulfill({ json: { version: 'next' } }))
-    await signInToWeb(page, seed.admin)
+    await signInToWeb(page, seed.admin, '/users')
     await expect(usersTable(page)).toBeVisible()
 
     await page.clock.fastForward('05:01')
@@ -479,7 +479,7 @@ test.describe('the shell of the web app', () => {
     page.on('websocket', socket => {
       if (new URL(socket.url()).host !== origin.host) elsewhere.push(socket.url())
     })
-    await signInToWeb(page, seed.admin)
+    await signInToWeb(page, seed.admin, '/users')
     await expect(usersTable(page)).toBeVisible()
     await page.reload()
     await expect(usersTable(page)).toBeVisible()

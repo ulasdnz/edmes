@@ -27,7 +27,8 @@ export default defineConfig({
   projects: [
     {
       name: 'web',
-      testMatch: /(routing|web-auth|web-users-realtime|web-profile|outage)\.spec\.ts/,
+      testMatch:
+        /(routing|web-auth|web-users-realtime|web-profile|web-overview|web-live-floor|outage)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
     {
