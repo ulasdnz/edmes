@@ -163,6 +163,7 @@ export const tr: typeof en = {
       calculating: 'Hesaplanıyor… {{elapsed}}',
       longRange: 'Uzun aralıkların hesaplanması daha uzun sürer.',
       loadFailed: 'Üretim grafiği yüklenemedi',
+      codeFailed: 'Grafik sunucudan yüklenemedi. Tekrar dene işe yaramazsa sayfayı yenileyin.',
       noShift: 'Şu anda süren vardiya yok',
       empty: 'Bu aralıkta üretim ya da plan yok',
       good: 'Üretilen',

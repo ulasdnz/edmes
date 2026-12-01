@@ -17,7 +17,7 @@ import { Skeleton } from '@mes/ui/components/skeleton'
 import { cn } from '@mes/ui/lib/utils'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCwIcon, TrendingUpIcon } from 'lucide-react'
-import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { apiErrorMessage, PageError } from '../../components/page-state'
 import { readPrefs, writePrefs } from '../../prefs'
@@ -28,6 +28,24 @@ import type { ChartLine, ChartModel } from './production-chart-canvas'
 // ECharts comes in its own chunk, asked for as the chart mounts, beside the chart's read
 const loadCanvas = () => import('./production-chart-canvas')
 const ProductionChartCanvas = lazy(loadCanvas)
+
+// A chunk that cannot be fetched (a tab opened before an upgrade asks for one the server no longer
+// has) or a canvas that throws fails here, not the Overview around it. A rejected lazy stays
+// rejected, so a retry mounts a new one.
+class CanvasBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
+}
 
 type Data = ProductionAnswer['data']
 type Range = NonNullable<Data['range']>
@@ -455,8 +473,10 @@ export function ProductionChart(props: {
   const query = useQuery(productionOptions(api, range))
   useRefreshAfterAnswer(query, MONITORING_REFRESH_MS, !isLong(range))
   const [chosenUnit, setChosenUnit] = useState(() => storedUnit(userId))
+  const [canvas, setCanvas] = useState(() => ({ Chart: ProductionChartCanvas, attempt: 0 }))
   useEffect(() => {
-    void loadCanvas()
+    // A failure shows where the chart renders, through its boundary
+    loadCanvas().catch(() => {})
   }, [])
 
   const data = query.data?.data
@@ -522,9 +542,22 @@ export function ProductionChart(props: {
           </p>
         )}
         <Totals range={range} answer={answer} series={drawn} f={f} />
-        <Suspense fallback={<Skeleton className={cn('w-full rounded-md', CHART_HEIGHT)} />}>
-          <ProductionChartCanvas model={model} />
-        </Suspense>
+        <CanvasBoundary
+          key={canvas.attempt}
+          fallback={
+            <PageError
+              title={t('overview.chart.loadFailed')}
+              message={t('overview.chart.codeFailed')}
+              onRetry={() =>
+                setCanvas(current => ({ Chart: lazy(loadCanvas), attempt: current.attempt + 1 }))
+              }
+            />
+          }
+        >
+          <Suspense fallback={<Skeleton className={cn('w-full rounded-md', CHART_HEIGHT)} />}>
+            <canvas.Chart model={model} />
+          </Suspense>
+        </CanvasBoundary>
         <div className='flex flex-wrap gap-x-5 gap-y-1.5 pl-14 text-[12.5px] font-medium text-text-3'>
           <Swatch kind='good' text={t('overview.chart.good')} />
           <Swatch kind='plan' text={t('overview.chart.plan')} />

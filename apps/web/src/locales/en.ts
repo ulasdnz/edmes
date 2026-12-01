@@ -163,6 +163,8 @@ export const en = {
       calculating: 'Calculating… {{elapsed}}',
       longRange: 'Long ranges take longer to compute.',
       loadFailed: 'The production chart could not be loaded',
+      codeFailed:
+        'The chart could not be loaded from the server. If Try again does not help, reload the page.',
       noShift: 'No shift is running now',
       empty: 'Nothing produced or planned in this range',
       good: 'Produced',
