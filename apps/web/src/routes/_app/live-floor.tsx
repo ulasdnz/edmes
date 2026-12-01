@@ -3,6 +3,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { NoPermission } from '../../components/page-state'
+import { LiveFloorPage } from '../../features/live-floor/live-floor-page'
 import { stateFilterSchema } from '../../features/monitoring/state'
 
 export const Route = createFileRoute('/_app/live-floor')({
@@ -24,7 +25,12 @@ function LiveFloor() {
       />
     )
   }
+  const navigate = Route.useNavigate()
+  const { state } = Route.useSearch()
   return (
-    <h1 className='font-display text-[28px] leading-[1.15] font-semibold'>{t('nav.liveFloor')}</h1>
+    <LiveFloorPage
+      state={state}
+      onStateChange={next => void navigate({ search: { state: next }, replace: true })}
+    />
   )
 }
