@@ -1080,6 +1080,43 @@ describe('GET /monitoring/production: closed periods kept', () => {
     expect(days()).toBeCloseTo(ids.length * (4.7 / 24), 2)
   })
 
+  // last30Days weighs about 29.4 work center-days a work center, last7Days 7
+  it.each([
+    ['last30Days', 30],
+    ['last7Days', 5],
+  ] as const)('[HIGH] %s heavier than the load bound is read a batch at a time, none heavier than the bound and each answered before the next is asked for, and equals the chart read at once', async (range, bound) => {
+    history()
+    const once = await answer(range)
+    await redisClient.flushall()
+    await dropAllKept('test')
+
+    const limits = { ...passLoadLimits }
+    const getPasses = passCache.getPasses
+    const weights: number[] = []
+    let open = 0
+    let mostOpen = 0
+    const passes = vi.spyOn(passCache, 'getPasses').mockImplementation(async (requests, parts) => {
+      weights.push(requests.reduce((days, r) => days + oeeLoad.workCenterDaysOf(r), 0))
+      mostOpen = Math.max(mostOpen, ++open)
+      try {
+        return await getPasses(requests, parts)
+      } finally {
+        open -= 1
+      }
+    })
+    try {
+      passLoadLimits.workCenterDays = bound
+      const batched = await answer(range)
+
+      expect(batched).toEqual(once)
+      expect(passes.mock.calls.length).toBeGreaterThan(1)
+      expect(Math.max(...weights)).toBeLessThanOrEqual(bound)
+      expect(mostOpen).toBe(1)
+    } finally {
+      Object.assign(passLoadLimits, limits)
+    }
+  })
+
   it('a kept day is kept until it leaves the 30 days, a kept shift until it leaves the 7', async () => {
     history()
     await answer('last30Days')

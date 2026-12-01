@@ -478,3 +478,25 @@ export async function getPasses(
   }
   return answer
 }
+
+/**
+ * A long read's requests in batches no heavier than passLoadLimits, for a reader that asks getPasses
+ * for one batch at a time and folds its outcomes before asking for the next: it then holds one
+ * batch's results, never the whole range's (closed-period figures spec, section 7). The passes not
+ * kept come first, so a refresh, which finds every kept pass in the store, computes the others in as
+ * few loads as one getPasses call would.
+ */
+export function passBatches(requests: PassRequest[]): PassRequest[][] {
+  const now = Date.now()
+  const ordered = [
+    ...requests.filter(r => !isKept(r, now)),
+    ...requests.filter(r => isKept(r, now)),
+  ]
+  const batches: PassRequest[][] = []
+  for (let start = 0; start < ordered.length; ) {
+    const batch = nextChunk(ordered, start, passLoadLimits.workCenterDays)
+    batches.push(batch)
+    start += batch.length
+  }
+  return batches
+}
