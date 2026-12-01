@@ -28,7 +28,7 @@ test.describe('who may use the operator panel', () => {
     const panelToken = await page.evaluate(() => localStorage.getItem('edmes.operator.token'))
 
     await signInToWeb(page, seed.admin)
-    await expect(page.getByRole('table', { name: 'Users' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
     const tokens = await page.evaluate(() => ({
       web: localStorage.getItem('edmes.web.token'),
       operator: localStorage.getItem('edmes.operator.token'),
