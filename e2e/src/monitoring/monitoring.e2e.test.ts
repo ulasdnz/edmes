@@ -9,6 +9,7 @@ import {
   chartOf,
   cold,
   dropPasses,
+  dropRedisPasses,
   EVERY_PERMISSION,
   EVERY_SECTION,
   expectOnlyChunksAdded,
@@ -75,6 +76,13 @@ describe('Monitoring API on the real services', () => {
         // The current and the previous shift's pass of each work center
         expect(every.line.passes).toBe(2 * size)
         everySectionReads.set(size, every.line)
+        // Closed periods kept (closed-period figures spec): once only Redis forgot its passes, a
+        // read computes each work center's current shift and finds its previous shift kept
+        await dropRedisPasses()
+        const refreshed = await measure(workCentersOf(user, `include=${EVERY_SECTION}`))
+        expect(refreshed.value).toHaveLength(size)
+        for (const row of refreshed.value) expect(row.errors).toEqual([])
+        expect(refreshed.line.passes).toBe(size)
         const plant = await cold(plantOf(user))
         expect(plant.value.errors).toEqual([])
         const production = await cold(chartOf(user))

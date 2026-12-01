@@ -6,7 +6,7 @@ import { afterAll, describe, expect, inject, it } from 'vitest'
 import { type Api, loginAsAdmin } from '../support/api.js'
 import {
   chartOf,
-  dropPasses,
+  dropRedisPasses,
   EVERY_PERMISSION,
   eventsHandled,
   LIVE_FLOOR,
@@ -60,7 +60,7 @@ async function nextWindow() {
 async function refresh() {
   await eventsHandled()
   await nextWindow()
-  await dropPasses()
+  await dropRedisPasses()
 }
 const emptyStore = () => withKept(kept => kept.deleteMany({}))
 // The previous shift's kept passes, as at a shift change before anyone read them

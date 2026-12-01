@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { MongoClient } from 'mongodb'
 import { expect, inject } from 'vitest'
 import { type Api, eventually } from './api.js'
 import { type LogLine, readPerformanceLog } from './perf-log.js'
@@ -83,12 +84,28 @@ async function redisScript(script: string, ...args: string[]) {
 // The performance service's pass parts (spec section 5's keys, under its prefix)
 const PASS_KEYS = 'performance:pass:v3:*'
 
-// Drops every cached pass, as their lifetimes ending would: the next request computes them all
-export async function dropPasses() {
+// Drops the passes cached in Redis, as their 30 s and 60 s lifetimes ending would: a refresh, which
+// still finds the closed periods kept in MongoDB (closed-period figures spec)
+export async function dropRedisPasses() {
   await redisScript(
     "for _, key in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('UNLINK', key) end return 0",
     PASS_KEYS,
   )
+}
+
+// Drops every pass kept in performance's MongoDB
+export async function dropKeptPasses() {
+  const client = await MongoClient.connect(inject('mongoUrl'))
+  try {
+    await client.db('e2e-performance').collection('kept_passes').deleteMany({})
+  } finally {
+    await client.close()
+  }
+}
+
+// Drops every pass, cached and kept: the next request computes them all
+export async function dropPasses() {
+  await Promise.all([dropRedisPasses(), dropKeptPasses()])
 }
 
 // The streams whose events make performance drop cached entries the reads count: every
