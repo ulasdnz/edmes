@@ -9,7 +9,7 @@ import {
   emitPlannedStopTemplateUpdated,
 } from '../../jobs/events.js'
 import { PlannedStop } from '../planned-stop/planned-stop.model.js'
-import { close as closePlannedStop } from '../planned-stop/planned-stop.service.js'
+import { close as closePlannedStop, earliestStart } from '../planned-stop/planned-stop.service.js'
 import { Reason } from '../reason/reason.model.js'
 import {
   closeIfOpen as closeOpenUnplanned,
@@ -277,8 +277,8 @@ export async function startFromTemplate(
 
   await closeOpenUnplanned(data.workCenterId, actualStartAt, { closedBy: userId })
 
-  emitPlannedStopCreated(created._id.toString(), data.workCenterId)
-  emitPlannedStopStarted(created._id.toString(), data.workCenterId)
+  emitPlannedStopCreated(created._id.toString(), data.workCenterId, earliestStart(created))
+  emitPlannedStopStarted(created._id.toString(), data.workCenterId, earliestStart(created))
   emitPlannedStopTemplateStarted(
     template._id.toString(),
     template.workCenterIds.map(id => id.toString()),

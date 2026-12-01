@@ -73,7 +73,7 @@ export async function openFromRunMode(
       startAt,
       debounceMs,
     })
-    emitUnplannedStopOpened(doc._id.toString(), workCenterId)
+    emitUnplannedStopOpened(doc._id.toString(), workCenterId, doc.startAt)
     return doc
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -103,8 +103,8 @@ export async function recordClosedFromRunMode(
       endAt,
       reasonId,
     })
-    emitUnplannedStopOpened(doc._id.toString(), workCenterId)
-    emitUnplannedStopClosed(doc._id.toString(), workCenterId)
+    emitUnplannedStopOpened(doc._id.toString(), workCenterId, doc.startAt)
+    emitUnplannedStopClosed(doc._id.toString(), workCenterId, doc.startAt)
     return doc
   } catch (err) {
     if (isDuplicateKeyError(err)) {
@@ -153,13 +153,13 @@ export async function closeIfOpen(
         { returnDocument: 'after' },
       )
       if (tagged) {
-        emitUnplannedStopClosed(tagged._id.toString(), workCenterId)
+        emitUnplannedStopClosed(tagged._id.toString(), workCenterId, tagged.startAt)
         return tagged
       }
     }
   }
 
-  emitUnplannedStopClosed(closed._id.toString(), workCenterId)
+  emitUnplannedStopClosed(closed._id.toString(), workCenterId, closed.startAt)
   return closed
 }
 
@@ -210,9 +210,9 @@ export async function createManual(
       createdBy: userObjectId,
       closedBy: data.endAt ? userObjectId : null,
     })
-    emitUnplannedStopOpened(doc._id.toString(), data.workCenterId)
+    emitUnplannedStopOpened(doc._id.toString(), data.workCenterId, doc.startAt)
     if (data.endAt) {
-      emitUnplannedStopClosed(doc._id.toString(), data.workCenterId)
+      emitUnplannedStopClosed(doc._id.toString(), data.workCenterId, doc.startAt)
     }
     return doc
   } catch (err) {
@@ -301,13 +301,13 @@ export async function close(
         { returnDocument: 'after' },
       )
       if (tagged) {
-        emitUnplannedStopClosed(tagged._id.toString(), doc.workCenterId.toString())
+        emitUnplannedStopClosed(tagged._id.toString(), doc.workCenterId.toString(), tagged.startAt)
         return tagged
       }
     }
   }
 
-  emitUnplannedStopClosed(doc._id.toString(), doc.workCenterId.toString())
+  emitUnplannedStopClosed(doc._id.toString(), doc.workCenterId.toString(), doc.startAt)
   return doc
 }
 
@@ -379,6 +379,7 @@ export async function convertToPlanned(
   emitUnplannedStopConverted(
     doc._id.toString(),
     doc.workCenterId.toString(),
+    doc.startAt,
     plannedStopObjectId.toString(),
   )
   return doc
@@ -409,13 +410,13 @@ export async function patch(
     { returnDocument: 'after', runValidators: true },
   )
   if (!doc) throw new CustomError(404, 'error.not_found')
-  emitUnplannedStopUpdated(doc._id.toString(), doc.workCenterId.toString())
+  emitUnplannedStopUpdated(doc._id.toString(), doc.workCenterId.toString(), doc.startAt)
   return doc
 }
 
 async function deleteStop(filter: Record<string, unknown>): Promise<IUnplannedStop | null> {
   const doc = await UnplannedStop.findOneAndDelete(filter)
-  if (doc) emitUnplannedStopUpdated(doc._id.toString(), doc.workCenterId.toString())
+  if (doc) emitUnplannedStopUpdated(doc._id.toString(), doc.workCenterId.toString(), doc.startAt)
   return doc
 }
 

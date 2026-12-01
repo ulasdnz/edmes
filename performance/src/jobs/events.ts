@@ -24,18 +24,26 @@ export const emitReasonDeleted = (reasonId: string) => emit('reason.deleted', { 
 export const emitPolicyUpdated = (workCenterId: string | null) =>
   emit('policy.updated', { workCenterId })
 
-export const emitPlannedStopCreated = (plannedStopId: string, workCenterId: string) =>
-  emit('planned_stop.created', { plannedStopId, workCenterId })
-export const emitPlannedStopUpdated = (plannedStopId: string, workCenterId: string) =>
-  emit('planned_stop.updated', { plannedStopId, workCenterId })
-export const emitPlannedStopStarted = (plannedStopId: string, workCenterId: string) =>
-  emit('planned_stop.started', { plannedStopId, workCenterId })
-export const emitPlannedStopClosed = (plannedStopId: string, workCenterId: string) =>
-  emit('planned_stop.closed', { plannedStopId, workCenterId })
-export const emitPlannedStopCancelled = (plannedStopId: string, workCenterId: string) =>
-  emit('planned_stop.cancelled', { plannedStopId, workCenterId })
-export const emitPlannedStopDeleted = (plannedStopId: string, workCenterId: string) =>
-  emit('planned_stop.deleted', { plannedStopId, workCenterId })
+/**
+ * A stop's write can change figures from the earliest start the stop had, before or after the write,
+ * to now: before it, the stop did not exist; after its end, if it has one, the stop was already
+ * counted as running until then. Kept figures overlapping this are dropped (CLAUDE.md routing-key
+ * rule: the writer knows the old and new values).
+ */
+const affectedFrom = (from: Date) => ({ affected: { from: from.toISOString(), to: null } })
+
+export const emitPlannedStopCreated = (plannedStopId: string, workCenterId: string, from: Date) =>
+  emit('planned_stop.created', { plannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitPlannedStopUpdated = (plannedStopId: string, workCenterId: string, from: Date) =>
+  emit('planned_stop.updated', { plannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitPlannedStopStarted = (plannedStopId: string, workCenterId: string, from: Date) =>
+  emit('planned_stop.started', { plannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitPlannedStopClosed = (plannedStopId: string, workCenterId: string, from: Date) =>
+  emit('planned_stop.closed', { plannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitPlannedStopCancelled = (plannedStopId: string, workCenterId: string, from: Date) =>
+  emit('planned_stop.cancelled', { plannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitPlannedStopDeleted = (plannedStopId: string, workCenterId: string, from: Date) =>
+  emit('planned_stop.deleted', { plannedStopId, workCenterId, ...affectedFrom(from) })
 
 export const emitPlannedStopTemplateCreated = (templateId: string, workCenterIds: string[]) =>
   emit('planned_stop_template.created', { templateId, workCenterIds })
@@ -56,19 +64,32 @@ export const emitPlannedStopScheduleUpdated = (scheduleId: string, workCenterIds
 export const emitPlannedStopScheduleDeleted = (scheduleId: string, workCenterIds: string[]) =>
   emit('planned_stop_schedule.deleted', { scheduleId, workCenterIds })
 
-export const emitUnplannedStopOpened = (unplannedStopId: string, workCenterId: string) =>
-  emit('unplanned_stop.opened', { unplannedStopId, workCenterId })
-export const emitUnplannedStopUpdated = (unplannedStopId: string, workCenterId: string) =>
-  emit('unplanned_stop.updated', { unplannedStopId, workCenterId })
-export const emitUnplannedStopClosed = (unplannedStopId: string, workCenterId: string) =>
-  emit('unplanned_stop.closed', { unplannedStopId, workCenterId })
+// An unplanned stop's start never changes once it is recorded: its writes affect from it on
+export const emitUnplannedStopOpened = (
+  unplannedStopId: string,
+  workCenterId: string,
+  from: Date,
+) => emit('unplanned_stop.opened', { unplannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitUnplannedStopUpdated = (
+  unplannedStopId: string,
+  workCenterId: string,
+  from: Date,
+) => emit('unplanned_stop.updated', { unplannedStopId, workCenterId, ...affectedFrom(from) })
+export const emitUnplannedStopClosed = (
+  unplannedStopId: string,
+  workCenterId: string,
+  from: Date,
+) => emit('unplanned_stop.closed', { unplannedStopId, workCenterId, ...affectedFrom(from) })
+// Converting records a planned stop over the unplanned one, without a planned_stop event of its own
 export const emitUnplannedStopConverted = (
   unplannedStopId: string,
   workCenterId: string,
+  from: Date,
   convertedToPlannedStopId?: string,
 ) =>
   emit('unplanned_stop.converted', {
     unplannedStopId,
     workCenterId,
     ...(convertedToPlannedStopId ? { convertedToPlannedStopId } : {}),
+    ...affectedFrom(from),
   })

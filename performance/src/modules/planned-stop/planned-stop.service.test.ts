@@ -41,7 +41,7 @@ vi.mock('../../lib/internal-api/work-center.client.js', () => ({
 }))
 
 import { logger } from '../../lib/logger.js'
-import { closeRedis, initRedis, redisClient } from '../../lib/redis.js'
+import { closeRedis, initRedis, redisClient, streamClient } from '../../lib/redis.js'
 import { bootstrapSystemReasons } from '../reason/reason.bootstrap.js'
 import { Reason } from '../reason/reason.model.js'
 import { UnplannedStop } from '../unplanned-stop/unplanned-stop.model.js'
@@ -450,6 +450,46 @@ describe('PlannedStopService', () => {
         statusCode: 400,
         message: 'error.planned_stop_not_active',
       })
+    })
+  })
+
+  describe('the time its events say a write can change', () => {
+    // The affected span of each event the service published on its stream, oldest first
+    async function affectedOf(type: string) {
+      const entries = await streamClient.xrange('events.performance', '-', '+')
+      return entries
+        .map(([, f]) => ({ type: f[f.indexOf('type') + 1], data: f[f.indexOf('data') + 1] }))
+        .filter(e => e.type === type)
+        .map(e => JSON.parse(e.data as string).affected)
+    }
+
+    it('runs from the earliest start the stop had, before or after the write, to now', async () => {
+      const reason = await seedPlannedReason()
+      const stop = await service.create(
+        {
+          workCenterId: new Types.ObjectId().toString(),
+          reasonId: reason._id.toString(),
+          plannedOwnerId: new Types.ObjectId().toString(),
+          plannedStartAt: new Date('2026-06-15T10:00:00.000Z'),
+          plannedEndAt: new Date('2026-06-15T11:00:00.000Z'),
+        },
+        userId,
+      )
+      const id = stop._id.toString()
+      await service.update(id, { plannedStartAt: new Date('2026-06-15T09:30:00.000Z') }, userId)
+      await service.update(id, { plannedStartAt: new Date('2026-06-15T10:15:00.000Z') }, userId)
+      await service.remove(id)
+
+      expect(await affectedOf('planned_stop.created')).toEqual([
+        { from: '2026-06-15T10:00:00.000Z', to: null },
+      ])
+      expect(await affectedOf('planned_stop.updated')).toEqual([
+        { from: '2026-06-15T09:30:00.000Z', to: null },
+        { from: '2026-06-15T09:30:00.000Z', to: null },
+      ])
+      expect(await affectedOf('planned_stop.deleted')).toEqual([
+        { from: '2026-06-15T10:15:00.000Z', to: null },
+      ])
     })
   })
 
