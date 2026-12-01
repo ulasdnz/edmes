@@ -46,12 +46,20 @@ export function mostUrgent(
 }
 
 export function biggestLoss(r: {
-  availability: number
-  productivity: number
-  quality: number
-}): 'availability' | 'productivity' | 'quality' {
-  if (r.availability <= r.productivity && r.availability <= r.quality) return 'availability'
-  return r.productivity <= r.quality ? 'productivity' : 'quality'
+  availability: number | null
+  productivity: number | null
+  quality: number | null
+}): 'availability' | 'productivity' | 'quality' | null {
+  let loss: 'availability' | 'productivity' | 'quality' | null = null
+  let lowest = Number.POSITIVE_INFINITY
+  for (const factor of ['availability', 'productivity', 'quality'] as const) {
+    const value = r[factor]
+    if (value !== null && value < lowest) {
+      lowest = value
+      loss = factor
+    }
+  }
+  return loss
 }
 
 export function changeInPoints(current: number, previous: number): number {

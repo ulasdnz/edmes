@@ -183,6 +183,14 @@ describe('figures', () => {
     expect(biggestLoss({ availability: 0.9, productivity: 0.8, quality: 0.8 })).toBe('productivity')
   })
 
+  it('biggestLoss leaves out factors without a value', () => {
+    expect(biggestLoss({ availability: 0.9, productivity: null, quality: 0.8 })).toBe('quality')
+    expect(biggestLoss({ availability: 0.7, productivity: null, quality: null })).toBe(
+      'availability',
+    )
+    expect(biggestLoss({ availability: null, productivity: null, quality: null })).toBeNull()
+  })
+
   it('changeInPoints is the difference in points to one decimal', () => {
     expect(changeInPoints(0.714, 0.73)).toBe(-1.6)
     expect(changeInPoints(0.73, 0.714)).toBe(1.6)

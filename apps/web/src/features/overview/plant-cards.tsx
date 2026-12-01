@@ -50,8 +50,8 @@ const clamp = (ratio: number) => Math.min(1, Math.max(0, ratio))
 // The direction is drawn as an arrow, never by colour alone
 function useChange() {
   const { t, i18n } = useTranslation()
-  return (current: number, previous: number | null) => {
-    if (previous === null) return null
+  return (current: number | null, previous: number | null) => {
+    if (current === null || previous === null) return null
     const points = changeInPoints(current, previous)
     const shown = formatPoints(points, i18n.language)
     if (points === 0) {
@@ -86,11 +86,14 @@ function Ring(props: { factor: Factor; current: Current; previous: Previous }) {
   const value = props.current[factor]
   const previous = props.previous
   const diff = previous?.status === 'ok' ? change(value, previous[factor]) : null
-  const shown = formatPercent(value, i18n.language)
+  const shown = value === null ? '—' : formatPercent(value, i18n.language)
   const name = t(`overview.${factor}`)
   const label = diff
     ? t('overview.factorLabelChange', { factor: name, value: shown, change: diff.text })
-    : t('overview.factorLabel', { factor: name, value: shown })
+    : t('overview.factorLabel', {
+        factor: name,
+        value: value === null ? t('overview.notMeasured') : shown,
+      })
   return (
     <section aria-label={label} className={CARD}>
       <h2 className='text-[15px] font-semibold'>{name}</h2>
@@ -111,7 +114,7 @@ function Ring(props: { factor: Factor; current: Current; previous: Previous }) {
             fill='none'
             strokeWidth='11'
             strokeLinecap='round'
-            strokeDasharray={`${clamp(value) * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
+            strokeDasharray={`${clamp(value ?? 0) * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
             className={FACTORS[factor].ring}
           />
         </svg>
@@ -119,6 +122,11 @@ function Ring(props: { factor: Factor; current: Current; previous: Previous }) {
           {shown}
         </span>
       </div>
+      {value === null && (
+        <span className='mt-auto self-center text-[12.5px] text-text-3'>
+          {t('overview.notMeasured')}
+        </span>
+      )}
       {diff && (
         <span
           title={diff.text}
@@ -154,7 +162,11 @@ function LiveTip(props: { ratio: number }): ReactNode {
   )
 }
 
-function OeeCard(props: { oee: NonNullable<Data['oee']>; leftOut: number }): ReactNode {
+function OeeCard(props: {
+  oee: NonNullable<Data['oee']>
+  leftOut: number
+  noStandard: number
+}): ReactNode {
   const { t, i18n } = useTranslation()
   const { plantTimezone } = useSession()
   const change = useChange()
@@ -180,26 +192,31 @@ function OeeCard(props: { oee: NonNullable<Data['oee']>; leftOut: number }): Rea
         </span>
       </div>
       <div className='font-display text-[46px] leading-none font-bold'>
-        {formatPercent(current.oee, i18n.language)}
+        {current.oee === null ? '—' : formatPercent(current.oee, i18n.language)}
       </div>
       <div className='flex flex-col gap-1.5'>
         <div className='relative'>
           <div className='h-2.5 overflow-hidden rounded-full bg-line-2'>
             <div
               className='h-full rounded-full bg-accent'
-              style={{ width: `${clamp(current.oee) * 100}%` }}
+              style={{ width: `${clamp(current.oee ?? 0) * 100}%` }}
             />
           </div>
-          <LiveTip ratio={current.oee} />
+          {current.oee !== null && <LiveTip ratio={current.oee} />}
         </div>
-        <div className='text-[13px] text-text-2'>{t('overview.plantOee')}</div>
+        <div className='text-[13px] text-text-2'>
+          {t('overview.plantOee')}
+          {current.oee === null && ` · ${t('overview.notMeasured')}`}
+        </div>
       </div>
       <div className='mt-auto flex flex-col border-t border-accent-line pt-1.5 text-[13px]'>
         {before && (
           <div className='flex min-h-6.5 items-center justify-between gap-2'>
             <span className='text-text-2'>{t('overview.previousShift')}</span>
             <span>
-              <span className='font-semibold'>{formatPercent(before.oee, i18n.language)}</span>
+              <span className='font-semibold'>
+                {before.oee === null ? '—' : formatPercent(before.oee, i18n.language)}
+              </span>
               {diff && (
                 <>
                   {' '}
@@ -218,17 +235,24 @@ function OeeCard(props: { oee: NonNullable<Data['oee']>; leftOut: number }): Rea
             </span>
           </div>
         )}
-        <div className='flex min-h-6.5 items-center justify-between gap-2'>
-          <span className='text-text-2'>{t('overview.biggestLoss')}</span>
-          <span className='flex items-center gap-1.5 font-semibold'>
-            <i aria-hidden='true' className={cn('size-2.5 rounded-full', FACTORS[loss].dot)} />
-            {t(`overview.${loss}`)}
-          </span>
-        </div>
+        {loss && (
+          <div className='flex min-h-6.5 items-center justify-between gap-2'>
+            <span className='text-text-2'>{t('overview.biggestLoss')}</span>
+            <span className='flex items-center gap-1.5 font-semibold'>
+              <i aria-hidden='true' className={cn('size-2.5 rounded-full', FACTORS[loss].dot)} />
+              {t(`overview.${loss}`)}
+            </span>
+          </div>
+        )}
       </div>
       {props.leftOut > 0 && (
         <p className='text-[13px] font-medium text-state-planned-fg'>
           {t('overview.leftOut', { count: props.leftOut })}
+        </p>
+      )}
+      {props.noStandard > 0 && (
+        <p className='text-[13px] text-text-3'>
+          {t('overview.withoutStandard', { count: props.noStandard })}
         </p>
       )}
     </section>
@@ -387,9 +411,14 @@ export function PlantCards(props: {
     )
   }
   const { oee, states, errors } = query.data.data
-  const leftOut = new Set(
-    errors.filter(error => error.part === 'oee').flatMap(error => error.workCenterIds ?? []),
-  ).size
+  const oeeErrors = errors.filter(error => error.part === 'oee')
+  const idsOf = (wanted: (code: string) => boolean) =>
+    new Set(
+      oeeErrors.filter(error => wanted(error.code)).flatMap(error => error.workCenterIds ?? []),
+    ).size
+  const NO_STANDARD = 'monitoring.productivity_not_calculable'
+  const leftOut = idsOf(code => code !== NO_STANDARD)
+  const noStandard = idsOf(code => code === NO_STANDARD)
   return (
     <div className={GRID}>
       {oee === null ? (
@@ -402,7 +431,7 @@ export function PlantCards(props: {
         <NoContextCard />
       ) : (
         <>
-          <OeeCard oee={oee} leftOut={leftOut} />
+          <OeeCard oee={oee} leftOut={leftOut} noStandard={noStandard} />
           {FACTOR_ORDER.map(factor => (
             <Ring key={factor} factor={factor} current={oee.current} previous={oee.previous} />
           ))}

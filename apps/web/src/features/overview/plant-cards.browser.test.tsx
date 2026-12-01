@@ -271,6 +271,81 @@ describe('plant cards', () => {
     expect(document.body.textContent).not.toMatch(/\d/)
   })
 
+  // Rulings 59 and 60: a factor without weight is not measured, never 0%
+  it('shows a factor without weight as not measured, with an empty ring and no pill', async () => {
+    const base = plant().data.oee as Oee
+    const screen = await show(async () =>
+      withOee({
+        current: { ...base.current, productivity: null, quality: null },
+        previous: { ...(base.previous as NonNullable<Oee['previous']>), productivity: null },
+      }),
+    )
+    const productivity = screen.getByRole('region', { name: 'Productivity Not measured' })
+    await has(productivity, '—')
+    await has(productivity, 'Not measured')
+    expect(productivity.element().textContent).not.toContain('%')
+    expect(productivity.element().textContent).not.toContain('vs previous shift')
+    await has(screen.getByRole('region', { name: 'Quality Not measured' }), '—')
+    const card = screen.getByRole('region', { name: 'OEE', exact: true })
+    await has(card, 'Biggest loss Availability')
+    await has(screen.getByRole('region', { name: /^Availability 84.2%/ }), '▼2.1 vs previous shift')
+  })
+
+  it('names the biggest loss among the factors that are numbers', async () => {
+    const base = plant().data.oee as Oee
+    const screen = await show(async () =>
+      withOee({
+        current: { ...base.current, availability: 0.9, productivity: null, quality: 0.8 },
+      }),
+    )
+    await has(screen.getByRole('region', { name: 'OEE', exact: true }), 'Biggest loss Quality')
+  })
+
+  it('shows an OEE that cannot be composed as not measured', async () => {
+    const base = plant().data.oee as Oee
+    const screen = await show(async () =>
+      withOee({
+        current: {
+          ...base.current,
+          oee: null,
+          availability: 0,
+          productivity: null,
+          quality: null,
+        },
+        previous: null,
+      }),
+    )
+    const card = screen.getByRole('region', { name: 'OEE', exact: true })
+    await has(card, '—')
+    await has(card, 'Not measured')
+    await has(card, 'Biggest loss Availability')
+    expect(card.element().textContent).not.toContain('%')
+  })
+
+  it('counts work centers without a product standard apart from those left out', async () => {
+    const screen = await show(async () =>
+      plant({
+        errors: [
+          {
+            part: 'oee',
+            code: 'monitoring.productivity_not_calculable',
+            workCenterIds: ['a', 'b'],
+            message: 'no product standard',
+          },
+          {
+            part: 'oee',
+            code: 'monitoring.productivity_not_calculable',
+            workCenterIds: ['b'],
+            message: 'no product standard',
+          },
+        ],
+      }),
+    )
+    const card = screen.getByRole('region', { name: 'OEE', exact: true })
+    await has(card, '2 work centers without a product standard')
+    expect(card.element().textContent).not.toContain('left out')
+  })
+
   it('speaks Turkish', async () => {
     const core = await signedIn()
     const screen = await renderInApp(<Cards load={async () => plant()} />, { core, language: 'tr' })
