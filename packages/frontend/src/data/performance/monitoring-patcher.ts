@@ -1,8 +1,8 @@
 import { type ApiClient, type paths, toApiError } from '@mes/api-client'
 import type { Query, QueryClient } from '@tanstack/react-query'
-import { nextPassBoundary } from '../../domain'
+import { jobFiguresCurrent, nextPassBoundary } from '../../domain'
 import { eventWorkCenterIds, type RealtimeClient } from '../../realtime'
-import { CHEAP_SECTIONS, SECTION_ORDER, type Section } from './monitoring'
+import { CHEAP_SECTIONS, MONITORING_REFRESH_MS, SECTION_ORDER, type Section } from './monitoring'
 import type { WorkCenterEntry } from './monitoring-types'
 
 // The events that carry a workCenterId and change a cheap section
@@ -34,6 +34,8 @@ export interface MonitoringPatcherOptions {
   now?: () => number
   throttleMs?: number
   passBoundaryDelayMs?: number
+  // The longest wait between the retries of a failed patch read; each wait doubles from throttleMs
+  retryMaxMs?: number
 }
 
 type WorkCentersAnswer =
@@ -58,9 +60,11 @@ function holds(query: Query, id: string): boolean {
   return answer?.data.some(entry => entry.workCenterId === id) ?? false
 }
 
-function isTransient(error: unknown): boolean {
+// The service is down or restarting. A timeout is not retried: the server goes on computing a read
+// the client gave up on (#14), and any other status answers the same when asked again.
+function isRetried(error: unknown): boolean {
   const { kind, status } = toApiError(error)
-  return kind === 'network' || kind === 'timeout' || status >= 500
+  return kind === 'network' || (kind === 'http' && [502, 503, 504].includes(status))
 }
 
 // One read of some sections for the ids collected, merged into every list whose include gives
@@ -74,6 +78,8 @@ interface Read {
   busy: boolean
   // A patch read's window, in which later events collapse into the next read; none for a pass read
   windowMs?: number
+  // Failed reads retried since the last success
+  failures: number
 }
 
 export function createMonitoringPatcher(options: MonitoringPatcherOptions): { stop(): void } {
@@ -84,6 +90,7 @@ export function createMonitoringPatcher(options: MonitoringPatcherOptions): { st
     now = () => Date.now(),
     throttleMs = 2000,
     passBoundaryDelayMs = 1000,
+    retryMaxMs = MONITORING_REFRESH_MS,
   } = options
 
   const reads = new Map<string, Read>()
@@ -123,12 +130,23 @@ export function createMonitoringPatcher(options: MonitoringPatcherOptions): { st
     read.busy = true
     void fetchEntries(read.sections, ids)
       .then(
-        entries => merge(read, ids, entries),
+        entries => {
+          read.failures = 0
+          merge(read, ids, entries)
+        },
         error => {
-          // A pass read is not asked again: its lists' timer reads the figures within a minute
-          if (read.windowMs !== undefined && isTransient(error)) {
-            for (const id of ids) read.ids.add(id)
-          }
+          // A read not retried lets its ids go: a later event reads them afresh. A pass read is
+          // never retried: its lists' timer reads the figures within a minute.
+          if (read.windowMs === undefined || !isRetried(error)) return
+          for (const id of ids) read.ids.add(id)
+          // Counted from the failure, so a slow failure cannot send the retry at once
+          const backoffMs = Math.min(read.windowMs * 2 ** read.failures, retryMaxMs)
+          read.failures++
+          clearTimeout(read.timer)
+          read.timer = setTimeout(() => {
+            read.timer = undefined
+            flush(read)
+          }, backoffMs)
         },
       )
       .finally(() => {
@@ -185,7 +203,14 @@ export function createMonitoringPatcher(options: MonitoringPatcherOptions): { st
     const key = `pass:${sections.join(',')}:${dueAt}`
     let read = reads.get(key)
     if (!read) {
-      const created: Read = { key, sections, sectionsOf: passSections, ids: new Set(), busy: false }
+      const created: Read = {
+        key,
+        sections,
+        sectionsOf: passSections,
+        ids: new Set(),
+        busy: false,
+        failures: 0,
+      }
       created.timer = setTimeout(() => {
         created.timer = undefined
         flush(created)
@@ -219,6 +244,7 @@ export function createMonitoringPatcher(options: MonitoringPatcherOptions): { st
           ids: new Set(),
           busy: false,
           windowMs: throttleMs,
+          failures: 0,
         }
         reads.set(key, read)
       }
@@ -228,7 +254,26 @@ export function createMonitoringPatcher(options: MonitoringPatcherOptions): { st
     for (const read of touched) flush(read)
   }
 
+  // Figures older than their job's start (a full answer that brought the new job before any patch
+  // saw it, or a pass read sent before the boundary) are read again at the next boundary
+  function readStaleFigures(query: Query) {
+    const [method, path] = query.queryKey
+    if (method !== WORK_CENTERS_KEY[0] || path !== WORK_CENTERS_KEY[1] || !query.isActive()) return
+    const figures = passSections(includeOf(query))
+    if (figures.length === 0) return
+    for (const entry of (query.state.data as WorkCentersAnswer | undefined)?.data ?? []) {
+      if (!jobFiguresCurrent(entry)) schedulePass(figures, entry.workCenterId)
+    }
+  }
+
   const offs = PATCH_EVENTS.map(type => realtime.on(type, onEvent))
+  offs.push(
+    queryClient.getQueryCache().subscribe(event => {
+      if (!stopped && event.type === 'updated' && event.action.type === 'success') {
+        readStaleFigures(event.query)
+      }
+    }),
+  )
 
   return {
     stop() {

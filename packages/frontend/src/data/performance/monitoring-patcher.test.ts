@@ -13,6 +13,7 @@ const cleanups: Array<() => unknown> = []
 
 afterEach(async () => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -131,7 +132,7 @@ async function startApi() {
   const world = new Map(['a', 'b', 'c'].map(id => [id, workCenter(id)]))
   const asked: Asked[] = []
   let held: Promise<void> | undefined
-  let failures = 0
+  let failures = { count: 0, status: 503 }
   const http = createServer((req, res) => {
     req.resume()
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -144,9 +145,9 @@ async function startApi() {
       res.end(JSON.stringify({ error: { code: 'not_found', message: 'not_found' } }))
       return
     }
-    if (failures > 0) {
-      failures--
-      res.statusCode = 503
+    if (failures.count > 0) {
+      failures.count--
+      res.statusCode = failures.status
       res.end(JSON.stringify({ error: { code: 'monitoring.unavailable', message: 'down' } }))
       return
     }
@@ -205,8 +206,8 @@ async function startApi() {
       cleanups.push(() => release())
       return () => release()
     },
-    failNext(count: number) {
-      failures = count
+    failNext(count: number, status = 503) {
+      failures = { count, status }
     },
   }
 }
@@ -520,20 +521,163 @@ describe('monitoring patcher', () => {
     expect(overview.data()[0]?.stops).toEqual(openStop)
   })
 
-  it('asks again at the end of the window after a read the server failed', async () => {
+  it('backs off while the service answers 503, up to the cap, and starts over after a success', async () => {
+    const env = await setup({ throttleMs: 100, retryMaxMs: 400 })
+    const overview = await env.loaded(['state', 'stops'])
+    env.failNext(5)
+    env.change('a', { state: stopped, stops: openStop })
+    env.emit('unplanned_stop.opened', { unplannedStopId: 'u1', workCenterId: 'a' })
+    await vi.waitFor(() => expect(overview.data()[0]?.state).toEqual(stopped), { timeout: 5000 })
+    expect(env.asked.map(query)).toEqual(
+      Array(6).fill({ include: 'state,stops', workCenterIds: 'a' }),
+    )
+    // each wait runs from the failure, so the gap between two requests is at least the wait
+    const gaps = env.asked.slice(1).map((asked, i) => asked.at - (env.asked[i]?.at ?? 0))
+    const waits = [100, 200, 400, 400, 400]
+    waits.forEach((wait, i) => {
+      expect(gaps[i]).toBeGreaterThanOrEqual(wait - TIMER_SLACK_MS)
+    })
+    // capped: without the cap the last two would wait 800 and 1600 ms
+    expect(gaps[3]).toBeLessThan(800)
+    expect(gaps[4]).toBeLessThan(800)
+
+    // after the success the waits start over from the window
+    env.failNext(1)
+    env.change('a', { state: workCenter('a').state, stops: workCenter('a').stops })
+    env.emit('unplanned_stop.closed', { unplannedStopId: 'u1', workCenterId: 'a' })
+    await vi.waitFor(() => expect(overview.data()[0]?.state?.value).toBe('running'))
+    expect(env.asked).toHaveLength(8)
+    const restart = (env.asked[7]?.at ?? 0) - (env.asked[6]?.at ?? 0)
+    expect(restart).toBeGreaterThanOrEqual(100 - TIMER_SLACK_MS)
+    expect(restart).toBeLessThan(400)
+  })
+
+  it('does not retry a read that timed out, and reads afresh for a later event', async () => {
     const env = await setup()
     const overview = await env.loaded(['state', 'stops'])
-    env.failNext(1)
-    env.change('a', { state: stopped, stops: openStop })
-    const sentAt = Date.now()
+    // these reads' own deadline is 45 s: the same abort, sooner
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', (request: Request) =>
+      realFetch(
+        new Request(request, {
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(100)]),
+        }),
+      ),
+    )
+    env.hold()
     env.emit('unplanned_stop.opened', { unplannedStopId: 'u1', workCenterId: 'a' })
-    await vi.waitFor(() => expect(overview.data()[0]?.state).toEqual(stopped), { timeout: 3000 })
+    await vi.waitFor(() => expect(env.asked).toHaveLength(1))
+    await sleep(100 + THROTTLE_MS * 3)
+    expect(env.asked).toHaveLength(1)
+
+    // the timed-out read let its id go: this event is not held behind it
+    env.change('a', { state: stopped, stops: openStop })
+    env.emit('unplanned_stop.updated', { unplannedStopId: 'u1', workCenterId: 'a' })
+    await vi.waitFor(() => expect(overview.data()[0]?.state).toEqual(stopped))
     expect(env.asked.map(query)).toEqual([
       { include: 'state,stops', workCenterIds: 'a' },
       { include: 'state,stops', workCenterIds: 'a' },
     ])
-    // the window opens when the failed read is sent, after the event
-    expect((env.asked[1]?.at ?? 0) - sentAt).toBeGreaterThanOrEqual(THROTTLE_MS - TIMER_SLACK_MS)
+  })
+
+  it('does not retry a read the server failed with 500, and reads afresh for a later event', async () => {
+    const env = await setup()
+    const overview = await env.loaded(['state', 'stops'])
+    env.failNext(1, 500)
+    env.emit('unplanned_stop.opened', { unplannedStopId: 'u1', workCenterId: 'a' })
+    await vi.waitFor(() => expect(env.asked).toHaveLength(1))
+    await sleep(THROTTLE_MS * 3)
+    expect(env.asked).toHaveLength(1)
+
+    env.change('a', { state: stopped, stops: openStop })
+    env.emit('unplanned_stop.updated', { unplannedStopId: 'u1', workCenterId: 'a' })
+    await vi.waitFor(() => expect(overview.data()[0]?.state).toEqual(stopped))
+    expect(env.asked.map(query)).toEqual([
+      { include: 'state,stops', workCenterIds: 'a' },
+      { include: 'state,stops', workCenterIds: 'a' },
+    ])
+  })
+
+  it('reads the figures at the next pass boundary when a full answer brings a newer job', async () => {
+    const env = await setup({ now: () => Date.now(), passBoundaryDelayMs: 1000 })
+    const floor = await env.loaded(LIVE_FLOOR)
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    })
+    vi.setSystemTime(new Date('2026-12-01T07:42:21.000Z'))
+    // the figures stay those of the pass before the job started (asOf 07:40:00)
+    const started = job('j-new', '2026-12-01T07:42:11.000Z')
+    env.change('a', { job: started })
+    await floor.observer.refetch()
+    expect(floor.data()[0]?.job).toEqual(started)
+    expect(env.asked.map(query)).toEqual([
+      { include: 'state,job,production,operators,oee', workCenterIds: null },
+    ])
+    const production = {
+      ...workCenter('a').production,
+      jobProduced: 0,
+      asOf: '2026-12-01T07:42:30.000Z',
+    } as WorkCenterEntry['production']
+    env.change('a', { production })
+
+    await vi.advanceTimersByTimeAsync(Date.parse('2026-12-01T07:42:30.999Z') - Date.now())
+    const quiet = vi.getRealSystemTime() + 100
+    await until(() => vi.getRealSystemTime() > quiet)
+    expect(env.asked).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => env.asked.length === 2)
+    expect(env.asked[1]).toEqual({
+      include: 'production,oee',
+      workCenterIds: 'a',
+      at: Date.parse('2026-12-01T07:42:31.000Z'),
+    })
+    await until(() => floor.data()[0]?.production?.asOf === '2026-12-01T07:42:30.000Z')
+
+    // the figures are current now: no read at the boundary after
+    await vi.advanceTimersByTimeAsync(60_000)
+    const after = vi.getRealSystemTime() + 100
+    await until(() => vi.getRealSystemTime() > after)
+    expect(env.asked).toHaveLength(2)
+  })
+
+  it('schedules nothing for stale figures in a list not on screen', async () => {
+    // a read wrongly scheduled for the next boundary would be due 70 ms after the answer
+    const env = await setup({
+      now: () => Date.parse('2026-12-01T07:42:29.950Z'),
+      passBoundaryDelayMs: 20,
+    })
+    env.change('a', { job: job('j-new', '2026-12-01T07:42:11.000Z') })
+    await env.queryClient.fetchQuery(
+      workCentersOptions(env.api, { include: LIVE_FLOOR, workCenterIds: ['a'] }, { timer: false }),
+    )
+    await sleep(THROTTLE_MS)
+    expect(env.asked.map(query)).toEqual([
+      { include: 'state,job,production,operators,oee', workCenterIds: 'a' },
+    ])
+  })
+
+  it('schedules nothing when a full answer brings figures newer than the job', async () => {
+    // a read wrongly scheduled for the next boundary would be due 70 ms after the answer
+    const env = await setup({
+      now: () => Date.parse('2026-12-01T07:42:29.950Z'),
+      passBoundaryDelayMs: 20,
+    })
+    const floor = await env.loaded(LIVE_FLOOR)
+    const started = job('j-new', '2026-12-01T07:41:50.000Z')
+    env.change('a', {
+      job: started,
+      production: {
+        ...workCenter('a').production,
+        asOf: '2026-12-01T07:42:00.000Z',
+      } as WorkCenterEntry['production'],
+    })
+    await floor.observer.refetch()
+    expect(floor.data()[0]?.job).toEqual(started)
+    await sleep(THROTTLE_MS)
+    expect(env.asked.map(query)).toEqual([
+      { include: 'state,job,production,operators,oee', workCenterIds: null },
+    ])
   })
 
   it('reads nothing for a list that left the screen while its read waited', async () => {
