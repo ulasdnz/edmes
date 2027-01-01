@@ -18,7 +18,7 @@ x-logging: &logging
 
 services:
   traefik:
-    image: traefik:v3.7.19@sha256:a6c0194dda77bcb804824580f36fa7edc56e315b1acfe933366c8b52844a78a4
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     container_name: api_gateway
     restart: unless-stopped
     logging: *logging
@@ -63,7 +63,7 @@ services:
       - "traefik.http.middlewares.body-limit.buffering.maxRequestBodyBytes=26214400"
 
   mongodb:
-    image: mongo:9.0.8@sha256:b0c835c26e5997413e985000f1013c275377cd9607761c1784d486f6dd620b7f
+    image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     container_name: mongodb_dev
     restart: unless-stopped
     logging: *logging
@@ -426,7 +426,7 @@ services:
           memory: 64M
 
   loki:
-    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     container_name: loki
     restart: unless-stopped
     logging: *logging
@@ -446,7 +446,7 @@ services:
           memory: 300M
 
   alloy:
-    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    image: grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
     container_name: alloy
     restart: unless-stopped
     logging: *logging
