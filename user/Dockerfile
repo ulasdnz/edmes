@@ -2,7 +2,7 @@
 # Stage 1: Build & Deploy
 # ---------------------------------------
 # The exact image by digest, so every build starts from the same one; Dependabot moves both
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 RUN apk add --no-cache libc6-compat git openssh-client && \
     git config --global url."https://github.com/".insteadOf "git@github.com:" && \
     git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
@@ -48,7 +48,7 @@ RUN rm -rf /prod/user/node_modules/typescript /prod/user/node_modules/.bin/tsc /
 # ---------------------------------------
 # Stage 2: Runner (Production Image)
 # ---------------------------------------
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runner
 # The service runs with node alone; npm stays out of the runtime image
 RUN apk add --no-cache dumb-init && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 

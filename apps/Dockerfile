@@ -2,7 +2,7 @@
 # Stage 1: Build both frontends
 # ---------------------------------------
 # The same Node image as the services, by digest; Dependabot moves both
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 
 # Must match packageManager in package.json; Node 25+ ships no Corepack
 RUN npm install -g pnpm@10.34.8
